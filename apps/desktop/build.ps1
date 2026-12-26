@@ -48,8 +48,14 @@ Set-Content "$bin\packages\server\package.json" '{"type":"module"}' -Encoding ut
 node --input-type=module -e "import {build} from 'esbuild';await build({entryPoints:['packages/server/src/cli.ts'],platform:'node',bundle:true,format:'esm',target:'node24',outfile:process.argv[1]})" "$bin\packages\server\src\cli.mjs"
 if($LASTEXITCODE){throw 'service build failed'}
 $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& "$PSScriptRoot\icon.ps1" -OutputFile "$cache\AgentChat.ico"
+Set-Content "$cache\Version.cs" "[assembly:System.Reflection.AssemblyFileVersion(`"$version.0`")]`n[assembly:System.Reflection.AssemblyInformationalVersion(`"$version`")]" -Encoding utf8
 $flags=@('/nologo','/utf8output','/target:winexe','/platform:x64','/codepage:65001','/r:Microsoft.CSharp.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll')
-& $csc @flags /r:System.Web.Extensions.dll "/r:$bin\Microsoft.Web.WebView2.Core.dll" "/r:$bin\Microsoft.Web.WebView2.WinForms.dll" "/out:$bin\AgentChat.exe" "$PSScriptRoot\Desktop.cs"
+$flags+="/win32icon:$cache\AgentChat.ico"
+$flags+="/win32manifest:$PSScriptRoot\app.manifest"
+Copy-Item "$PSScriptRoot\AgentChat.exe.config" $bin
+$maintenance=@("$PSScriptRoot\Setup.cs","$PSScriptRoot\InstallLayout.cs","$PSScriptRoot\InstallDialog.cs","$cache\Keys.cs","$cache\Version.cs")
+& $csc @flags /r:System.Web.Extensions.dll "/r:$bin\Microsoft.Web.WebView2.Core.dll" "/r:$bin\Microsoft.Web.WebView2.WinForms.dll" "/out:$bin\AgentChat.exe" "$PSScriptRoot\Desktop.cs" "$PSScriptRoot\TrayMenu.cs" "$cache\Version.cs"
 if($LASTEXITCODE){throw 'desktop build failed'}
 $provider=[System.Security.Cryptography.CspParameters]::new(24)
 $provider.KeyContainerName='AgentChat.LocalRelease.v1'
@@ -57,7 +63,7 @@ $key=[System.Security.Cryptography.RSACryptoServiceProvider]::new(3072,$provider
 $key.PersistKeyInCsp=$true
 $public=$key.ToXmlString($false)
 Set-Content "$cache\Keys.cs" ('static class Keys {public const string Public="'+$public+'";}') -Encoding utf8
-& $csc @flags "/out:$bin\Maintenance.exe" "$PSScriptRoot\Setup.cs" "$cache\Keys.cs"
+& $csc @flags "/out:$bin\Maintenance.exe" @maintenance
 if($LASTEXITCODE){throw 'maintenance build failed'}
 Set-ReleaseSignature "$bin\AgentChat.exe"
 Set-ReleaseSignature "$bin\Maintenance.exe"
@@ -69,9 +75,13 @@ $key.Dispose()
 $update="$out\AgentChat.acupdate"
 $stream=[IO.File]::Create($update)
 try{$stream.Write($sig,0,$sig.Length);$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
-& $csc @flags "/resource:$update,package" "/out:$out\AgentChat-Setup.exe" "$PSScriptRoot\Setup.cs" "$cache\Keys.cs"
+& $csc @flags "/resource:$update,package" "/out:$out\AgentChat-Setup.exe" @maintenance
 if($LASTEXITCODE){throw 'installer build failed'}
 Set-ReleaseSignature "$out\AgentChat-Setup.exe"
 Get-FileHash "$out\AgentChat-Setup.exe",$update
-Write-Output $bin
+Get-FileHash "$out\AgentChat-Setup.exe",$update | ForEach-Object { $_.Hash.ToLowerInvariant()+'  '+(Split-Path $_.Path -Leaf) } | Set-Content "$out\SHA256SUMS.txt" -Encoding ascii
+if((Split-Path $bin -Parent) -eq $cache -and (Split-Path $bin -Leaf) -match '^stage-[0-9a-f-]{36}$'){
+  [IO.File]::Delete($zip)
+  [IO.Directory]::Delete($bin,$true)
+}
 

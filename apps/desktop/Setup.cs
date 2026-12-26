@@ -1,40 +1,15 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Diagnostics;
 using System.Threading;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
-class Setup {
-    static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentChat");
-    static readonly string Programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+partial class Setup {
     static string Db {get{return Path.Combine(Root,"data","agent-chat.sqlite");}}
-    static void Link(string name,string file,string args){
-        dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link=shell.CreateShortcut(Path.Combine(Programs,name+".lnk"));
-        link.TargetPath=file;link.WorkingDirectory=Path.GetDirectoryName(file);link.Arguments=args;link.Save();
-    }
-    static void Activate(string folder){
-        // The currently running maintenance binary may be locked. Keep the
-        // launcher outside versions so uninstall can remove the whole bundle.
-        string source=Path.Combine(folder,"Maintenance.exe");
-        string maint=Path.Combine(Root,"Maintenance.exe");
-        if(String.Equals(maint,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))
-            maint=Path.Combine(Root,"Maintenance-next.exe");
-        string stage=maint+"."+Guid.NewGuid()+".tmp";
-        try{
-            File.Copy(source,stage);
-            if(File.Exists(maint))File.Replace(stage,maint,null);
-            else File.Move(stage,maint);
-        }finally{if(File.Exists(stage))File.Delete(stage);}
-        Link("Agent Chat",Path.Combine(folder,"AgentChat.exe"),"");
-        Link("Agent Chat 维护",maint,"manage");
-        string auto=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Agent Chat.lnk");
-        if(File.Exists(auto))File.Copy(Path.Combine(Programs,"Agent Chat.lnk"),auto,true);
-        File.WriteAllText(Path.Combine(Root,"active"),folder);
-    }
     static byte[] Read(Stream stream){
         using(var mem=new MemoryStream()){stream.CopyTo(mem);return mem.ToArray();}
     }
@@ -76,15 +51,19 @@ class Setup {
     }
     static void Extract(byte[] data,string dest){
         var payload=VerifiedPayload(data);
+        if(Directory.Exists(dest))throw new IOException("目标版本已存在");
         using(var archive=new ZipArchive(new MemoryStream(payload),ZipArchiveMode.Read)){
-            foreach(var entry in archive.Entries){
-                string file=Path.GetFullPath(Path.Combine(dest,entry.FullName));
-                if(!file.StartsWith(dest+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("更新路径无效");
+            var names=archive.Entries.Where(e=>e.Name.Length>0).Select(e=>e.FullName).ToArray();
+            foreach(string name in names)SlotFile(dest,name);
+            Directory.CreateDirectory(dest);
+            AtomicWrite(Path.Combine(dest,Manifest),names);
+            foreach(var entry in archive.Entries.Where(e=>e.Name.Length>0)){
+                string file=SlotFile(dest,entry.FullName);
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
-                if(entry.Name.Length>0)entry.ExtractToFile(file);
+                entry.ExtractToFile(file);
             }
         }
-        foreach(string f in new[]{"node.exe","AgentChat.exe","Maintenance.exe","packages/server/src/cli.mjs","apps/web/dist/index.html"})
+        foreach(string f in new[]{"VERSION","node.exe","AgentChat.exe","Maintenance.exe","packages/server/src/cli.mjs","apps/web/dist/index.html"})
             if(!File.Exists(Path.Combine(dest,f)))throw new Exception("缺少 "+f);
     }
     static void Backup(string bin,string snapshot){
@@ -97,105 +76,204 @@ class Setup {
             if(!p.WaitForExit(60000)||p.ExitCode!=0)throw new Exception("存在在途投递或备份校验失败，未切换版本");
         }
     }
+    static void ValidateDatabase(string bin,string source){
+        var check=new ProcessStartInfo(Path.Combine(bin,"node.exe"),"packages/server/src/cli.mjs check-migration"){
+            WorkingDirectory=bin,CreateNoWindow=true,UseShellExecute=false
+        };
+        check.EnvironmentVariables["AGENT_CHAT_DB"]=File.Exists(source)?source:Path.Combine(bin,"migration-test.sqlite");
+        using(var process=Process.Start(check))
+            if(!process.WaitForExit(30000)||process.ExitCode!=0)throw new Exception("数据库迁移演练失败，保留原版本");
+    }
+    static string ReadVersion(string slot){return File.ReadAllText(Path.Combine(slot,"VERSION")).Trim();}
+    static void Install(string current,string bin,byte[] data,bool rollback){
+        bool switched=false;
+        string snapshot=Db+"."+Guid.NewGuid()+".backup";
+        string original=snapshot+".original";
+        string[] previous=File.Exists(Previous)?File.ReadAllLines(Previous):null;
+        try{
+            Extract(data,bin);
+            var version=new Version(ReadVersion(bin));
+            string old=current!=null&&File.Exists(Path.Combine(current,"VERSION"))?ReadVersion(current):null;
+            string source=snapshot;
+            if(rollback){
+                if(previous==null||previous.Length!=2||previous[0]!=version.ToString())
+                    throw new InvalidDataException("请选择上一个版本的签名包");
+                source=previous[1];
+                if(!Same(Path.GetDirectoryName(source),Path.GetDirectoryName(Db))||
+                   !Path.GetFileName(source).StartsWith("agent-chat.sqlite.")||!source.EndsWith(".backup")||
+                   !File.Exists(source))throw new IOException("缺少升级前快照，已取消回滚");
+                CheckPath(source);
+            }else if(old!=null&&version<new Version(old))throw new IOException("请使用回滚功能降级。");
+            Backup(rollback?current:bin,snapshot);
+            ValidateDatabase(bin,source);
+            try{
+                if(rollback){
+                    foreach(string suffix in new[]{"","-wal","-shm"})
+                        if(File.Exists(Db+suffix))File.Move(Db+suffix,original+suffix);
+                    File.Copy(source,Db);
+                    switched=true;
+                }
+                if(rollback)File.Delete(Previous);
+                else if(old!=null&&old!=version.ToString()&&File.Exists(snapshot))AtomicWrite(Previous,old,snapshot);
+                Activate(bin);
+            }catch{
+                if(rollback){
+                    if(switched)File.Delete(Db);
+                    foreach(string suffix in new[]{"","-wal","-shm"})
+                        if(File.Exists(original+suffix))File.Move(original+suffix,Db+suffix);
+                }
+                if(previous!=null)AtomicWrite(Previous,previous);else File.Delete(Previous);
+                if(current!=null)Activate(current);else RemoveRegistration();
+                throw;
+            }
+        }catch{
+            if(Directory.Exists(bin))RemoveSlot(bin);
+            EmptyOnly(Path.GetDirectoryName(bin));
+            EmptyOnly(InstallBase(bin));
+            throw;
+        }
+    }
+    static void ClearCache(string path){
+        if(!Directory.Exists(path))return;
+        CheckPath(path);
+        foreach(string d in Directory.GetDirectories(path))ClearCache(d);
+        foreach(string f in Directory.GetFiles(path)){CheckPath(f);File.Delete(f);}
+        EmptyOnly(path);
+    }
+    static void CleanLegacy(string home,string current){
+        if(current==null)return;
+        string source=Path.Combine(current,"Maintenance.exe");
+        if(!File.Exists(source))return;
+        foreach(string name in new[]{"Maintenance.exe","Maintenance-next.exe"}){
+            string file=Path.Combine(home,name);
+            if(!File.Exists(file)||Same(file,Application.ExecutablePath))continue;
+            CheckPath(file);
+            if(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(source)))File.Delete(file);
+        }
+    }
+    static void Uninstall(string current,string home){
+        if(current==null)return;
+        ClearCache(Path.Combine(Root,"WebView"));
+        string updates=Path.Combine(Root,"updates");
+        CheckPath(updates);
+        if(Directory.Exists(updates)){
+            foreach(string file in Directory.GetFiles(updates,"*.acupdate")){
+                Guid id;
+                if(Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"N",out id))File.Delete(file);
+            }
+            EmptyOnly(updates);
+        }
+        File.Delete(Path.Combine(Root,"service.log"));
+        CleanLegacy(home,current);
+        Prune(home,null);
+        RemoveRegistration();
+        EmptyOnly(Root);
+    }
     static bool Confirm(string text){return MessageBox.Show(text,"Agent Chat",MessageBoxButtons.YesNo)==DialogResult.Yes;}
+    static string PackagePath(string[] args,bool quiet){
+        if(args.Length>1)return args[1];
+        if(quiet)throw new ArgumentException("缺少更新包");
+        using(var picker=new OpenFileDialog{Filter="Agent Chat|*.acupdate"})
+            return picker.ShowDialog()==DialogResult.OK?picker.FileName:null;
+    }
     [STAThread] static int Main(string[] args){
-        bool automatic=(args.Length==6||args.Length==7)&&args[0]=="apply-release";
+        Application.EnableVisualStyles();
+        bool quiet=args.Contains("--quiet");
+        args=args.Where(a=>a!="--quiet").ToArray();
+        string command=args.Length==0||args[0]=="--install-dir"?"install":args[0];
+        bool automatic=command=="apply-release";
         bool tray=automatic&&args.Length==7&&args[6]=="--tray";
+        bool verify=command=="verify"||command=="verify-release";
+        quiet=quiet||automatic||verify;
         string staged=null,restart=null;
         bool installed=false;
-        bool quiet=automatic||(args.Length==1&&args[0]=="--quiet");
-        bool verify=args.Length>0&&(args[0]=="verify"||args[0]=="verify-release");
         try{
-            if(automatic){
-                var id=Guid.ParseExact(args[1],"N");
-                staged=Path.Combine(Root,"updates",id.ToString("N")+".acupdate");
-                WaitForShutdown(args[4]);
-                WaitForShutdown(args[5]);
-            }
             if(verify){
-                if(args[0]=="verify-release"){CheckRelease(File.ReadAllBytes(args[1]),args[2],args[3]);return 0;}
+                if(command=="verify-release"){CheckRelease(File.ReadAllBytes(args[1]),args[2],args[3]);return 0;}
                 if(args.Length==2){VerifiedPayload(File.ReadAllBytes(args[1]));return 0;}
                 if(Directory.Exists(args[2]))return 2;
                 Extract(File.ReadAllBytes(args[1]),Path.GetFullPath(args[2]));return 0;
             }
-            if(args.Length==3&&args[0]=="update"){
-                try{using(var old=Process.GetProcessById(int.Parse(args[2])))old.WaitForExit(20000);}catch(ArgumentException){}
+            if(automatic){
+                var id=Guid.ParseExact(args[1],"N");
+                staged=Path.Combine(Root,"updates",id.ToString("N")+".acupdate");
+                WaitForShutdown(args[4]);WaitForShutdown(args[5]);
+            }
+            int option=Array.IndexOf(args,"--install-dir");
+            string requested=null;
+            if(option>=0){
+                if(option+2!=args.Length||automatic)throw new ArgumentException("安装路径参数错误");
+                requested=args[option+1];args=args.Take(option).ToArray();
+            }
+            if(command=="update"&&args.Length==3){
+                WaitForShutdown(args[2]);
+                Guid id;
+                if(Same(Path.GetDirectoryName(args[1]),Path.Combine(Root,"updates"))&&
+                   Same(Path.GetExtension(args[1]),".acupdate")&&Guid.TryParseExact(Path.GetFileNameWithoutExtension(args[1]),"N",out id))
+                    staged=args[1];
             }
             bool first;
             using(var mutex=new Mutex(true,@"Local\AgentChat.Desktop",out first)){
                 if(!first)throw new Exception("请先从托盘退出 Agent Chat");
-                string active=Path.Combine(Root,"active"),prev=Path.Combine(Root,"previous");
-                string current=File.Exists(active)?File.ReadAllText(active):null;
+                CheckPath(Root);
+                string current=File.Exists(Active)?File.ReadAllText(Active).Trim():null;
+                string home=current==null?null:InstallBase(current);
+                if(current!=null)CheckPath(current);
                 if(automatic){
-                    string own=Path.GetDirectoryName(Application.ExecutablePath);
-                    if(!String.Equals(current,own,StringComparison.OrdinalIgnoreCase))throw new IOException("当前版本已改变");
+                    if(!Same(current,Path.GetDirectoryName(Application.ExecutablePath)))throw new IOException("当前版本已改变");
                     restart=current;
-                    if(new Version(args[2])<=new Version(File.ReadAllText(Path.Combine(current,"VERSION")).Trim()))
-                        throw new IOException("拒绝降级或重复安装");
+                    if(new Version(args[2])<=new Version(ReadVersion(current)))throw new IOException("拒绝降级或重复安装");
                 }
-                if(args.Length>0&&args[0]=="manage"){
-                    var choice=MessageBox.Show("是 · 选择本地更新包\n否 · 回滚至上版及升级前数据库\n取消 · 更多选项","Agent Chat",MessageBoxButtons.YesNoCancel);
-                    if(choice==DialogResult.Cancel){
-                        if(!Confirm("卸载桌面程序？数据库、备份、插件及工作树将保留。"))return 0;
-                        foreach(string f in new[]{Path.Combine(Programs,"Agent Chat.lnk"),Path.Combine(Programs,"Agent Chat 维护.lnk"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Agent Chat.lnk")})
-                            if(File.Exists(f))File.Delete(f);
-                        string versions=Path.Combine(Root,"versions");
-                        if(Directory.Exists(versions)&&!File.GetAttributes(versions).HasFlag(FileAttributes.ReparsePoint))
-                            foreach(string dir in Directory.GetDirectories(versions)){
-                                Guid id;
-                                if(Guid.TryParse(Path.GetFileName(dir),out id)&&File.Exists(Path.Combine(dir,"AgentChat.exe"))&&!File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
-                                    Directory.Delete(dir,true);
-                            }
-                        File.Delete(active);File.Delete(prev);return 0;
-                    }
-                    if(choice==DialogResult.No){
-                        if(!File.Exists(prev))throw new Exception("无可回滚版本");
-                        string[] old=File.ReadAllLines(prev);
-                        if(!File.Exists(Path.Combine(old[0],"AgentChat.exe")))throw new Exception("旧程序不存在");
-                        if(!Confirm("将备份当前数据后切回上一版，升级后的消息仅保存在备份中。继续？"))return 0;
-                        string save=Db+"."+Guid.NewGuid()+".rollback";
-                        Backup(current,save);
-                        if(File.Exists(Db))File.Move(Db,save+".original");
-                        foreach(string suffix in new[]{"-wal","-shm"})if(File.Exists(Db+suffix))File.Move(Db+suffix,save+".original"+suffix);
-                        if(File.Exists(old[1]))File.Copy(old[1],Db);
-                        Activate(old[0]);File.Delete(prev);return 0;
-                    }
-                    using(var file=new OpenFileDialog{Filter="Agent Chat|*.acupdate"}){
-                        if(file.ShowDialog()!=DialogResult.OK)return 0;
-                        args=new[]{"update",file.FileName};
-                    }
+                if(command=="manage"){
+                    if(quiet)throw new ArgumentException("请选择明确的维护操作");
+                    command=ChooseAction();
+                    if(command==null)return 0;
                 }
-                if(!quiet&&!Confirm("按当前用户安装或更新 Agent Chat 到 "+Root+"？\n已有数据库会先备份。"))return 0;
-                Directory.CreateDirectory(Root);
-                string bin=Path.Combine(Root,"versions",Guid.NewGuid().ToString());
+                if(command=="uninstall"){
+                    if(!quiet&&!Confirm("卸载 Agent Chat 程序、缓存和快捷方式？群聊、附件、备份和独立插件将保留。"))return 0;
+                    Uninstall(current,home);
+                    return 0;
+                }
+                string target=requested??home??Path.Combine(Path.GetDirectoryName(Root),"Programs","Agent Chat");
+                if(command=="install"&&!quiet){
+                    target=SelectFolder(target);
+                    if(target==null)return 0;
+                }
+                target=Destination(target,home);
                 byte[] data;
                 if(automatic){
                     data=File.ReadAllBytes(staged);
                     CheckRelease(data,args[2],args[3]);
-                }
-                else if(args.Length>=2&&args[0]=="update")data=File.ReadAllBytes(args[1]);
-                else using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("package"))data=Read(stream);
-                Extract(data,bin);
-                string snapshot=Db+"."+Guid.NewGuid()+".backup";
-                Backup(bin,snapshot);
-                string probe=Path.Combine(bin,"migration-test.sqlite");
-                if(File.Exists(snapshot))File.Copy(snapshot,probe);
-                var validation=new ProcessStartInfo(Path.Combine(bin,"node.exe"),"packages/server/src/cli.mjs check-migration"){
-                    WorkingDirectory=bin,CreateNoWindow=true,UseShellExecute=false
-                };
-                validation.EnvironmentVariables["AGENT_CHAT_DB"]=probe;
-                using(var process=Process.Start(validation)){
-                    if(!process.WaitForExit(30000)||process.ExitCode!=0)throw new Exception("数据库升级演练失败，保留原版本");
-                }
-                File.Delete(probe);
-                if(current!=null)File.WriteAllLines(prev,new[]{current,snapshot});
-                Activate(bin);
-                if(automatic){restart=bin;installed=true;}
+                }else if(command=="update"||command=="rollback"){
+                    string file=PackagePath(args,quiet);
+                    if(file==null)return 0;
+                    if(!quiet&&!Confirm(command=="rollback"?"备份当前记录并恢复升级前的数据和程序？":"验证签名并更新到 "+target+"？"))return 0;
+                    data=File.ReadAllBytes(file);
+                }else if(command=="install"){
+                    using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("package")){
+                        if(stream==null)throw new ArgumentException("请使用安装包安装");
+                        data=Read(stream);
+                    }
+                }else throw new ArgumentException("无效的维护操作");
+                Directory.CreateDirectory(Root);
+                CreateProgramDirectory(target);
+                CreateProgramDirectory(Path.Combine(target,"versions"));
+                string bin=Path.Combine(target,"versions",Guid.NewGuid().ToString());
+                Install(current,bin,data,command=="rollback");
+                installed=true;
+                if(automatic)restart=bin;
+                if(current!=null)CleanLegacy(home,current);
+                Prune(target,bin);
+                if(home!=null&&!Same(home,target))Prune(home,null);
             }
             if(!quiet)MessageBox.Show("已完成。请从开始菜单打开 Agent Chat。");return 0;
-        }catch(Exception e){if(!verify&&!quiet)MessageBox.Show(e.Message,"Agent Chat");else if(quiet)File.WriteAllText(Path.Combine(Path.GetTempPath(),"AgentChat-setup-error.txt"),e.ToString());return 1;}
-        finally{
-            if(staged!=null)try{File.Delete(staged);}catch(IOException){}
+        }catch(Exception e){
+            string error=(installed?"已安装，旧文件清理未完成。":"")+e.Message;
+            if(!quiet)MessageBox.Show(error,"Agent Chat");
+            else if(!verify)File.WriteAllText(Path.Combine(Path.GetTempPath(),"AgentChat-setup-error.txt"),error+"\n"+e);
+            return installed?3:1;
+        }finally{
+            if(staged!=null)try{File.Delete(staged);EmptyOnly(Path.GetDirectoryName(staged));}catch(IOException){}
             if(restart!=null)Relaunch(restart,tray,!installed);
         }
     }

@@ -12,6 +12,8 @@ using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 
+[assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
 class Desktop:Form {
     string Url="http://127.0.0.1:43120";
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentChat");
@@ -53,6 +55,9 @@ class Desktop:Form {
     // Keep WS_THICKFRAME and the system menu for native sizing and snapping.
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
+    // Win32 hit tests and the painted top inset are physical pixels. The
+    // WebView tracks its own monitor scale, so leave document zoom alone.
+    int Pixels(int dip){return (dip*DeviceDpi+48)/96;}
     bool customFrame;
     void SetFrame(bool enabled){
         if(customFrame==enabled)return;
@@ -62,7 +67,7 @@ class Desktop:Form {
     }
     void UpdateFrame(){
         bool maximized=IsZoomed(Handle);
-        int top=customFrame&&!maximized?4:0;
+        int top=customFrame&&!maximized?Pixels(4):0;
         if(Padding.Top!=top)Padding=new Padding(0,top,0,0);
         if(customFrame && browser.CoreWebView2!=null)
             browser.CoreWebView2.PostWebMessageAsString(maximized?"window:maximized":"window:normal");
@@ -71,11 +76,11 @@ class Desktop:Form {
         base.OnPaint(e);
         if(customFrame && Padding.Top>0){
             using(var brush=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(237,117,70)))
-                e.Graphics.FillRectangle(brush,0,0,6,Padding.Top);
+                e.Graphics.FillRectangle(brush,0,0,Pixels(6),Padding.Top);
         }
     }
     protected override void WndProc(ref Message m){
-        const int WM_NCCALCSIZE=0x83, WM_NCHITTEST=0x84, WM_SIZE=5;
+        const int WM_NCCALCSIZE=0x83, WM_NCHITTEST=0x84, WM_SIZE=5, WM_DPICHANGED=0x02E0;
         if(customFrame && m.Msg==WM_NCCALCSIZE && m.LParam!=IntPtr.Zero){
             // Preserve native left/right/bottom borders. Keep the same inset at the top when maximized.
             int left=Marshal.ReadInt32(m.LParam), top=Marshal.ReadInt32(m.LParam,4);
@@ -87,12 +92,12 @@ class Desktop:Form {
         }
         base.WndProc(ref m);
         if(!customFrame||IsDisposed||!IsHandleCreated)return;
-        if(m.Msg==WM_SIZE && m.WParam.ToInt32()!=1)UpdateFrame();
+        if(m.Msg==WM_DPICHANGED || (m.Msg==WM_SIZE && m.WParam.ToInt32()!=1))UpdateFrame();
         if(m.Msg==WM_NCHITTEST && Padding.Top>0){
             long pos=m.LParam.ToInt64();
             var pt=PointToClient(new System.Drawing.Point((short)pos,(short)(pos>>16)));
             if(pt.Y>=0 && pt.Y<Padding.Top)
-                m.Result=(IntPtr)(pt.X<10?13:pt.X>=ClientSize.Width-10?14:12);
+                m.Result=(IntPtr)(pt.X<Pixels(10)?13:pt.X>=ClientSize.Width-Pixels(10)?14:12);
         }
     }
     static bool IsWorkbench(string origin,string address){
@@ -208,13 +213,19 @@ class Desktop:Form {
     }
     async Task OnlineUpdate(ToolStripItem item){
         if(service==null){Notice("请先退出独立启动的房间服务");return;}
-        string file=Path.Combine(Path.GetTempPath(),"AgentChat-"+Guid.NewGuid()+".acupdate");
+        string file=Path.Combine(Root,"updates",Guid.NewGuid().ToString("N")+".acupdate");
         item.Enabled=false;
         try{
-            using(var prompt=new Form{Text="从 HTTPS 地址更新",Width=510,Height=132,StartPosition=FormStartPosition.CenterScreen}){
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            using(var prompt=new Form{Text="从 HTTPS 地址更新",StartPosition=FormStartPosition.CenterScreen}){
+                prompt.SuspendLayout();
+                prompt.AutoScaleDimensions=new System.Drawing.SizeF(96,96);
+                prompt.AutoScaleMode=AutoScaleMode.Dpi;
+                prompt.ClientSize=new System.Drawing.Size(490,96);
                 var box=new TextBox{Left=16,Top=12,Width=460,Text=Environment.GetEnvironmentVariable("AGENT_CHAT_UPDATE_URL")??""};
                 var ok=new Button{Text="下载并验证",Left=350,Top=48,Width=126,DialogResult=DialogResult.OK};
                 prompt.Controls.Add(box);prompt.Controls.Add(ok);prompt.AcceptButton=ok;
+                prompt.ResumeLayout(true);
                 if(prompt.ShowDialog()!=DialogResult.OK)return;
                 var uri=UpdateAddress(box.Text.Trim());
                 await Task.Run(()=>DownloadUpdate(uri,file));
@@ -230,20 +241,26 @@ class Desktop:Form {
         }
     }
     Desktop(){
-        Text="Agent Chat"; Width=1450;Height=940;MinimumSize=new System.Drawing.Size(880,620);
+        SuspendLayout();
+        AutoScaleDimensions=new System.Drawing.SizeF(96,96);
+        AutoScaleMode=AutoScaleMode.Dpi;
+        Text="Agent Chat";
         BackColor=System.Drawing.Color.FromArgb(24,24,23);
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray.Icon=Icon;tray.Text=Text;tray.Visible=true;
         if(Environment.GetCommandLineArgs().Contains("--update-failed"))Notice("安装更新未完成，已重新启动原版本。");
-        var menu=tray.ContextMenuStrip=new ContextMenuStrip();
-        activity=new ToolStripMenuItem("正在连接"){Enabled=false};menu.Items.Add(activity);
+        var menu=new TrayMenu();
+        tray.ContextMenuStrip=menu;
+        activity=menu.AddRow(TrayMenu.Symbol.Status,"正在连接");
+        activity.Enabled=false;
         tray.DoubleClick+=(s,e)=>Reveal();
-        menu.Items.Add("打开工作台",null,(s,e)=>Reveal());
-        menu.Items.Add("全部暂停",null,async(s,e)=>{
+        menu.AddRow(TrayMenu.Symbol.Open,"打开工作台",(s,e)=>Reveal());
+        menu.AddRow(TrayMenu.Symbol.Pause,"全部暂停",async(s,e)=>{
             try{await Request("pause");Notice("已暂停全部群聊，执行中的调用可能仍在运行");}
             catch{Notice("暂停失败，请检查服务");}
         });
-        var startup=new ToolStripMenuItem("登录时启动"){CheckOnClick=true};
+        var startup=menu.AddRow(TrayMenu.Symbol.Login,"登录时启动");
+        startup.CheckOnClick=true;
         string auto=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Agent Chat.lnk");
         startup.Checked=File.Exists(auto);
         startup.Click+=(s,e)=>{
@@ -257,9 +274,9 @@ class Desktop:Form {
                 Notice("无法更改登录启动选项："+ex.Message);
             }finally{startup.Checked=File.Exists(auto);}
         };
-        menu.Items.Add(startup);
-        menu.Items.Add("从网址更新…",null,async(s,e)=>await OnlineUpdate((ToolStripItem)s));
-        menu.Items.Add("安装本地更新…",null,async(s,e)=>{
+        menu.Items.Add(new ToolStripSeparator());
+        menu.AddRow(TrayMenu.Symbol.Download,"从网址更新…",async(s,e)=>await OnlineUpdate((ToolStripItem)s));
+        menu.AddRow(TrayMenu.Symbol.Package,"安装本地更新…",async(s,e)=>{
             using(var file=new OpenFileDialog{Filter="Agent Chat 更新|*.acupdate"}){
                 if(file.ShowDialog()!=DialogResult.OK)return;
                 if(service==null){Notice("请先退出独立启动的房间服务");return;}
@@ -268,7 +285,9 @@ class Desktop:Form {
                 closing=true;Close();
             }
         });
-        menu.Items.Add("退出",null,async(s,e)=>{if(await CanExit()){closing=true;Close();}});
+        menu.Items.Add(new ToolStripSeparator());
+        menu.AddRow(TrayMenu.Symbol.Exit,"退出",async(s,e)=>{if(await CanExit()){closing=true;Close();}});
+        FormClosed+=(s,e)=>{tray.Dispose();menu.Dispose();timer.Dispose();};
         FormClosing+=(s,e)=>{
             if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();Notice("已收至托盘，讨论将继续");return;}
             timer.Stop();tray.Visible=false;
@@ -277,6 +296,12 @@ class Desktop:Form {
             }
         };
         Controls.Add(browser);browser.Dock=DockStyle.Fill;browser.DefaultBackgroundColor=BackColor;
+        ResumeLayout(true);
+        // The design size describes the outer window, including its native borders.
+        // WinForms auto-scaling alone only preserves the client rectangle.
+        var area=Screen.FromControl(this).WorkingArea;
+        MinimumSize=new System.Drawing.Size(Math.Min(area.Width,Pixels(880)),Math.Min(area.Height,Pixels(620)));
+        Size=new System.Drawing.Size(Math.Min(area.Width,Pixels(1450)),Math.Min(area.Height,Pixels(940)));
         timer.Interval=1800;
         timer.Tick+=async(sender,args)=>{if(focus.WaitOne(0))Reveal();await Check();};
         timer.Start();

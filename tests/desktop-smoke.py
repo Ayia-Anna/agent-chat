@@ -1,5 +1,5 @@
 """Verify the local installer without changing the desktop or installing an application."""
-import os, tempfile, subprocess, pathlib, json, sqlite3, urllib.request, re, hashlib, time
+import os, tempfile, subprocess, pathlib, json, sqlite3, urllib.request, re, hashlib, time, winreg, atexit, struct
 root=pathlib.Path(__file__).resolve().parents[1]
 dist=root/'dist/windows'
 hidden=subprocess.CREATE_NO_WINDOW
@@ -7,11 +7,28 @@ def run(args,**kw):
     return subprocess.run(args,creationflags=hidden,timeout=55,**kw)
 with tempfile.TemporaryDirectory() as folder:
     tmp=pathlib.Path(folder)
+    test_key=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentChat-Test-'+tmp.name
+    @atexit.register
+    def remove_test_key():
+        try:winreg.DeleteKey(winreg.HKEY_CURRENT_USER,test_key)
+        except FileNotFoundError:pass
     package=dist/'AgentChat.acupdate'
     app=tmp/'app'
     def verify(file,dest):
         return run([dist/'AgentChat-Setup.exe','verify',file,dest]).returncode
     assert verify(package,app)==0
+    ico=(root/'.agent-chat-data/build/AgentChat.ico').read_bytes()
+    sizes=set()
+    images=[exe.read_bytes() for exe in [dist/'AgentChat-Setup.exe',app/'Maintenance.exe',app/'AgentChat.exe']]
+    for index in range(struct.unpack_from('<H',ico,4)[0]):
+        width,height,_,_,_,depth,size,offset=struct.unpack_from('<4B2H2I',ico,6+index*16)
+        assert width==height and depth==32 and size>0
+        sizes.add(width or 256)
+        assert all(ico[offset:offset+size] in exe for exe in images)
+    assert {16,20,24,32,40,48,64,96,128,256}==sizes
+    assert all(b'PerMonitorV2' in exe for exe in images)
+    assert (app/'AgentChat.exe.config').read_bytes()==(root/'apps/desktop/AgentChat.exe.config').read_bytes()
+    del images
     version=(app/'VERSION').read_text().strip()
     assert version==json.loads((root/'package.json').read_text(encoding='utf8'))['version']
     digest=hashlib.sha256(package.read_bytes()).hexdigest()
@@ -73,17 +90,24 @@ with tempfile.TemporaryDirectory() as folder:
     # Do not create a visible window, tray icon, dialog or real shortcut.
     csc=pathlib.Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     def compile_test(src,body,extra):
-        text=(root/'apps/desktop'/src).read_text(encoding='utf8')
-        for name in ['LocalApplicationData','Programs','Startup']:
-            folder=tmp/name
-            folder.mkdir(exist_ok=True)
-            text=text.replace('Environment.GetFolderPath(Environment.SpecialFolder.'+name+')','@"'+str(folder)+'"')
-        assert 'GetFolderPath' not in text
-        text=text.replace('Local\\AgentChat.Desktop','Local\\AgentChat.Test.'+tmp.name)
-        path=tmp/src
-        path.write_text(body(text),encoding='utf8')
+        more=['InstallLayout.cs','InstallDialog.cs'] if src=='Setup.cs' else ['TrayMenu.cs']
+        inputs=[]
+        for unit in [src,*more]:
+            text=(root/'apps/desktop'/unit).read_text(encoding='utf8')
+            for name in ['LocalApplicationData','Programs','Startup']:
+                folder=tmp/name
+                folder.mkdir(exist_ok=True)
+                text=text.replace('Environment.GetFolderPath(Environment.SpecialFolder.'+name+')','@"'+str(folder)+'"')
+            assert 'GetFolderPath' not in text
+            text=text.replace('Local\\AgentChat.Desktop','Local\\AgentChat.Test.'+tmp.name)
+            text=text.replace(r'Uninstall\AgentChat',r'Uninstall\AgentChat-Test-'+tmp.name)
+            path=tmp/unit
+            path.write_text(body(text) if unit==src else text,encoding='utf8')
+            inputs.append(path)
         out=app/(src+'.exe')
-        run([csc,'/nologo','/codepage:65001','/target:exe','/r:Microsoft.CSharp.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/out:'+str(out),path,*extra],check=True)
+        run([csc,'/nologo','/codepage:65001','/target:exe','/win32manifest:'+str(root/'apps/desktop/app.manifest'),'/r:Microsoft.CSharp.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/out:'+str(out),*inputs,*extra],check=True)
+        if src=='Desktop.cs':
+            pathlib.Path(str(out)+'.config').write_bytes((app/'AgentChat.exe.config').read_bytes())
         return out
     def shell(text):
         text=text.replace('tray.Visible=true','tray.Visible=false')
@@ -94,7 +118,43 @@ with tempfile.TemporaryDirectory() as folder:
             using(var input=File.OpenRead(Environment.GetEnvironmentVariable("AC_TEST_PACKAGE")))
                 StageUpdate(input,file,128*1024*1024);''')
         return text[:text.index('    [STAThread]')]+r"""
+    [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+    [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
+    static void Pump(Task task){
+        var wait=Stopwatch.StartNew();
+        while(!task.IsCompleted){
+            if(wait.Elapsed.TotalSeconds>15)throw new Exception("WebView DPI probe timed out");
+            Application.DoEvents();Thread.Sleep(10);
+        }
+        task.GetAwaiter().GetResult();
+    }
+    void CheckDpi(){
+        var dpi=GetDpiForWindow(Handle);
+        File.WriteAllText(Path.Combine(Root,"dpi-report"),"Windows DPI="+dpi+" WinForms DPI="+DeviceDpi+
+            " awareness="+GetWindowDpiAwarenessContext(Handle)+" visible="+Visible);
+        if(!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(Handle),new IntPtr(-4))||
+           DeviceDpi!=dpi||Visible)throw new Exception("expected a hidden PerMonitorV2 window");
+        var env=CoreWebView2Environment.CreateAsync(null,Path.Combine(Root,"DpiTest"));
+        Pump(env);
+        Pump(browser.EnsureCoreWebView2Async(env.Result));
+        var ready=new TaskCompletionSource<bool>();
+        browser.CoreWebView2.NavigationCompleted+=(s,e)=>ready.TrySetResult(e.IsSuccess);
+        browser.CoreWebView2.NavigateToString("<!doctype html><p>Agent Chat 清晰度</p>");
+        Pump(ready.Task);
+        var metrics=browser.CoreWebView2.ExecuteScriptAsync("[devicePixelRatio,innerWidth]");
+        Pump(metrics);
+        var values=json.Deserialize<double[]>(metrics.Result);
+        string report="DPI="+dpi+" window="+Width+"x"+Height+" WebView="+browser.Width+" CSS="+metrics.Result;
+        File.WriteAllText(Path.Combine(Root,"dpi-report"),report);
+        int maxWidth=Screen.FromControl(this).WorkingArea.Width;
+        if(Visible||!ready.Task.Result||Math.Abs(values[0]-dpi/96.0)>0.02||
+            Math.Abs(values[0]*values[1]-browser.Width)>2||Math.Abs(Width-Math.Min(maxWidth,Pixels(1450)))>2)
+            throw new Exception(report);
+    }
     [STAThread] static void Main(){
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
         using(var d=new Desktop()){
             d.timer.Stop();
             if(Environment.GetEnvironmentVariable("AC_UPDATE_TEST")=="1"){
@@ -123,10 +183,24 @@ with tempfile.TemporaryDirectory() as folder:
                 return;
             }
             d.SetFrame(true);
-            if(d.Visible || d.Padding.Top!=4)throw new Exception("frame");
+            if(d.Visible || d.Padding.Top!=d.Pixels(4))throw new Exception("frame");
+            try{d.CheckDpi();}catch(Exception e){
+                File.AppendAllText(Path.Combine(Root,"dpi-report"),"\n"+e);
+                Environment.ExitCode=1;return;
+            }
             d.SetFrame(false);
             if(d.Padding.Top!=0)throw new Exception("reset");
             var items=d.tray.ContextMenuStrip.Items.OfType<ToolStripMenuItem>();
+            var menu=d.tray.ContextMenuStrip;
+            if(!(menu is TrayMenu)||menu.BackColor.R!=33||items.Count()!=7)throw new Exception("menu style");
+            d.activity.Text="投递 0 · 审批 0";
+            menu.PerformLayout();
+            using(var image=new System.Drawing.Bitmap(menu.Width,menu.Height)){
+                menu.DrawToBitmap(image,menu.ClientRectangle);
+                if(image.Width<220||image.Height<220)throw new Exception("menu layout");
+                string preview=Environment.GetEnvironmentVariable("AC_TRAY_PREVIEW");
+                if(preview!=null)image.Save(preview,System.Drawing.Imaging.ImageFormat.Png);
+            }
             if(!items.Any(i=>i.Text=="从网址更新…"))throw new Exception("menu");
             var startup=items.Single(i=>i.Text=="登录时启动");
             startup.PerformClick();if(!startup.Checked)throw new Exception("startup");
@@ -163,17 +237,26 @@ with tempfile.TemporaryDirectory() as folder:
         text=text.replace('Process.Start(new ProcessStartInfo(Path.Combine(folder,"AgentChat.exe"),args){WorkingDirectory=folder,UseShellExecute=false});',
                           'File.WriteAllText(Path.Combine(Root,"restart-test"),folder+"|"+args);')
         assert 'restart-test' in text
-        text=text.replace('bool quiet=automatic||(args.Length==1&&args[0]=="--quiet");','bool quiet=true;')
-        text=re.sub(r'static bool Confirm.*','static bool Confirm(string s){return true;}',text)
-        text=re.sub(r'var choice=MessageBox.Show.*','var choice=args[1]=="rollback"?DialogResult.No:DialogResult.Cancel;',text)
-        assert 'bool quiet=true;' in text and 'var choice=args' in text
         return text
     setup=compile_test('Setup.cs',maintenance,[root/'.agent-chat-data/build/Keys.cs'])
     desktop=compile_test('Desktop.cs',shell,['/r:System.Web.Extensions.dll',*['/r:'+str(x) for x in app.glob('Microsoft.Web.WebView2.*.dll')]])
     install=tmp/'LocalApplicationData/AgentChat'
-    run([setup,'update',package],check=True)
+    target=tmp/'自定义 Program Files'/'Agent Chat'
+    collision=tmp/'occupied'
+    collision.mkdir()
+    (collision/'keep').write_text('safe')
+    assert run([setup,'update',package,'--quiet','--install-dir',collision]).returncode!=0
+    assert (collision/'keep').read_text()=='safe' and not (install/'active').exists()
+    run([setup,'update',package,'--quiet','--install-dir',target],check=True)
     first=(install/'active').read_text()
-    run([desktop],check=True,env=dict(os.environ,AC_TEST_PROGRAMS=str(tmp/'Programs'),AC_TEST_PACKAGE=str(package),AC_TEST_FAKE=str(fake)))
+    assert pathlib.Path(first).parent==target/'versions'
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,test_key) as key:
+        assert winreg.QueryValueEx(key,'InstallLocation')[0]==str(target)
+    assert run([setup,'update',fake,'--quiet']).returncode!=0
+    assert (install/'active').read_text()==first and len(list((target/'versions').iterdir()))==1
+    probe=run([desktop],env=dict(os.environ,AC_TEST_PROGRAMS=str(tmp/'Programs'),AC_TEST_PACKAGE=str(package),AC_TEST_FAKE=str(fake)))
+    if (install/'dpi-report').exists():print((install/'dpi-report').read_text())
+    probe.check_returncode()
     (install/'data').mkdir(exist_ok=True)
     data=install/'data/agent-chat.sqlite'
     import shutil
@@ -188,6 +271,8 @@ with tempfile.TemporaryDirectory() as folder:
                                             'var currentVersion = "0.1.0";'),encoding='utf8')
     shutil.copyfile(setup,old/'Maintenance.exe')
     shutil.copyfile(desktop,old/'TestShell.exe')
+    with (old/'.agent-chat-files').open('a') as f:
+        f.write('\nTestShell.exe\nrelease.mjs')
     meta=dict(tag_name='v'+version,body='Trial update',prerelease=False,draft=False,assets=[
         dict(name='AgentChat.acupdate',state='uploaded',size=package.stat().st_size,digest='sha256:'+digest,
              browser_download_url='https://github.com/Ayia-Anna/agent-chat/releases/download/v'+version+'/AgentChat.acupdate')])
@@ -243,16 +328,34 @@ with tempfile.TemporaryDirectory() as folder:
     upgraded=pathlib.Path((install/'active').read_text())
     assert (upgraded/'VERSION').read_text().strip()==version
     assert (upgraded/'AgentChat.exe').read_bytes()==(app/'AgentChat.exe').read_bytes()
+    for _ in range(100):
+        if not old.exists():break
+        time.sleep(.1)
+    assert not old.exists() and list((target/'versions').iterdir())==[upgraded],list(old.rglob('*'))
     assert pathlib.Path((install/'previous').read_text().splitlines()[1]).is_file()
     with sqlite3.connect(data) as change:
         change.execute('create table post_update (id int)')
     change.close()
-    run([setup,'manage','rollback'],check=True)
-    assert (install/'active').read_text()==first
+    assert run([setup,'rollback',package,'--quiet']).returncode!=0
+    # No published previous release is necessary for this fixture. Use the signed
+    # current archive as the rollback payload, keeping the real pre-update snapshot.
+    (install/'previous').write_text(version+'\n'+(install/'previous').read_text().splitlines()[1],encoding='utf8')
+    run([setup,'rollback',package,'--quiet'],check=True)
+    assert (install/'active').read_text()!=str(upgraded) and not upgraded.exists()
     connection=sqlite3.connect(data)
     assert not connection.execute("select 1 from sqlite_master where name='post_update'").fetchone()
     connection.close()
-    run([setup,'manage','uninstall'],check=True)
+    user_file=target/'keep.txt'
+    user_file.write_text('untouched')
+    orphan=target/'versions/abcabccc-aaaa-4abc-89ab-0123456789ab'
+    orphan.mkdir()
+    (orphan/'keep.txt').write_text('unmanaged')
+    run([setup,'uninstall','--quiet'],check=True)
+    assert user_file.read_text()=='untouched' and list((target/'versions').iterdir())==[orphan]
+    assert (orphan/'keep.txt').read_text()=='unmanaged'
+    try:winreg.OpenKey(winreg.HKEY_CURRENT_USER,test_key)
+    except FileNotFoundError:pass
+    else:raise AssertionError('uninstall key still registered')
     assert data.exists() and not (install/'active').exists() and not pathlib.Path(first).exists()
     assert not list((tmp/'Programs').glob('*.lnk'))
 print('Desktop bundle, hidden frame, tray, update, rollback, uninstall, service and snapshots OK')

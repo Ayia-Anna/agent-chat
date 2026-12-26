@@ -11,8 +11,27 @@
 - Windows x64 安装包位于 dist/windows/AgentChat-Setup.exe。安装后从开始菜单打开 Agent Chat。需要 .NET Framework 4.8 和 WebView2 运行时。安装包带 Node、网页、服务及插件文件，插件仍需按宿主说明启用。安装器没有 Windows Authenticode 签名。
 - 桌面端使用 .NET WinForms + WebView2。先连接 43120 上的兼容服务，若无人监听则拉起随包服务。检测到不兼容版本会尝试 43122。独立数据保存在 %LOCALAPPDATA%\AgentChat\data\agent-chat.sqlite，开发版数据库在仓库 .agent-chat-data 下，两者不会自动同步。使用非默认端口时，插件环境变量 AGENT_CHAT_PORT 要匹配实际端口。不要同时从两套数据调度同一个真实会话。
 - 关闭窗口会收至托盘。可在托盘中打开、查看投递和审批数量、全部暂停、选择登录启动、安装本地更新、退出。全部暂停后按群恢复。托盘退出只关闭自己启动的服务。检测到自管服务断开后有限次重启。活动请求可能已经在外部执行，重启后先检查待核对列表。
-- 更新前先处理在途任务。用托盘选择 .acupdate 或从开始菜单进入「Agent Chat 维护」。更新包采用构建用户 Windows 密钥容器 AgentChat.LocalRelease.v1 的 RSA 签名。维护工具固定对应公钥，仅同一信任来源的更新可用。托盘「从网址更新」可从 HTTPS 的 .acupdate 地址下载，最多接受三次 HTTPS 跳转，各跳不转发凭据，经签名验证和用户确认后安装。不定时联网，不含公共发布证书。更新前做 SQLite 在线备份、完整性检查和副本迁移演练，成功后切换开始菜单入口。维护工具可回滚上版并保留升级后的快照。卸载保留数据、维护工具、宿主插件配置及任务工作树。
+- 更新前先处理在途任务。用托盘选择 .acupdate 或从开始菜单进入「Agent Chat 维护」。更新包采用构建用户 Windows 密钥容器 AgentChat.LocalRelease.v1 的 RSA 签名。维护工具固定对应公钥，仅同一信任来源的更新可用。托盘「从网址更新」可从 HTTPS 的 .acupdate 地址下载，最多接受三次 HTTPS 跳转，各跳不转发凭据，经签名验证和用户确认后安装。不定时联网，不含公共发布证书。
 - 构建命令为 `pwsh -NoProfile -File apps/desktop/build.ps1`，需已有仓库前端依赖。安装包及更新包在 dist/windows，属于本机构建产物。测试使用 `python -X utf8 tests/desktop-smoke.py`。
+
+### 0.2.2 本地构建的安装与维护
+
+- 首次运行 `AgentChat-Setup.exe` 可浏览或直接输入独立安装目录。默认位置为 `%LOCALAPPDATA%\Programs\Agent Chat`。选择新位置请使用有写入权限的本机空目录，避免符号链接或目录联接。安装器为新建的程序目录设置当前用户、管理员与 SYSTEM 的权限。
+- 工作台、安装器、维护工具和快捷方式使用同一套多尺寸图标。托盘菜单首行显示投递和审批数量，右侧开关表示登录自启状态。
+- 桌面程序使用 PerMonitorV2，WebView2 跟随显示器的缩放比例。部署时请保留 `AgentChat.exe.config`。在 150% 缩放下，离屏测试检查窗口和 WinForms 均为 144 DPI、网页像素比为 1.5，并校验网页宽度与物理像素宽度一致。无需改动 Windows 缩放或网页缩放。
+- 维护时先从托盘退出。更新沿用当前安装路径。安装器先验签、备份数据库并在副本上演练迁移，再切换开始菜单、登录启动项和 Windows 卸载登记。完成后按安装清单清理旧程序目录，正常情况下只留一套可运行程序。请使用开始菜单启动，避免收藏带版本编号的绝对路径。
+- 回滚时从「Agent Chat 维护 → 回滚上版」选择上一个版本的同来源签名 `.acupdate` 文件。需要保留升级前的数据库快照。恢复前会备份现有数据，升级后产生的消息只留在备份中。重新安装到已卸载的环境后，旧的回滚记录不再可用。
+- 从 Windows「已安装的应用」或「Agent Chat 维护」卸载。程序文件、快捷方式、自启、WebView 缓存、暂存更新包和卸载登记都会移除。运行中的维护程序退出后，由 Windows PowerShell 核实路径与文件摘要再清理自身和空目录。聊天数据、附件、备份、单独安装的宿主插件、外部工作树和用户额外放入的文件会保留。
+
+在安装包所在目录中也可用 PowerShell 静默执行。下列命令分别对应安装、更新和卸载，按需选择。
+
+```powershell
+.\AgentChat-Setup.exe --quiet --install-dir "E:\Program Files\Agent Chat"
+.\AgentChat-Setup.exe update ".\AgentChat.acupdate" --quiet
+.\AgentChat-Setup.exe uninstall --quiet
+```
+
+静默执行返回 0 表示成功，1 表示操作失败，3 表示新版本已安装但旧文件清理未完成。可查阅 `%TEMP%\AgentChat-setup-error.txt`，退出后的维护程序清理异常记录在 `%TEMP%\AgentChat-cleanup-error.txt`。
 
 ### 检查更新
 
@@ -68,7 +87,7 @@
 
 - [工作台测试](../tests/workbench.test.ts) 覆盖独占私聊、可见性、主持、时限、审批、人工收录及临时 Git 仓库真实文件写入和测试。真实投递适配器使用夹具。
 - [ACP 夹具](../tests/acp-fixture.mjs) 验证一次授权选择。[无头浏览器](../tests/headless.py) 验证受众操作、讨论回执与多消息结论。
-- [安装包测试](../tests/desktop-smoke.py) 使用临时目录验签、拒绝篡改、运行内置服务、重启并验证快照和迁移。后续已验收静默安装、托盘进程、自动拉起后台服务和覆盖升级。未控制桌面，未实测可见 WebView2 窗口、托盘菜单点击、登录自启、卸载及回滚。
+- [安装包测试](../tests/desktop-smoke.py) 覆盖签名校验、图标资源、服务与快照、中文及空格路径、安装与更新、仅保留当前程序、回滚、卸载和用户文件保留。自动更新使用隔离的 GitHub 响应与本地签名包。托盘菜单通过离屏渲染和测试进程中的事件调用验证，未控制可见桌面。Windows 实机另验收了从 0.2.1 更新、本机卸载与重新安装、托盘启动、附件和历史记录。
 
 ## 2026-12-25 · 已安装版本实机验收
 
