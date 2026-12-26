@@ -31,7 +31,7 @@ export function TitleTools({back,forward,tab,live,connection}:Props){
     </span>
     <div className="title-status" role="status" data-connection={connection}>
       <span>{{connecting:'连接中',online:'本地服务已连接',retrying:'服务重连中'}[connection]}</span>
-      <span>{live?'真实模式 · 按授权投递':'演示模式 · 不调用真实模型'}</span>
+      <span>{live?'真实工作区':'演示区'}<span className="mode-detail">{live?' · 按授权投递':' · 模拟回复'}</span></span>
     </div>
   </>;
 }

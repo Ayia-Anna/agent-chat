@@ -15,8 +15,7 @@ with sync_playwright() as pw:
     page=browser.new_page(viewport={'width':1440,'height':960})
     page.set_default_timeout(12000)
     page.goto('http://127.0.0.1:43120')
-    if '真实工作区' not in page.locator('.status-pill').inner_text():
-        page.locator('.status-pill').click()
+    expect(page.locator('.title-status')).to_contain_text('真实工作区')
     with page.expect_response(lambda r: r.url.endswith('/candidates/discover')) as found:
         page.locator('.rail-links button').filter(has_text='成员库').click()
     records=found.value.json()['bindings']

@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory() as folder:
     def verify(file,dest):
         return run([dist/'AgentChat-Setup.exe','verify',file,dest]).returncode
     assert verify(package,app)==0
+    assert (app/'AgentChat-LICENSE.txt').read_bytes()==(root/'LICENSE').read_bytes()
     # Inspect the actual compiled shell without constructing a Form or touching the desktop.
     script=r"""
     $ErrorActionPreference='Stop'

@@ -4,6 +4,10 @@
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
 
+**[下载 Windows x64 版](https://github.com/Ayia-Anna/agent-chat/releases/latest)**　首次安装请选择 `AgentChat-Setup.exe`。需要 .NET Framework 4.8 和 WebView2 运行时。0.2.0 试用版安装器未做 Windows 代码签名，系统可能提示未知发布者。
+
+**工作区**　启动或刷新后默认进入真实工作区。想先体验模拟群聊，请打开「设置 → 工作区模式 → 进入演示区」。演示区不调用真实模型，按相同路径可返回真实工作区。切换工作区不会停止已发出的任务。
+
 详细调研与产品设计文档见 [Agent-Chat.md](./Agent-Chat.md) 与 [Agent-Chat.html](./Agent-Chat.html)。
 
 当前安装、凭据、故障排查及实测范围见[第二轮联调记录](./docs/bridge-validation.md)。早期状态见[首期代码复核](./docs/first-release-review.md)。前端、主服务和插件需使用配套版本。

@@ -1,3 +1,4 @@
+import { Icon } from './Icon';
 import { ProductIcon } from './MemberPanel';
 import { WorkspaceRail } from './WorkspaceRail';
 import { useEffect, useState } from 'react';
@@ -127,9 +128,9 @@ export function SettingsView({
                       : '数据与隐私'}
               </span>
             </div>
-            <button onClick={load}>
+            {section === 'connectors' && <button onClick={load}>
               {workspaceMode === 'demo' ? '刷新演示连接' : '↻ 重新探测本机连接器'}
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -195,13 +196,26 @@ export function SettingsView({
           {section === 'prefs' && (
             <div>
               <div className="list-section-head">
-                <span>示例群与真实工作区隔离（第 14 节）</span>
+                <span>当前工作区</span>
                 <span className="line-fill" />
               </div>
-              <p style={{ fontSize: 14, color: 'var(--dim)', lineHeight: 1.7 }}>
-                示例群与真实连接数据完全隔离：示例群的发送按钮永远走本地 Mock
-                模拟器，不触发真实投递或模型费用；切换至真实工作区后，仅向你主动配对并确认的会话发送经授权的讨论包。
-              </p>
+              <div className="workspace-choice">
+                <div>
+                  <strong>{workspaceMode === 'live' ? '真实工作区' : '演示区'}</strong>
+                  <p>{workspaceMode === 'live'
+                    ? '群聊可调用已授权的本机成员。想先体验功能，可以进入演示区，使用示例群和模拟回复。'
+                    : '仅使用示例数据和模拟回复，不调用真实模型。重新加载工作台会回到真实工作区。'}</p>
+                </div>
+                <button className="btn-outline" onClick={() => onChangeWorkspaceMode(workspaceMode === 'live' ? 'demo' : 'live')}>
+                  <Icon name="swap" size={16} />
+                  {workspaceMode === 'live' ? '进入演示区' : '返回真实工作区'}
+                </button>
+              </div>
+              <p className="workspace-note">两个工作区的数据相互隔离。切换后，原工作区正在执行的任务会继续运行。</p>
+              <div className="list-section-head">
+                <span>讨论管理</span>
+                <span className="line-fill" />
+              </div>
               <button className="btn-outline" onClick={() => void stopAll()}>
                 停止当前工作区全部群聊
               </button>
@@ -210,20 +224,6 @@ export function SettingsView({
                   {stopReport}
                 </p>
               )}
-              <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
-                <button
-                  className={workspaceMode === 'demo' ? 'btn-primary' : 'btn-outline'}
-                  onClick={() => onChangeWorkspaceMode('demo')}
-                >
-                  示例演示区（模拟数据 · 不调用模型）
-                </button>
-                <button
-                  className={workspaceMode === 'live' ? 'btn-primary' : 'btn-outline'}
-                  onClick={() => onChangeWorkspaceMode('live')}
-                >
-                  真实连接区（本机适配器）
-                </button>
-              </div>
             </div>
           )}
 

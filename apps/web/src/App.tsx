@@ -17,7 +17,7 @@ export function App() {
   const [future,setFuture]=useState<Place[]>([]);
   const [tab, setTab] = useState<TabKey>('chat');
   const [connection,setConnection]=useState<'connecting'|'online'|'retrying'>('connecting');
-  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'live'>('demo');
+  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'live'>('live');
   const [projects,setProjects]=useState(['默认项目']);
   const [project,setProject]=useState('默认项目');
   const [rooms, setRooms] = useState<RoomWithMembers[]>([]);
@@ -54,6 +54,7 @@ export function App() {
 
   function switchWorkspace(next: 'demo' | 'live') {
     if (next === workspaceMode) return;
+    setTab('chat');
     setPast([]);setFuture([]);
     setRooms([]);setProjects(['默认项目']);setProject('默认项目');
     setActiveRoomId('');
@@ -122,8 +123,7 @@ export function App() {
 
   return (
     <NavigationContext.Provider value={{
-      tab, pending:pendingApprovals,live:workspaceMode==='live',
-      switchMode:()=>switchWorkspace(workspaceMode==='live'?'demo':'live'),
+      tab, pending:pendingApprovals,
       navigate:key=>visit(key),
       back:()=>tab==='settings'&&past.length?move(-1):visit('chat')
     }}>

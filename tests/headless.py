@@ -12,6 +12,8 @@ const store = new RoomStore(openDatabase(':memory:'));
 seedDemoWorkspace(store);
 const adapters = new AdapterRegistry();
 adapters.codex.discover=async()=>[];
+const probe=adapters.probeAll.bind(adapters);
+adapters.probeAll=async (db,demo)=>demo?probe(db,true):[];
 const scheduler = new RoomScheduler(store, adapters);
 for(let i=1;i<=115;i++) scheduler.sendMessage({roomId:'room_demo_mat',mode:'post_only',text:'page-test-'+i});
 const app = createHttpServer(store, scheduler, adapters, new AgentChatMcpHandler(store, scheduler),
@@ -35,6 +37,20 @@ def verify(url):
                 page.locator('.brand:visible').click()
             else:
                 page.locator(".rail-links button").filter(has_text=text).first.click()
+        mode = page.locator(".title-status")
+        def switch_workspace(button, expected):
+            tab("设置")
+            page.locator(".room-item:visible").filter(has_text="工作区模式").click()
+            page.get_by_role("button", name=button, exact=True).click()
+            expect(mode).to_contain_text(expected)
+            expect(page.locator(".title-section")).to_have_text("REVIEW LOG")
+        def enter_demo():
+            expect(mode).to_contain_text("真实工作区")
+            expect(page.locator(".empty-chat")).to_be_visible()
+            expect(page.locator(".rail-links button")).to_have_count(4)
+            expect(page.locator(".rail-links")).not_to_contain_text("演示区")
+            switch_workspace("进入演示区", "演示区 · 模拟回复")
+        enter_demo()
         chat = page.locator(".composer .mention-editor")
         page.locator(".room-item").filter(has_text="渲染管线优化").click()
         expect(page.locator(".seat-name").first).to_be_visible()
@@ -102,6 +118,7 @@ def verify(url):
         page.mouse.up()
         assert rail_width()==right["width"]+90
         page.reload()
+        enter_demo()
         expect(divider).to_have_attribute("aria-valuenow",str(int(right["width"]+90)))
         page.set_viewport_size({"width":2560,"height":1290})
         logo=page.locator(".brand svg").bounding_box()
@@ -447,6 +464,7 @@ def verify(url):
             page.locator(".media-item button",has_text="示例.txt").click()
         assert download.value.path().read_bytes()==b"test"
         page.reload()
+        enter_demo()
         page.locator(".room-item").filter(has_text="附件测试").click()
         expect(page.locator(".media-item")).to_have_count(3)
         expect(page.locator(".seat-model").first).to_contain_text("high")
@@ -476,13 +494,13 @@ def verify(url):
         expect(page.locator(".people")).to_be_visible()
         page.locator(".rail-mask").click(position={"x":50,"y":120})
         page.set_viewport_size({"width":1440,"height":950})
-        page.locator(".status-pill").click()
+        switch_workspace("返回真实工作区", "真实工作区")
         expect(page.locator(".room-item")).to_have_count(0)
         expect(back).to_be_disabled()
         expect(forward).to_be_disabled()
         tab("任务与结论")
         expect(page.get_by_text("隔离着色器预热的影响", exact=True)).to_have_count(0)
-        expect(page.locator(".status-pill")).to_have_text("真实工作区")
+        expect(mode).to_contain_text("真实工作区")
         expect(page.locator(".window-controls")).to_have_count(0)
         page.add_init_script("""(()=>{
             const bridge=new EventTarget();
@@ -495,6 +513,7 @@ def verify(url):
             };
         })()""")
         page.reload()
+        enter_demo()
         controls=page.locator(".window-controls")
         expect(controls).to_be_visible()
         for w in (2560,1440,1024,880):
