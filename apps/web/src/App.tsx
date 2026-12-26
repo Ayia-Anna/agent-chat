@@ -149,13 +149,13 @@ export function App() {
         </svg>
       </div>
       <header className="titlebar">
-        <button className="brand" aria-label="群聊" title="返回群聊" onClick={()=>visit('chat')}>
+        <div className="brand">
           <svg width="26" height="22" viewBox="0 0 26 22" fill="none" aria-hidden="true">
             <path fill="currentColor" d="M0 2h18v4H0zM0 9h12v4H0zM0 16h8v4H0z"/>
             <path fill="#F4F0E5" d="M15 9h11v4H15z"/>
           </svg>
           <span>AGENT CHAT</span>
-        </button>
+        </div>
         <TitleTools back={past.length?()=>move(-1):undefined} forward={future.length?()=>move(1):undefined}
           tab={tab} connection={connection} live={workspaceMode==='live'}/>
         <WindowControls/>

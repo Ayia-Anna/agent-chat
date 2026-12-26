@@ -35,7 +35,9 @@ def verify(url):
             page.get_by_text(text, exact=True).filter(visible=True).first.click()
         def tab(text):
             if text=="群聊":
-                page.locator('.brand:visible').click()
+                if not page.locator('.chat-workspace').is_visible():
+                    page.locator('.rail-return:visible').click()
+                expect(page.locator('.chat-workspace')).to_be_visible()
             else:
                 page.locator(".rail-links button").filter(has_text=text).first.click()
         mode = page.locator(".title-status")
@@ -637,21 +639,18 @@ def verify(url):
         controls=page.locator(".window-controls")
         expect(controls).to_be_visible()
         brand=page.locator(".titlebar .brand")
-        brand.locator("svg").click()
-        before=brand.locator("span").bounding_box()
-        page.keyboard.press("Tab")
-        expect(page.locator("button:focus-visible")).to_have_css("outline-style","solid")
-        page.keyboard.press("Shift+Tab")
-        expect(brand).to_be_focused()
-        expect(brand).to_have_css("outline-style","none")
-        expect(brand.locator("span")).to_have_css("text-decoration-line","underline")
-        assert brand.locator("span").bounding_box()==before
+        assert brand.evaluate("el => el.tabIndex === -1 && !el.matches('button, a, [role=button], [title]')")
+        expect(brand).to_have_css("cursor","default")
         enter_demo()
-        brand.locator("svg").click()
-        expect(brand.locator("span")).to_have_css("text-decoration-line","none")
-        page.keyboard.press("ArrowDown")
-        expect(brand).to_have_css("outline-style","none")
-        expect(brand.locator("span")).to_have_css("text-decoration-line","underline")
+        for section in ("成员库","审批中心","任务与结论","设置"):
+            tab(section)
+            back_to_chat=page.locator(".rail-return:visible")
+            expect(back_to_chat).to_be_visible()
+            for part in ("svg","span"):
+                brand.locator(part).click()
+                expect(brand).not_to_be_focused()
+                expect(back_to_chat).to_be_visible()
+            tab("群聊")
         for name in ("渲染管线优化","材质工具开发","项目架构评审"):
             page.locator(".room-row .room-item").filter(has_text=name).click()
             expect(page.locator(".room-overview h1")).to_have_text(name)

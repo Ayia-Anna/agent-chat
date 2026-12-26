@@ -81,19 +81,12 @@ textarea:focus-visible {
 .workspace .workspace-rail{padding:0;overflow:hidden;background:var(--panel);border-right:1px solid #403d38}
 .workspace{background:var(--bg)}
 .titlebar .brand{
+  display:flex;align-items:center;white-space:nowrap;cursor:default;
   flex:none;justify-content:flex-start;height:55px;width:var(--rail-width);padding:0 18px 12px;position:relative;z-index:1;gap:10px;
   font:700 clamp(17px,1.28vw,20px) "DengXian","等线","Segoe UI",sans-serif;
   letter-spacing:1px;color:var(--title)
 }
 .brand svg{color:var(--accent);width:24px}
-.titlebar .brand:hover{background:var(--muted-bg)}
-/* The hit area spans the sidebar. Show keyboard focus on the wordmark only. */
-.titlebar .brand:focus-visible{outline:none}
-.titlebar .brand:focus-visible span{
-  text-decoration:underline 2px;
-  text-underline-offset:4px;
-  text-decoration-skip-ink:none
-}
 .rail-scroll{padding:14px;overflow:auto;flex:1;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .rail-links{display:grid;flex:none;gap:2px;border-top:1px solid var(--line);padding:12px 14px}
 .rail-link .tab-badge{margin-left:auto}
@@ -1246,11 +1239,10 @@ details[open]>summary:before{transform:rotate(135deg)}
   .quota-meter{flex:1}
 }
 
-.titlebar:has(.window-controls){
+.titlebar:has(.window-controls),.titlebar:has(.window-controls) .brand{
   -webkit-app-region:drag;app-region:drag
 }
-.titlebar:has(.window-controls) .brand{cursor:default;background:transparent}
-.titlebar:has(.window-controls) .brand svg,.window-controls,.window-controls button{
+.window-controls,.window-controls button{
   -webkit-app-region:no-drag;app-region:no-drag;cursor:pointer
 }
 .window-controls{display:flex;color:var(--dim)}
