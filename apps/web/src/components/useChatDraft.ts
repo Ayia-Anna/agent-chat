@@ -74,7 +74,9 @@ export function useChatDraft(
   }
   const [preview, setPreview] = useState(false);
   const previewRef = useRef<HTMLDivElement>(null);
+  const [previewHeight,setPreviewHeight]=useState<number>();
   function switchPreview(open: boolean) {
+    if (open) setPreviewHeight(inputRef.current?.getBoundingClientRect().height);
     setPreview(open);
     setShowMentionPop(false);
     requestAnimationFrame(() => (open ? previewRef : inputRef).current?.focus());
@@ -346,6 +348,7 @@ export function useChatDraft(
     preview,
     switchPreview,
     previewRef,
+    previewHeight,
     canSend,
     handleSend,
     draft,

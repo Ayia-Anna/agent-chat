@@ -1,4 +1,8 @@
 const paths = {
+  more:'M2 8.5h3v3H2zM8.5 8.5h3v3h-3zM15 8.5h3v3h-3z',
+  pin:'M6 2h8l-1 6 3 3v1H4v-1l3-3zM10 12v6',
+  rename:'M3 13 14 2l4 4L7 17l-5 1zM11 5l4 4',
+  trash:'M2 5h16M7 5V2h6v3M5 5l1 13h8l1-13M8 8v7M12 8v7',
   close:'M4 4l12 12M16 4 4 16',
   globe:'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0M2 10h16M10 2Q3 10 10 18Q17 10 10 2',
   lock:'M4 9h12v9H4zM6 9V6a4 4 0 0 1 8 0v3M10 12v3',
@@ -23,7 +27,7 @@ const paths = {
 };
 
 export function Icon({name,size=16}:{name:keyof typeof paths;size?:number}){
-  const solid=name==='pause'||name==='stop'||name==='play';
+  const solid=name==='pause'||name==='stop'||name==='play'||name==='more';
   return <svg className="ui-icon" aria-hidden="true" focusable="false" width={size} height={size}
     viewBox="0 0 20 20" fill={solid?'currentColor':'none'} stroke={solid?'none':'currentColor'}
     strokeWidth={name==='plus'?2:1.6} strokeLinejoin="round">

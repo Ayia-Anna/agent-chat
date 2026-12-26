@@ -15,6 +15,7 @@ import type {
 export interface RoomWithMembers extends RoomRecord {
   members: RoomMemberRecord[];
   messageCount: number;
+  pinned: boolean;
 }
 
 let cachedToken: string | null = null;
@@ -68,10 +69,16 @@ export async function fileBlob(id:string,retry=true,resource:'files'|'avatars'='
 
 export const api = {
   createProject:(name:string,mode:string)=>apiFetch('/v1/projects',{method:'POST',body:JSON.stringify({name,mode})}),
+  changeProject:(mode:RoomRecord['mode'],name:string,change:{newName:string}|{pinned:boolean})=>
+    apiFetch('/v1/projects',{method:'PATCH',body:JSON.stringify({mode,name,...change})}),
+  deleteProject:(mode:RoomRecord['mode'],name:string,deleteRoomIds?:string[])=>
+    apiFetch('/v1/projects',{method:'DELETE',body:JSON.stringify({mode,name,deleteRoomIds})}),
+  changeRoom:(mode:RoomRecord['mode'],id:string,change:{name:string}|{pinned:boolean}|{projectName:string}|null)=>
+    apiFetch('/v1/rooms/'+encodeURIComponent(id),{method:change?'PATCH':'DELETE',body:JSON.stringify({mode,...change})}),
   profile:(member:RoomMemberRecord,change?:object)=>apiFetch<{
     kind:'demo'|'readonly'|'codex'|'opencode'|'antigravity';options:ModelOption[];member:RoomMemberRecord
   }>('/v1/rooms/'+member.roomId+'/members/'+member.memberId+'/model',change?{method:'PATCH',body:JSON.stringify(change)}:undefined),
-  listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[] }>(`/v1/rooms?mode=${mode}`,{signal}),
+  listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[];pinnedProjects:string[] }>(`/v1/rooms?mode=${mode}`,{signal}),
   createRoom: (body: { name: string; projectName: string; mode: 'demo' | 'live'; bindingIds: string[]; exclusive?:boolean; isolateHosts?:boolean; budgetTotal?: number }) =>
     apiFetch<{ room: RoomWithMembers }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),
   openCodeAccess: (method = 'GET', body?: object) => apiFetch<{endpoint:string; configured:boolean}>(

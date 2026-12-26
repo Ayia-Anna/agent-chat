@@ -75,12 +75,17 @@ export class RoomJournal {
       if (e.eventType === 'binding.revoked') {
         for (const r of this.store.listRooms()) this.queue(r.id, true);
       }
+      if (e.eventType === 'project.updated' || e.eventType === 'project.deleted') {
+        for (const id of e.payload.movedRoomIds as string[]) this.queue(id, false);
+      }
       if (!e.roomId) return;
-      if (
-        e.eventType === 'room.updated' &&
-        this.manifests.get(e.roomId)?.name !== this.store.getRoom(e.roomId)?.name
-      )
-        this.queue(e.roomId, false);
+      if (e.eventType === 'room.deleted') this.queue(e.roomId, false);
+      if (e.eventType === 'room.updated') {
+        const current = this.store.getRoom(e.roomId);
+        const previous = this.manifests.get(e.roomId);
+        if (current && (previous?.name !== current.name || previous.project !== current.projectName))
+          this.queue(e.roomId, false);
+      }
       if (
         e.eventType === 'delivery.updated' &&
         ['cancelled', 'failed', 'published'].includes(
@@ -128,7 +133,13 @@ export class RoomJournal {
   }
   private async write(id: string, rebuild: boolean) {
     const room = this.store.getRoom(id);
-    if (!room) return;
+    if (!room) {
+      // Clear after any outstanding write, leaving the local archive in place.
+      this.manifests.delete(id);
+      this.serialized.delete(id);
+      this.cursor.delete(id);
+      return;
+    }
     const files = this.paths(id);
     await directory(files.folder);
     const roster = this.store.listMembers(id, false);
@@ -217,7 +228,7 @@ export class RoomJournal {
         if (lines) await fs.appendFile(rebuild ? tmp : files.history, lines, { mode: 0o600 });
         after = rows.at(-1)!.seq;
       }
-      if (rebuild) await fs.rename(tmp, files.history);
+      if (rebuild && this.store.getRoom(id)) await fs.rename(tmp, files.history);
       this.cursor.set(id, end);
     } finally {
       if (rebuild) await fs.unlink(tmp).catch(() => {});

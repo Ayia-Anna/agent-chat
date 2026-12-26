@@ -3,19 +3,152 @@ import { type RoomRecord } from '@agent-chat/shared';
 import { uid, nowIso } from './shared.ts';
 // ==================== Rooms & Members ====================
 
-export function listProjects(this: RoomStore, mode: string) {
-  return this.db
-    .prepare("SELECT name FROM projects WHERE mode=? ORDER BY name='默认项目' DESC,rowid")
-    .all(mode)
-    .map((row) => String(row.name));
+type Mode = RoomRecord['mode'];
+const defaultProject = '默认项目';
+
+// The unique (room_id, seq) index gives one seek per room. Renames, budget and
+// membership changes also touch rooms.updated_at, but are not chat activity.
+export function workspaceIndex(this: RoomStore, mode?: Mode) {
+  const rows = this.db.prepare(`
+    SELECT r.*, last.seq AS message_count
+    FROM rooms r LEFT JOIN messages last ON last.rowid=(
+      SELECT rowid FROM messages WHERE room_id=r.id ORDER BY seq DESC LIMIT 1
+    )
+    ${mode ? 'WHERE r.mode=?' : ''}
+    ORDER BY last.created_at DESC, last.rowid DESC, r.rowid ASC
+  `).all(...(mode ? [mode] : []));
+  const projectMode = mode ?? 'demo';
+  const rank = new Map<string,number>();
+  for (const row of rows) {
+    if (row.mode === projectMode && row.message_count && !rank.has(String(row.project_name)))
+      rank.set(String(row.project_name), rank.size);
+  }
+  const projects = this.db.prepare('SELECT name,pin_order FROM projects WHERE mode=? ORDER BY rowid')
+    .all(projectMode).sort((a,b) => Number(b.pin_order)-Number(a.pin_order) ||
+      (rank.get(String(a.name)) ?? rank.size) - (rank.get(String(b.name)) ?? rank.size));
+  // Apply room pins only after ranking projects. Pinning a quiet group must
+  // never make its parent look more recent.
+  return {
+    projects: projects.map(p => String(p.name)),
+    pinnedProjects: projects.filter(p => p.pin_order).map(p => String(p.name)),
+    rooms: rows.sort((a,b) => Number(b.pin_order)-Number(a.pin_order)).map(row => ({
+      ...mapRoom(row), pinned: Boolean(row.pin_order), messageCount: Number(row.message_count ?? 0),
+    })),
+  };
+}
+
+export function listProjects(this: RoomStore, mode: Mode) {
+  return this.workspaceIndex(mode).projects;
+}
+
+function validName(value: unknown, project: boolean) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > (project ? 48 : 128) || /[\x00-\x1f]/.test(name))
+    throw new RangeError(project ? '项目名称无效' : '群聊名称无效');
+  return name;
 }
 
 export function createProject(this: RoomStore, mode: string, name: string) {
-  if (!['demo', 'live'].includes(mode) || !name || name.length > 48 || /[\x00-\x1f]/.test(name))
-    throw new RangeError('项目名称无效');
+  if (!['demo', 'live'].includes(mode)) throw new RangeError('无效工作区');
+  name = validName(name, true);
   return (
     this.db.prepare('INSERT OR IGNORE INTO projects(mode,name) VALUES (?,?)').run(mode, name).changes === 1
   );
+}
+
+function projectName(store:RoomStore, mode:Mode, value:unknown) {
+  const row=store.db.prepare('SELECT name FROM projects WHERE mode=? AND name=?')
+    .get(mode, validName(value,true));
+  if (!row) throw new RangeError('项目不存在，请刷新后重试');
+  return String(row.name);
+}
+
+function pinOrder(store: RoomStore, table: 'projects'|'rooms', mode:Mode, pinned:unknown) {
+  if(typeof pinned !== 'boolean') throw new RangeError('无效置顶选项');
+  return pinned ? Number(store.db.prepare(`SELECT COALESCE(MAX(pin_order),0)+1 AS n FROM ${table} WHERE mode=?`).get(mode)!.n) : 0;
+}
+
+function moveProjectRooms(store: RoomStore, mode: Mode, name: string, next: string) {
+  return store.db
+    .prepare('UPDATE rooms SET project_name=? WHERE mode=? AND project_name=? RETURNING id')
+    .all(next, mode, name).map(row => String(row.id));
+}
+
+export function editProject(this: RoomStore, mode: Mode, value: unknown, patch: Record<string,unknown>) {
+  return this.transaction(() => {
+    const name=projectName(this,mode,value);
+    let movedRoomIds: string[] = [];
+    if ('pinned' in patch) {
+      this.db.prepare('UPDATE projects SET pin_order=? WHERE mode=? AND name=?')
+        .run(pinOrder(this,'projects',mode,patch.pinned),mode,name);
+    } else {
+      if (name===defaultProject) throw new RangeError('默认项目不能重命名或删除');
+      const next=validName(patch.newName,true);
+      const conflict=this.db.prepare('SELECT name FROM projects WHERE mode=? AND name=?').get(mode,next);
+      if (conflict && conflict.name!==name) throw new RangeError('同名项目已存在');
+      this.db.prepare('UPDATE projects SET name=? WHERE mode=? AND name=?').run(next,mode,name);
+      movedRoomIds = moveProjectRooms(this, mode, name, next);
+    }
+    this.emitEvent(null,'project.updated',{mode,name,movedRoomIds});
+  });
+}
+
+export function deleteProject(this: RoomStore, mode: Mode, value: unknown, deleteRoomIds?: unknown) {
+  this.transaction(() => {
+    const name = projectName(this, mode, value);
+    if (name === defaultProject) throw new RangeError('默认项目不能删除');
+    let movedRoomIds: string[] = [];
+    if (deleteRoomIds === undefined) {
+      movedRoomIds = moveProjectRooms(this, mode, name, defaultProject);
+    } else {
+      // Bind destructive consent to the exact group list shown when the dialog opened.
+      if (!Array.isArray(deleteRoomIds)) throw new RangeError('无效的群聊列表');
+      const expected = new Set(deleteRoomIds);
+      const rooms = this.db.prepare('SELECT id FROM rooms WHERE mode=? AND project_name=?').all(mode, name);
+      if (rooms.length !== deleteRoomIds.length || rooms.some(row => !expected.has(row.id)))
+        throw new RangeError('项目内的群聊已变动，请重新打开删除弹窗确认。');
+      // Each room uses the same transaction and post-commit notifications as a single deletion.
+      for (const row of rooms) this.deleteRoom(String(row.id), mode);
+    }
+    this.db.prepare('DELETE FROM projects WHERE mode=? AND name=?').run(mode, name);
+    this.emitEvent(null, 'project.deleted', { mode, name, movedRoomIds });
+  });
+}
+
+export function editRoom(this: RoomStore, id:string, mode: Mode, patch: Record<string,unknown>) {
+  return this.transaction(() => {
+    const room=this.getRoom(id);
+    if (!room || room.mode!==mode) throw new RangeError('群聊不存在');
+    if ('name' in patch) this.db.prepare('UPDATE rooms SET name=? WHERE id=?').run(validName(patch.name,false),id);
+    else if ('projectName' in patch)
+      this.db.prepare('UPDATE rooms SET project_name=? WHERE id=?').run(projectName(this,mode,patch.projectName),id);
+    else if ('pinned' in patch)
+      this.db.prepare('UPDATE rooms SET pin_order=? WHERE id=?').run(pinOrder(this,'rooms',mode,patch.pinned),id);
+    else throw new RangeError('无效的群聊操作');
+    this.emitEvent(id,'room.updated',{room:this.getRoom(id)});
+  });
+}
+
+export function deleteRoom(this: RoomStore, id:string, mode:Mode) {
+  this.transaction(() => {
+    const room=this.getRoom(id);
+    if (!room || room.mode!==mode) throw new RangeError('群聊不存在');
+    if (this.db.prepare(`SELECT 1 FROM deliveries WHERE room_id=? AND state NOT IN ('failed','published','cancelled')
+      UNION ALL SELECT 1 FROM approvals WHERE room_id=? AND status='pending' AND expires_at>? LIMIT 1`).get(id,id,nowIso()))
+      throw new RangeError('「' + room.name + '」还有未完成的请求。请先停止讨论，并处理待审批或待核对的投递。');
+    // Most room data cascades. Remove auxiliary rows without foreign keys,
+    // but keep native-session isolation reservations and files on disk.
+    for (const sql of [
+      'DELETE FROM session_leases WHERE holder_id IN (SELECT id FROM deliveries WHERE room_id=?)',
+      'DELETE FROM reviews WHERE delivery_id IN (SELECT id FROM deliveries WHERE room_id=?)',
+      'DELETE FROM delivery_approvals WHERE delivery_id IN (SELECT id FROM deliveries WHERE room_id=?)',
+      'DELETE FROM task_writes WHERE task_id IN (SELECT id FROM tasks WHERE room_id=?)',
+      'DELETE FROM task_trees WHERE task_id IN (SELECT id FROM tasks WHERE room_id=?)',
+      'DELETE FROM events WHERE room_id=?',
+      'DELETE FROM rooms WHERE id=?',
+    ]) this.db.prepare(sql).run(id);
+    this.emitEvent(id,'room.deleted',{mode});
+  });
 }
 
 export function createRoom(
@@ -47,7 +180,7 @@ export function createRoom(
       .run(
         id,
         canonical.name,
-        input.name,
+        validName(input.name,false),
         input.description ?? '',
         input.mode ?? 'live',
         budget,

@@ -110,7 +110,8 @@ def verify(url):
         divider=page.get_by_role("separator",name="调整成员栏宽度")
         def rail_width():
             return page.locator(".people").bounding_box()["width"]
-        assert right["width"] == round(title["width"]*.29)
+        assert page.locator(".projects").bounding_box()["width"] >= 222
+        assert right["width"] == round(title["width"]*.315)
         pos=divider.bounding_box()
         x,y=pos["x"]+pos["width"]/2,pos["y"]+pos["height"]/2
         page.mouse.move(x,y)
@@ -120,20 +121,23 @@ def verify(url):
         assert rail_width()==right["width"]+90
         page.reload()
         enter_demo()
+        expect(page.locator(".room-item.active:visible")).to_contain_text("材质工具开发")
+        page.locator(".room-item").filter(has_text="渲染管线优化").click()
         expect(divider).to_have_attribute("aria-valuenow",str(int(right["width"]+90)))
         page.set_viewport_size({"width":2560,"height":1290})
         logo=page.locator(".brand svg").bounding_box()
         assert logo==dict(x=24,y=10.5,width=24,height=22),logo
         assert page.locator(".brand span").evaluate("el=>getComputedStyle(el).fontSize")=="20px"
-        expect(divider).to_have_attribute("aria-valuenow",str(round((right["width"]+90)/title["width"]*2294)))
+        wide=page.locator(".room-surface").bounding_box()["width"]
+        expect(divider).to_have_attribute("aria-valuenow",str(round((right["width"]+90)/title["width"]*wide)))
         divider.press("ArrowRight")
-        assert rail_width()==round((right["width"]+90)/title["width"]*2294)-16
+        assert rail_width()==round((right["width"]+90)/title["width"]*wide)-16
         divider.press("End")
         assert rail_width()==280
         divider.dblclick()
-        assert rail_width()==520
+        assert rail_width()==550
         page.set_viewport_size({"width":991,"height":720})
-        expect(divider).to_have_attribute("aria-valuenow","310")
+        expect(divider).to_have_attribute("aria-valuenow","293")
         divider.press("Home")
         assert page.locator(".content-pane").bounding_box()["width"]>=469
         divider.press("Enter")
@@ -513,6 +517,99 @@ def verify(url):
             expect(rendered.locator("td")).to_have_count(2)
             expect(rendered.locator("pre code")).to_contain_text("const x")
             expect(rendered.locator("img, a")).to_have_count(0)
+        expect(chat).to_have_text("")
+        composer=page.locator(".composer")
+        for height in ("","112px"):
+            chat.evaluate("(el,h)=>el.style.height=h",height)
+            size=composer.bounding_box()["height"]
+            click("Markdown 预览")
+            expect(page.locator(".md-preview")).to_be_visible()
+            assert composer.bounding_box()["height"]==size
+            click("继续编辑")
+            expect(chat).to_be_visible()
+            assert composer.bounding_box()["height"]==size
+        chat.evaluate("el=>el.style.height=''")
+        menu=page.locator(".entry-menu")
+        def choose(label):
+            menu.get_by_role("button",name=label,exact=True).click()
+        def manage(kind,name,action):
+            if kind=="群聊":
+                page.locator(".room-row").filter(has_text=name).hover()
+            page.get_by_title(f"{kind}「{name}」更多操作").click()
+            expect(menu).to_be_visible()
+            lefts=menu.locator(":scope > button > svg:first-child").evaluate_all(
+                "icons => icons.map(icon=>icon.getBoundingClientRect().left)")
+            assert lefts and max(lefts)-min(lefts)<1, lefts
+            choose(action)
+        def rename(kind,name,new_name):
+            manage(kind,name,"重命名")
+            menu.locator("input").fill(new_name)
+            choose("保存")
+            expect(menu).to_have_count(0)
+        page.get_by_title("新增项目").click()
+        page.get_by_placeholder("项目名称").fill("管理测试")
+        click("创建项目")
+        rename("项目","管理测试","移动目标")
+        manage("项目","移动目标","置顶")
+        expect(page.locator(".project-row strong").first).to_have_text("移动目标")
+        page.get_by_title("在移动目标新建群聊").click()
+        page.get_by_role("textbox",name="群名称").fill("临时群")
+        click("创建讨论群")
+        expect(page.locator(".room-overview h1")).to_have_text("临时群")
+        rename("群聊","临时群","移动测试群")
+        manage("群聊","移动测试群","置顶")
+        row=page.locator(".room-row").filter(has_text="移动测试群")
+        expect(row.locator(".pin-mark")).to_be_visible()
+        assert row.bounding_box()["height"]==38
+        target=page.locator(".project-row strong").filter(has_text="默认项目")
+        target.click()
+        row.locator(".room-item").drag_to(target)
+        expect(page.locator(".room-context span").first).to_have_text("默认项目")
+        expect(row.locator(".pin-mark")).to_be_visible()
+        manage("群聊","移动测试群","移动到项目")
+        choose("移动目标")
+        expect(page.locator(".room-context span").first).to_have_text("移动目标")
+        dialog=page.get_by_role("dialog",name="删除项目",exact=True)
+        cancel=dialog.get_by_role("button",name="取消",exact=True)
+        keep=dialog.get_by_role("button",name="仅删除项目",exact=True)
+        remove_all=dialog.get_by_role("button",name="删除项目及全部群聊",exact=True)
+        manage("项目","移动目标","删除项目")
+        expect(cancel).to_be_focused()
+        expect(dialog).to_contain_text("1 个群聊")
+        expect(remove_all).to_be_visible()
+        cancel.click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator(".room-context span").first).to_have_text("移动目标")
+        manage("项目","移动目标","删除项目")
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_title("项目「移动目标」更多操作")).to_be_focused()
+        manage("项目","移动目标","删除项目")
+        keep.click()
+        expect(page.locator(".room-context span").first).to_have_text("默认项目")
+        manage("群聊","移动测试群","删除群聊")
+        choose("确认删除")
+        expect(row).to_have_count(0)
+        expect(page.locator(".room-overview h1")).to_be_visible()
+        page.get_by_title("新增项目").click()
+        page.get_by_placeholder("项目名称").fill("批量测试")
+        click("创建项目")
+        manage("项目","批量测试","删除项目")
+        expect(remove_all).to_have_count(0)
+        cancel.click()
+        for group in ["临时甲","临时乙"]:
+            page.get_by_title("在批量测试新建群聊").click()
+            page.get_by_role("textbox",name="群名称").fill(group)
+            click("创建讨论群")
+            expect(page.locator(".room-overview h1")).to_have_text(group)
+        manage("项目","批量测试","删除项目")
+        expect(dialog).to_contain_text("2 个群聊")
+        remove_all.click()
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_title("在批量测试新建群聊")).to_have_count(0)
+        for group in ["临时甲","临时乙"]:
+            expect(page.locator(".room-item").filter(has_text=group)).to_have_count(0)
+        expect(page.locator(".room-item.active:visible")).to_have_count(1)
         page.set_viewport_size({"width":850,"height":850})
         click("群聊成员 ›")
         expect(page.locator(".people")).to_be_visible()
@@ -537,9 +634,28 @@ def verify(url):
             };
         })()""")
         page.reload()
-        enter_demo()
         controls=page.locator(".window-controls")
         expect(controls).to_be_visible()
+        brand=page.locator(".titlebar .brand")
+        brand.locator("svg").click()
+        before=brand.locator("span").bounding_box()
+        page.keyboard.press("Tab")
+        expect(page.locator("button:focus-visible")).to_have_css("outline-style","solid")
+        page.keyboard.press("Shift+Tab")
+        expect(brand).to_be_focused()
+        expect(brand).to_have_css("outline-style","none")
+        expect(brand.locator("span")).to_have_css("text-decoration-line","underline")
+        assert brand.locator("span").bounding_box()==before
+        enter_demo()
+        brand.locator("svg").click()
+        expect(brand.locator("span")).to_have_css("text-decoration-line","none")
+        page.keyboard.press("ArrowDown")
+        expect(brand).to_have_css("outline-style","none")
+        expect(brand.locator("span")).to_have_css("text-decoration-line","underline")
+        for name in ("渲染管线优化","材质工具开发","项目架构评审"):
+            page.locator(".room-row .room-item").filter(has_text=name).click()
+            expect(page.locator(".room-overview h1")).to_have_text(name)
+            expect(brand.locator("span")).to_have_css("text-decoration-line","none")
         for w in (2560,1440,1024,880):
             page.set_viewport_size({"width":w,"height":850})
             assert controls.bounding_box()["x"]+controls.bounding_box()["width"]==w

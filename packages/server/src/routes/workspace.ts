@@ -10,6 +10,22 @@ export async function workspaceRoute({
   store,
   adapters,
 }: RequestContext): Promise<void | false> {
+  const roomEntry = /^\/v1\/rooms\/([^/]+)$/.exec(pathname);
+  if ((roomEntry || pathname === '/v1/projects') && (method === 'PATCH' || method === 'DELETE')) {
+    const body = await readJsonBody(req);
+    const { mode } = body;
+    if (mode !== 'demo' && mode !== 'live') throw new RangeError('无效工作区');
+    if (roomEntry) {
+      const id = decodeURIComponent(roomEntry[1]);
+      if (method === 'DELETE') store.deleteRoom(id, mode);
+      else store.editRoom(id, mode, body);
+    } else {
+      if (method === 'DELETE') store.deleteProject(mode, body.name, body.deleteRoomIds);
+      else store.editProject(mode, body.name, body);
+    }
+    sendJson(res, 200, {ok:true});
+    return;
+  }
   if (pathname === '/v1/projects' && method === 'POST') {
     const body = await readJsonBody(req);
     const name = String(body.name ?? '').trim();
@@ -61,13 +77,14 @@ export async function workspaceRoute({
   // ==================== Rooms ====================
 
   if (pathname === '/v1/rooms' && method === 'GET') {
-    const mode = url.searchParams.get('mode') as 'demo' | 'live' | null;
-    const rooms = store.listRooms(mode ?? undefined).map((r) => ({
+    const mode = url.searchParams.get('mode');
+    if (mode !== null && mode !== 'demo' && mode !== 'live') throw new RangeError('无效工作区');
+    const index = store.workspaceIndex(mode ?? undefined);
+    const rooms = index.rooms.map((r) => ({
       ...r,
       members: store.listMembers(r.id, false),
-      messageCount: store.getLatestSeq(r.id),
     }));
-    sendJson(res, 200, { rooms, projects: store.listProjects(mode ?? 'demo') });
+    sendJson(res, 200, { ...index, rooms });
     return;
   }
 
@@ -128,7 +145,7 @@ export async function workspaceRoute({
       return { room, joinResults };
     });
     sendJson(res, 201, {
-      room: { ...room, members: store.listMembers(room.id, false), messageCount: 0 },
+      room: { ...room, members: store.listMembers(room.id, false), messageCount: 0, pinned:false },
       joinResults,
     });
     return;

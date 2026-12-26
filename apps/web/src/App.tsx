@@ -19,6 +19,7 @@ export function App() {
   const [connection,setConnection]=useState<'connecting'|'online'|'retrying'>('connecting');
   const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'live'>('live');
   const [projects,setProjects]=useState(['默认项目']);
+  const [pinnedProjects,setPinnedProjects]=useState<string[]>([]);
   const [project,setProject]=useState('默认项目');
   const [rooms, setRooms] = useState<RoomWithMembers[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>('');
@@ -56,7 +57,7 @@ export function App() {
     if (next === workspaceMode) return;
     setTab('chat');
     setPast([]);setFuture([]);
-    setRooms([]);setProjects(['默认项目']);setProject('默认项目');
+    setRooms([]);setProjects(['默认项目']);setPinnedProjects([]);setProject('默认项目');
     setActiveRoomId('');
     setNewRoomBindings([]);
     setNewRoomName('');
@@ -78,6 +79,12 @@ export function App() {
       .then((res) => {
         if (signal.aborted) return;
         setRooms(res.rooms);setProjects(res.projects);
+        setPinnedProjects(res.pinnedProjects ?? []);
+        const validIds=new Set(res.rooms.map(r=>r.id));
+        const available=(place:Place)=>!place.room||validIds.has(place.room);
+        setPast(history=>history.every(available)?history:history.filter(available));
+        setFuture(history=>history.every(available)?history:history.filter(available));
+        setProject(name=>res.projects.includes(name)?name:'默认项目');
         setActiveRoomId(current=>res.rooms.some(r=>r.id===current)?current:res.rooms[0]?.id??'');
       })
       .catch(() => {});
@@ -159,7 +166,7 @@ export function App() {
           activeRoomId={activeRoom?.id ?? ''}
           onSelectRoom={id=>visit('chat',id)}
           onOpenInvite={() => visit('sessions')}
-          projects={projects} workspaceMode={workspaceMode}
+          projects={projects} pinnedProjects={pinnedProjects} workspaceMode={workspaceMode}
           onOpenCreateRoom={(name) => {
             setProject(name);
             setNewRoomBindings([]);

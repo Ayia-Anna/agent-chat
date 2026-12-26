@@ -18,7 +18,9 @@ const MOCK_CAP: CapabilityDeclaration = {
  */
 export function seedDemoWorkspace(store: RoomStore): void {
   const existingRooms = store.listRooms('demo');
-  if (existingRooms.length > 0) return;
+  // Deleting the last demo group must not restore all examples on restart.
+  // An explicit demo reset also clears the seeded bindings.
+  if (existingRooms.length > 0 || store.getBinding('bind_demo_arch')) return;
 
   const projectPath = 'E:\\Projects\\Starport';
 

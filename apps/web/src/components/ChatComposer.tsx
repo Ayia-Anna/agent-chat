@@ -119,6 +119,7 @@ export function ChatComposer({
       {preview && (
         <div
           className="md-preview"
+          style={{height:state.previewHeight}}
           ref={previewRef}
           tabIndex={0}
           aria-label="草稿预览"

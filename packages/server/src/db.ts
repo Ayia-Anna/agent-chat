@@ -41,6 +41,10 @@ export function initSchema(db: DatabaseSync): void {
     migrateFiles(db);
     db.exec('CREATE TABLE IF NOT EXISTS inline_files (message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)');
     db.exec('PRAGMA user_version=3');
+    for (const table of ['projects', 'rooms']) {
+      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='pin_order'`).get())
+        db.exec(`ALTER TABLE ${table} ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`);
+    }
     if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='mentions_json'").get())
       db.exec("ALTER TABLE messages ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'");
     if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='audience'").get())
@@ -375,9 +379,9 @@ function migrateToV1(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS projects (
       mode TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(mode,name)
     );
-    INSERT OR IGNORE INTO projects VALUES ('demo','默认项目'),('live','默认项目');
+    INSERT OR IGNORE INTO projects(mode,name) VALUES ('demo','默认项目'),('live','默认项目');
     UPDATE rooms SET project_name='默认项目' WHERE trim(project_name)='';
-    INSERT OR IGNORE INTO projects SELECT mode,project_name FROM rooms;
+    INSERT OR IGNORE INTO projects(mode,name) SELECT mode,project_name FROM rooms;
     UPDATE rooms SET project_name=(SELECT name FROM projects WHERE mode=rooms.mode AND name=rooms.project_name)
       WHERE EXISTS(SELECT 1 FROM projects WHERE mode=rooms.mode AND name=rooms.project_name AND name COLLATE BINARY<>rooms.project_name);
     CREATE TABLE IF NOT EXISTS member_models (

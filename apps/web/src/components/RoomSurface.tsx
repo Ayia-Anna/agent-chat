@@ -23,7 +23,7 @@ export function RoomSurface({children}: {children: ReactNode}) {
   const max = Math.floor(Math.min(width * .48, width - 470));
   const min = Math.min(280, Math.max(0, max));
   const clamp = (n:number) => Math.max(min, Math.min(max, Math.round(n)));
-  const size = clamp(ratio === null ? Math.min(520, Math.max(310, width * .29)) : width * ratio);
+  const size = clamp(ratio === null ? Math.min(550, Math.max(330, width * .315)) : width * ratio);
   function commit(next: number | null) {
     setRatio(next);
     try {

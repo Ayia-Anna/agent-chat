@@ -2,7 +2,8 @@ import { useCallback, useMemo, useEffect, useState } from 'react';
 import { type ApprovalRecord, type MessageRecord, type RoomMemberRecord } from '@agent-chat/shared';
 import { api, type RoomWithMembers } from '../api';
 import { MemberPanel, type Anchor } from './MemberPanel';
-import { Projects, People, ModelSettings } from './Rails';
+import { People, ModelSettings } from './Rails';
+import { Projects } from './Projects';
 import { useRoomTimeline } from './useRoomTimeline';
 import { ChatComposer } from './ChatComposer';
 import { MessageActions } from './MessageActions';
@@ -20,6 +21,7 @@ interface ChatViewProps {
   onSelectRoom: (roomId: string) => void;
   onOpenInvite: () => void;
   projects: string[];
+  pinnedProjects: string[];
   workspaceMode: 'demo' | 'live';
   onOpenCreateRoom: (project: string) => void;
   highlightMessageId: string | null;
@@ -82,6 +84,7 @@ export function ChatView(props: ChatViewProps) {
       <WorkspaceRail projects close={() => showDrawer('')}>
         <Projects
           names={props.projects}
+          pinnedProjects={props.pinnedProjects}
           rooms={rooms}
           active={activeRoomId}
           mode={props.workspaceMode}

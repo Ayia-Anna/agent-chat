@@ -2,44 +2,9 @@ import { Icon } from './Icon';
 import { Avatar,type Anchor } from './MemberPanel';
 import { useState,useEffect } from 'react';
 import type { BindingRecord,RoomMemberRecord as Member } from '@agent-chat/shared';
-import { api,type RoomWithMembers } from '../api';
+import { api } from '../api';
 
 type Mode='demo'|'live';
-export function Projects({names,rooms,active,select,create,mode,refresh}:{
-  names:string[];rooms:RoomWithMembers[];active:string;select:(id:string)=>void;
-  create:(name:string)=>void;mode:Mode;refresh:()=>void
-}){
-  const [fold,setFold]=useState<string[]>([]);
-  const [name,setName]=useState<string|null>(null);
-  const [error,report]=useState('');
-  const open=(p:string)=>setFold(prev=>prev.filter(n=>n!==p));
-  useEffect(()=>{const room=rooms.find(r=>r.id===active);if(room)open(room.projectName)},[active]);
-  return <>
-    <header className="rail-head"><span>项目</span><button title="新增项目" onClick={()=>{setName('');report('')}}><Icon name="plus" size={20}/></button></header>
-    {name!==null&&<form className="rail-form" onSubmit={async e=>{
-      e.preventDefault();
-      try{await api.createProject(name.trim(),mode);setName(null);refresh()}
-      catch(e){report((e as Error).message)}
-    }}>
-      <input placeholder="项目名称" autoFocus maxLength={48} value={name} onChange={e=>setName(e.target.value)}/>
-      {error&&<small>{error}</small>}
-      <div><button type="button" onClick={()=>setName(null)}>取消</button>
-      <button className="btn-primary" disabled={!name.trim()}>创建项目</button></div>
-    </form>}
-    {names.map(p=>{
-      const items=rooms.filter(r=>r.projectName===p), expanded=!fold.includes(p);
-      return <div className="folder" key={p}>
-        <div><button aria-expanded={expanded} onClick={()=>expanded?setFold([...fold,p]):open(p)}>
-          <Icon name={expanded?'down':'right'} size={15}/><strong>{p}</strong><small>{items.length}</small>
-        </button><button title={'在'+p+'新建群聊'} onClick={()=>{open(p);create(p)}}><Icon name="plus"/></button></div>
-        {expanded&&(items.length?items.map(r=><button key={r.id} className={'room-item'+(r.id===active?' active':'')} onClick={()=>select(r.id)}>
-          <span><i className="hash">#</i>{r.name}</span><small className="idx">{r.messageCount}</small></button>):
-          <button className="empty-group" onClick={()=>create(p)}><Icon name="plus" size={14}/>新建群聊</button>)}
-      </div>
-    })}
-  </>
-}
-
 export function People({room,mode,members,targets,toggle,inspect,refresh,directory,children}:{
   children?:React.ReactNode;
   room:string;mode:Mode;members:Member[];targets:string[];toggle:(id:string)=>void;inspect:(m:Member,anchor:Anchor)=>void;refresh:()=>void;directory:()=>void

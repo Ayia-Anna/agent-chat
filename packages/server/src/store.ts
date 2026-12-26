@@ -116,6 +116,11 @@ export class RoomStore {
 
   // rooms
   readonly listProjects = rooms.listProjects;
+  readonly workspaceIndex = rooms.workspaceIndex;
+  readonly editProject = rooms.editProject;
+  readonly deleteProject = rooms.deleteProject;
+  readonly editRoom = rooms.editRoom;
+  readonly deleteRoom = rooms.deleteRoom;
   readonly createProject = rooms.createProject;
   readonly createRoom = rooms.createRoom;
   readonly getRoom = rooms.getRoom;
@@ -190,6 +195,7 @@ readonly refundBudget=rounds.refundBudget;
       this.db.exec("DELETE FROM connector_configs WHERE product LIKE 'demo:%'");
       this.db.exec("DELETE FROM rooms WHERE mode = 'demo'");
       this.db.exec("DELETE FROM projects WHERE mode='demo' AND name<>'默认项目'");
+      this.db.exec("UPDATE projects SET pin_order=0 WHERE mode='demo'");
       this.db.exec('DELETE FROM bindings WHERE is_demo = 1');
     });
   }
