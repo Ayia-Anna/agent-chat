@@ -1,3 +1,4 @@
+import { currentVersion, UpdateManager } from './updates.ts';
 import { bridgeRoute } from './routes/bridge.ts';
 import { connectorsRoute } from './routes/connectors.ts';
 import { workspaceRoute } from './routes/workspace.ts';
@@ -91,6 +92,9 @@ export function createHttpServer(
     }
   };
 
+  const updates = new UpdateManager();
+  const desktopKey = process.env.AGENT_CHAT_DESKTOP_UPDATE_KEY;
+  delete process.env.AGENT_CHAT_DESKTOP_UPDATE_KEY;
   const streams = new Set<http.ServerResponse>();
   const checkAuth = (req: http.IncomingMessage): boolean => {
     const auth = req.headers.authorization;
@@ -129,7 +133,7 @@ export function createHttpServer(
 
       // Health & bootstrap (same-origin local UI fetches token)
       if (method === 'GET' && pathname === '/v1/health') {
-        sendJson(res, 200, { ok: true, version: '0.2.0', port: boundPort, pid: process.pid });
+        sendJson(res, 200, { ok: true, version: currentVersion, port: boundPort, pid: process.pid });
         return;
       }
 
@@ -154,6 +158,8 @@ export function createHttpServer(
         adapters,
         mcp,
         access,
+        updates,
+        desktopOwner: !!desktopKey && req.headers['x-agentchat-desktop'] === desktopKey,
         streams,
       };
       if (
@@ -194,6 +200,10 @@ export function createHttpServer(
         return;
       }
 
+      if (method !== 'GET' && updates.status().phase === 'applying' && pathname !== '/v1/desktop') {
+        sendJson(res, 503, {error:'正在安装更新，请稍后重试。'});
+        return;
+      }
       for (const handle of routes) if ((await handle(context)) !== false) return;
       sendJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
     } catch (err) {

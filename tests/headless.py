@@ -1,6 +1,7 @@
 """Headless smoke test. Requires Python Playwright and Chrome, never uses the live service."""
 from pathlib import Path
 import subprocess
+import json
 import tempfile
 from playwright.sync_api import sync_playwright, expect
 
@@ -327,6 +328,29 @@ def verify(url):
         tab("任务与结论")
         expect(page.get_by_text("隔离着色器预热的影响", exact=True).filter(visible=True)).to_be_visible()
         tab("设置")
+        page.locator(".room-item:visible").filter(has_text="检查更新").click()
+        updates=page.locator(".update-settings")
+        current=json.loads((ROOT/'package.json').read_text())['version']
+        expect(updates).to_contain_text("v"+current)
+        update_requests=[]
+        def update_fixture(route):
+            req=route.request
+            if req.method=="POST":
+                update_requests.append(req.post_data_json)
+            data=dict(current=current,latest="8.10.0",relation="newer",size=32000000,desktop=True,
+                      notes="## 更新测试\n- **已验签**\n\n![hidden](https://example.invalid/image)",phase="idle")
+            if len(update_requests)==2:
+                data.update(phase="queued" if req.method=="POST" else "failed",error="更新包校验失败" if req.method=="GET" else "")
+            route.fulfill(json=data)
+        page.route("**/v1/updates", update_fixture)
+        updates.get_by_role("button",name="检查更新").click()
+        expect(updates.locator('strong').filter(has_text='已验签')).to_be_visible()
+        expect(updates.locator('img')).to_have_count(0)
+        expect(updates).to_contain_text("v8.10.0")
+        updates.get_by_role("button",name="一键更新并重启").click()
+        expect(updates.get_by_role("alert")).to_contain_text("校验失败")
+        assert update_requests==[dict(action="check"),dict(action="install",version="8.10.0")]
+        page.unroute("**/v1/updates", update_fixture)
         click("群聊上下文")
         page.get_by_label("最近消息条数").fill("8")
         click("保存上下文设置")

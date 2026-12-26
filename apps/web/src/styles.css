@@ -106,6 +106,14 @@ textarea:focus-visible {
   font-weight: 700;
 }
 
+.update-settings{max-width:960px}
+.update-summary{display:flex;flex-wrap:wrap;align-items:center;gap:18px 44px;background:var(--panel);border-left:3px solid var(--accent);padding:20px 24px}
+.update-summary small{color:var(--dim);font-size:13px}
+.update-summary strong{display:block;margin-top:5px;font:600 23px var(--mono);color:var(--title)}
+.update-actions{display:flex;flex-wrap:wrap;gap:12px;margin-left:auto}
+.update-settings .markdown{font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+.update-settings .markdown h2{font-size:20px}
+.update-settings .workspace-note{margin-bottom:18px}
 .workspace-choice{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:18px 20px;background:var(--panel);border-left:3px solid var(--accent)}
 .workspace-choice>div{flex:1 1 290px}
 .workspace-choice strong{color:var(--title);font-size:18px}

@@ -30,6 +30,9 @@ Get-BuildInput 'https://nodejs.org/dist/v24.14.0/win-x64/node.exe' "$cache\node.
 if(!(Test-Path "$cache\NODE-LICENSE.txt")){Invoke-WebRequest https://raw.githubusercontent.com/nodejs/node/v24.14.0/LICENSE -OutFile "$cache\NODE-LICENSE.txt"}
 Expand-Archive "$cache\web.zip" "$cache\web" -Force
 Copy-Item "$cache\node.exe","$cache\NODE-LICENSE.txt","$cache\web\LICENSE.txt","$cache\web\NOTICE.txt","$cache\web\build\native\x64\WebView2Loader.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.Core.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.WinForms.dll" $bin
+$version=(Get-Content "$root/package.json" -Raw | ConvertFrom-Json).version
+if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Expected a stable version'}
+Set-Content "$bin/VERSION" $version -Encoding ascii -NoNewline
 Copy-Item "$root/LICENSE" "$bin/AgentChat-LICENSE.txt"
 Push-Location apps/web
 try{

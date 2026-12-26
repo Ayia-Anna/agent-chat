@@ -15,6 +15,8 @@ export interface RequestContext {
   scheduler: RoomScheduler;
   adapters: AdapterRegistry;
   mcp: AgentChatMcpHandler;
+  desktopOwner: boolean;
+  updates: import('../updates.ts').UpdateManager;
   access: ReturnType<typeof configureAccess>;
   streams: Set<http.ServerResponse>;
 }

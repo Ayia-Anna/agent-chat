@@ -4,7 +4,9 @@
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
 
-**[下载 Windows x64 版](https://github.com/Ayia-Anna/agent-chat/releases/latest)**　首次安装请选择 `AgentChat-Setup.exe`。需要 .NET Framework 4.8 和 WebView2 运行时。0.2.0 试用版安装器未做 Windows 代码签名，系统可能提示未知发布者。
+**[下载 Windows x64 版](https://github.com/Ayia-Anna/agent-chat/releases/latest)**　首次安装请选择 `AgentChat-Setup.exe`。需要 .NET Framework 4.8 和 WebView2 运行时。试用版安装器未做 Windows 代码签名，系统可能提示未知发布者。
+
+**软件更新**　从 0.2.1 起，在「设置 → 检查更新」查看当前版本、GitHub 最新正式版及更新内容。桌面版管理本地服务时，可直接选择「一键更新并重启」。更新前请保存草稿。详见[检查更新](docs/workbench-0.2.md#检查更新)。
 
 **工作区**　启动或刷新后默认进入真实工作区。想先体验模拟群聊，请打开「设置 → 工作区模式 → 进入演示区」。演示区不调用真实模型，按相同路径可返回真实工作区。切换工作区不会停止已发出的任务。
 

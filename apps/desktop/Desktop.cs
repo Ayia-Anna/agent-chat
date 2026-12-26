@@ -16,6 +16,7 @@ class Desktop:Form {
     string Url="http://127.0.0.1:43120";
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentChat");
     static readonly string Bin=AppDomain.CurrentDomain.BaseDirectory;
+    static readonly string BuildVersion=File.ReadAllText(Path.Combine(Bin,"VERSION")).Trim();
     static EventWaitHandle focus;
     static readonly JavaScriptSerializer json=new JavaScriptSerializer();
     readonly WebView2 browser=new WebView2();
@@ -35,6 +36,7 @@ class Desktop:Form {
     }
     int failures,pending; DateTime retry;
     string token;
+    readonly string updateKey=Guid.NewGuid().ToString("N");
     ToolStripMenuItem activity;
     [STAThread] static void Main(){
         bool first;
@@ -162,7 +164,46 @@ class Desktop:Form {
         }
         var check=new ProcessStartInfo(Path.Combine(Bin,"Maintenance.exe"),"verify \""+file+"\""){UseShellExecute=false,CreateNoWindow=true};
         using(var p=Process.Start(check)){
-            if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new IOException("更新包签名无效或验证超时");
+            if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new InvalidDataException("更新包签名无效或验证超时");
+        }
+    }
+    static void FetchRelease(string version,string sha,string file){
+        Version target;
+        if(!Version.TryParse(version,out target)||target.ToString(3)!=version||target<=new Version(BuildVersion)
+            ||!System.Text.RegularExpressions.Regex.IsMatch(sha,@"\A[a-f0-9]{64}\z"))
+            throw new InvalidDataException("更新版本或摘要无效");
+        Uri address=UpdateAddress("https://github.com/Ayia-Anna/agent-chat/releases/download/v"+version+"/AgentChat.acupdate");
+        DownloadUpdate(address,file);
+        var check=new ProcessStartInfo(Path.Combine(Bin,"Maintenance.exe"),"verify-release \""+file+"\" "+version+" "+sha){
+            UseShellExecute=false,CreateNoWindow=true
+        };
+        using(var p=Process.Start(check)){
+            if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new InvalidDataException("更新版本或校验值不匹配");
+        }
+    }
+    async Task InstallRelease(string version,string sha){
+        string id=Guid.NewGuid().ToString("N");
+        string file=Path.Combine(Root,"updates",id+".acupdate");
+        string failure=null;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            await Task.Run(()=>FetchRelease(version,sha,file));
+            if(closing||service==null||service.HasExited)return;
+            var state=await Request("desktop-report","ready");
+            if(closing||!(bool)state["allowed"])return;
+            var args="apply-release "+id+" "+version+" "+sha+" "+Process.GetCurrentProcess().Id+" "+service.Id;
+            if(!Visible)args+=" --tray";
+            Process.Start(new ProcessStartInfo(Path.Combine(Bin,"Maintenance.exe"),args){UseShellExecute=false,CreateNoWindow=true});
+            file=null;
+            closing=true;Close();
+        }catch(InvalidDataException){failure="invalid";}
+        catch(Exception){failure="failed";}
+        finally{
+            if(file!=null)try{File.Delete(file);}catch(IOException){}
+        }
+        if(failure!=null&&!closing){
+            try{await Request("desktop-report",failure);}catch(Exception){}
+            Notice("更新失败，已保留当前版本。请在设置中查看详情。");
         }
     }
     async Task OnlineUpdate(ToolStripItem item){
@@ -193,6 +234,7 @@ class Desktop:Form {
         BackColor=System.Drawing.Color.FromArgb(24,24,23);
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray.Icon=Icon;tray.Text=Text;tray.Visible=true;
+        if(Environment.GetCommandLineArgs().Contains("--update-failed"))Notice("安装更新未完成，已重新启动原版本。");
         var menu=tray.ContextMenuStrip=new ContextMenuStrip();
         activity=new ToolStripMenuItem("正在连接"){Enabled=false};menu.Items.Add(activity);
         tray.DoubleClick+=(s,e)=>Reveal();
@@ -264,23 +306,26 @@ class Desktop:Form {
         }catch{}
         return true;
     }
-    async Task<dynamic> Request(string action){
+    async Task<dynamic> Request(string action,string outcome=null){
         using(var wc=new WebClient{Proxy=null}){
             if(token==null){
                 var data=json.DeserializeObject(await wc.DownloadStringTaskAsync(Url+"/v1/bootstrap")) as System.Collections.Generic.Dictionary<string,object>;
                 token=(string)data["token"];
             }
             wc.Headers["Authorization"]="Bearer "+token;
+            if(action=="desktop-poll"||action=="desktop-report")wc.Headers["X-AgentChat-Desktop"]=updateKey;
             wc.Headers["Content-Type"]="application/json";
-            return json.DeserializeObject(await wc.UploadStringTaskAsync(Url+"/v1/desktop",json.Serialize(new{action=action})));
+            return json.DeserializeObject(await wc.UploadStringTaskAsync(Url+"/v1/desktop",json.Serialize(new{action=action,outcome=outcome})));
         }
     }
     async Task Check(){
         if(checking||closing)return;checking=true;
+        bool ownsService=false;
         try{
             using(var wc=new WebClient{Proxy=null}){
                 var health=json.DeserializeObject(await wc.DownloadStringTaskAsync(Url+"/v1/health")) as System.Collections.Generic.Dictionary<string,object>;
-                if((string)health["version"]!="0.2.0"){
+                ownsService=service!=null&&!service.HasExited&&service.Id==(int)health["pid"];
+                if((string)health["version"]!=BuildVersion){
                     if(Url.EndsWith(":43120")){
                         Url="http://127.0.0.1:43122";
                         Notice("旧版服务占用默认端口，使用独立数据目录与端口 43122。插件需另行配置。");
@@ -288,7 +333,12 @@ class Desktop:Form {
                     return;
                 }
             }
-            var state=await Request("status");
+            var state=await Request(ownsService?"desktop-poll":"status");
+            if(ownsService&&state["update"]!=null&&!closing){
+                var update=state["update"];
+                await InstallRelease((string)update["version"],(string)update["sha"]);
+                return;
+            }
             // The retry budget counts consecutive launch failures, not lifetime restarts.
             failures=0;retry=DateTime.MinValue;
             int count=state["approvals"];
@@ -310,6 +360,7 @@ class Desktop:Form {
                 WorkingDirectory=Bin,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true
             };
             start.EnvironmentVariables["AGENT_CHAT_DESKTOP"]="1";
+            start.EnvironmentVariables["AGENT_CHAT_DESKTOP_UPDATE_KEY"]=updateKey;
             start.EnvironmentVariables["AGENT_CHAT_PORT"]=new Uri(Url).Port.ToString();
             start.EnvironmentVariables["AGENT_CHAT_DB"]=Path.Combine(Root,"data","agent-chat.sqlite");
             try{

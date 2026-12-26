@@ -51,6 +51,29 @@ class Setup {
         }
         return payload;
     }
+    static void CheckRelease(byte[] data,string version,string digest){
+        using(var sha=SHA256.Create()){
+            if(!String.Equals(BitConverter.ToString(sha.ComputeHash(data)).Replace("-",""),digest,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("GitHub 文件摘要不一致");
+        }
+        using(var archive=new ZipArchive(new MemoryStream(VerifiedPayload(data)),ZipArchiveMode.Read)){
+            var entry=archive.GetEntry("VERSION");
+            if(entry==null||entry.Length>40)throw new InvalidDataException("缺少发行版本");
+            using(var reader=new StreamReader(entry.Open())){
+                if(reader.ReadToEnd().Trim()!=version)throw new InvalidDataException("更新包版本不匹配");
+            }
+        }
+    }
+    static void WaitForShutdown(string pid){
+        try{
+            using(var old=Process.GetProcessById(Int32.Parse(pid)))
+                if(!old.WaitForExit(30000))throw new IOException("旧版尚未退出");
+        }catch(ArgumentException){}
+    }
+    static void Relaunch(string folder,bool tray,bool failed){
+        string args=(tray?"--tray ":"")+(failed?"--update-failed":"");
+        Process.Start(new ProcessStartInfo(Path.Combine(folder,"AgentChat.exe"),args){WorkingDirectory=folder,UseShellExecute=false});
+    }
     static void Extract(byte[] data,string dest){
         var payload=VerifiedPayload(data);
         using(var archive=new ZipArchive(new MemoryStream(payload),ZipArchiveMode.Read)){
@@ -76,10 +99,21 @@ class Setup {
     }
     static bool Confirm(string text){return MessageBox.Show(text,"Agent Chat",MessageBoxButtons.YesNo)==DialogResult.Yes;}
     [STAThread] static int Main(string[] args){
-        bool quiet=args.Length==1&&args[0]=="--quiet";
-        bool verify=args.Length>0&&args[0]=="verify";
+        bool automatic=(args.Length==6||args.Length==7)&&args[0]=="apply-release";
+        bool tray=automatic&&args.Length==7&&args[6]=="--tray";
+        string staged=null,restart=null;
+        bool installed=false;
+        bool quiet=automatic||(args.Length==1&&args[0]=="--quiet");
+        bool verify=args.Length>0&&(args[0]=="verify"||args[0]=="verify-release");
         try{
+            if(automatic){
+                var id=Guid.ParseExact(args[1],"N");
+                staged=Path.Combine(Root,"updates",id.ToString("N")+".acupdate");
+                WaitForShutdown(args[4]);
+                WaitForShutdown(args[5]);
+            }
             if(verify){
+                if(args[0]=="verify-release"){CheckRelease(File.ReadAllBytes(args[1]),args[2],args[3]);return 0;}
                 if(args.Length==2){VerifiedPayload(File.ReadAllBytes(args[1]));return 0;}
                 if(Directory.Exists(args[2]))return 2;
                 Extract(File.ReadAllBytes(args[1]),Path.GetFullPath(args[2]));return 0;
@@ -92,6 +126,13 @@ class Setup {
                 if(!first)throw new Exception("请先从托盘退出 Agent Chat");
                 string active=Path.Combine(Root,"active"),prev=Path.Combine(Root,"previous");
                 string current=File.Exists(active)?File.ReadAllText(active):null;
+                if(automatic){
+                    string own=Path.GetDirectoryName(Application.ExecutablePath);
+                    if(!String.Equals(current,own,StringComparison.OrdinalIgnoreCase))throw new IOException("当前版本已改变");
+                    restart=current;
+                    if(new Version(args[2])<=new Version(File.ReadAllText(Path.Combine(current,"VERSION")).Trim()))
+                        throw new IOException("拒绝降级或重复安装");
+                }
                 if(args.Length>0&&args[0]=="manage"){
                     var choice=MessageBox.Show("是 · 选择本地更新包\n否 · 回滚至上版及升级前数据库\n取消 · 更多选项","Agent Chat",MessageBoxButtons.YesNoCancel);
                     if(choice==DialogResult.Cancel){
@@ -128,7 +169,11 @@ class Setup {
                 Directory.CreateDirectory(Root);
                 string bin=Path.Combine(Root,"versions",Guid.NewGuid().ToString());
                 byte[] data;
-                if(args.Length>=2&&args[0]=="update")data=File.ReadAllBytes(args[1]);
+                if(automatic){
+                    data=File.ReadAllBytes(staged);
+                    CheckRelease(data,args[2],args[3]);
+                }
+                else if(args.Length>=2&&args[0]=="update")data=File.ReadAllBytes(args[1]);
                 else using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("package"))data=Read(stream);
                 Extract(data,bin);
                 string snapshot=Db+"."+Guid.NewGuid()+".backup";
@@ -145,8 +190,13 @@ class Setup {
                 File.Delete(probe);
                 if(current!=null)File.WriteAllLines(prev,new[]{current,snapshot});
                 Activate(bin);
+                if(automatic){restart=bin;installed=true;}
             }
             if(!quiet)MessageBox.Show("已完成。请从开始菜单打开 Agent Chat。");return 0;
         }catch(Exception e){if(!verify&&!quiet)MessageBox.Show(e.Message,"Agent Chat");else if(quiet)File.WriteAllText(Path.Combine(Path.GetTempPath(),"AgentChat-setup-error.txt"),e.ToString());return 1;}
+        finally{
+            if(staged!=null)try{File.Delete(staged);}catch(IOException){}
+            if(restart!=null)Relaunch(restart,tray,!installed);
+        }
     }
 }

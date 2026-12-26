@@ -296,3 +296,15 @@ export function extractSessionTail(nativeSessionId: string): string {
   if (cleaned.length <= 4) return cleaned || nativeSessionId.slice(-4);
   return cleaned.slice(-4).toLowerCase();
 }
+
+export interface SoftwareUpdate {
+  current: string;
+  latest?: string;
+  notes?: string;
+  published?: string;
+  size?: number;
+  relation?: 'newer' | 'same' | 'older';
+  desktop: boolean;
+  phase: 'idle' | 'checking' | 'queued' | 'downloading' | 'applying' | 'failed';
+  error?: string;
+}

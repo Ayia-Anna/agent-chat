@@ -1,3 +1,4 @@
+import { UpdateSettings } from './UpdateSettings';
 import { Icon } from './Icon';
 import { ProductIcon } from './MemberPanel';
 import { WorkspaceRail } from './WorkspaceRail';
@@ -42,7 +43,7 @@ export function SettingsView({
       setStopReport((e as Error).message);
     }
   }
-  const [section, setSection] = useState<'connectors' | 'prefs' | 'privacy' | 'context'>('connectors');
+  const [section, setSection] = useState<'connectors' | 'prefs' | 'privacy' | 'context' | 'updates'>('connectors');
   const [connectors, setConnectors] = useState<ConnectorStatusRecord[]>([]);
   const [probing, setProbing] = useState(true);
   const [exportData, setExportData] = useState<string | null>(null);
@@ -71,7 +72,7 @@ export function SettingsView({
       <WorkspaceRail>
         <div className="side-caption">
           <span>偏好设置</span>
-          <small>04</small>
+          <small>05</small>
         </div>
 
         <button
@@ -103,6 +104,13 @@ export function SettingsView({
           <span>群聊上下文</span>
           <span className="idx">04</span>
         </button>
+        <button
+          className={section === 'updates' ? 'room-item active' : 'room-item'}
+          onClick={() => setSection('updates')}
+        >
+          <span>检查更新</span>
+          <span className="idx">05</span>
+        </button>
       </WorkspaceRail>
 
       <section className="content-pane">
@@ -125,7 +133,7 @@ export function SettingsView({
                     ? '工作区模式'
                     : section === 'context'
                       ? '群聊上下文'
-                      : '数据与隐私'}
+                      : section === 'updates' ? '检查更新' : '数据与隐私'}
               </span>
             </div>
             {section === 'connectors' && <button onClick={load}>
@@ -135,7 +143,8 @@ export function SettingsView({
         </div>
 
         <div className="sheet">
-          {notice && (
+          {section === 'updates' && <UpdateSettings />}
+          {section !== 'updates' && notice && (
             <div className="risk-note" style={{ marginTop: 0 }}>
               {notice}
             </div>

@@ -1,5 +1,5 @@
 """Verify the local installer without changing the desktop or installing an application."""
-import os, tempfile, subprocess, pathlib, json, sqlite3, urllib.request, re
+import os, tempfile, subprocess, pathlib, json, sqlite3, urllib.request, re, hashlib, time
 root=pathlib.Path(__file__).resolve().parents[1]
 dist=root/'dist/windows'
 hidden=subprocess.CREATE_NO_WINDOW
@@ -12,6 +12,13 @@ with tempfile.TemporaryDirectory() as folder:
     def verify(file,dest):
         return run([dist/'AgentChat-Setup.exe','verify',file,dest]).returncode
     assert verify(package,app)==0
+    version=(app/'VERSION').read_text().strip()
+    assert version==json.loads((root/'package.json').read_text(encoding='utf8'))['version']
+    digest=hashlib.sha256(package.read_bytes()).hexdigest()
+    def release_check(target,sha):
+        return run([app/'Maintenance.exe','verify-release',package,target,sha]).returncode
+    assert release_check(version,digest)==0
+    assert release_check('99.99.99',digest)!=0 and release_check(version,'0'*64)!=0
     assert (app/'AgentChat-LICENSE.txt').read_bytes()==(root/'LICENSE').read_bytes()
     # Inspect the actual compiled shell without constructing a Form or touching the desktop.
     script=r"""
@@ -80,10 +87,41 @@ with tempfile.TemporaryDirectory() as folder:
         return out
     def shell(text):
         text=text.replace('tray.Visible=true','tray.Visible=false')
+        # The isolated release fixture replaces only the network transport.
+        text=text.replace('DownloadUpdate(address,file);',r'''
+            if(address.Host!="github.com" || !address.AbsolutePath.EndsWith("/v"+version+"/AgentChat.acupdate"))
+                throw new Exception("unexpected asset URL");
+            using(var input=File.OpenRead(Environment.GetEnvironmentVariable("AC_TEST_PACKAGE")))
+                StageUpdate(input,file,128*1024*1024);''')
         return text[:text.index('    [STAThread]')]+r"""
     [STAThread] static void Main(){
         using(var d=new Desktop()){
             d.timer.Stop();
+            if(Environment.GetEnvironmentVariable("AC_UPDATE_TEST")=="1"){
+                var start=new ProcessStartInfo(Path.Combine(Bin,"node.exe"),"--import ./release.mjs packages/server/src/cli.mjs server"){
+                    WorkingDirectory=Bin,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true
+                };
+                start.EnvironmentVariables["AGENT_CHAT_DESKTOP_UPDATE_KEY"]=d.updateKey;
+                using(d.service=Process.Start(start)){
+                    try{
+                        var line=d.service.StandardOutput.ReadLine();
+                        d.Url=line.Substring(line.IndexOf("http://127.0.0.1:"));
+                        File.WriteAllText(Path.Combine(Root,"test-url"),d.Url);
+                        var limit=Stopwatch.StartNew();
+                        while(!d.closing && limit.Elapsed.TotalSeconds<45){
+                            var tick=d.Check();
+                            while(!tick.IsCompleted){Application.DoEvents();Thread.Sleep(10);}
+                            tick.GetAwaiter().GetResult();
+                            Thread.Sleep(100);
+                        }
+                        if(!d.closing)throw new Exception("automatic update timeout");
+                    }finally{
+                        if(!d.service.HasExited)d.service.StandardInput.Close();
+                        if(!d.service.WaitForExit(8000))throw new Exception("service did not drain");
+                    }
+                }
+                return;
+            }
             d.SetFrame(true);
             if(d.Visible || d.Padding.Top!=4)throw new Exception("frame");
             d.SetFrame(false);
@@ -112,7 +150,7 @@ with tempfile.TemporaryDirectory() as folder:
                     using(var input=File.OpenRead(Environment.GetEnvironmentVariable("AC_TEST_FAKE")))
                         StageUpdate(input,Path.Combine(Root,test+".test"),test=="bad"?128*1024*1024:1024);
                     throw new Exception("invalid package accepted");
-                }catch(IOException){}
+                }catch(IOException){}catch(InvalidDataException){}
             }
             foreach(var value in new[]{"http://example.invalid/app.acupdate","https://example.invalid/app.exe","file:///C:/app.acupdate"}){
                 try{UpdateAddress(value);throw new Exception("bad URL");}catch(ArgumentException){}
@@ -122,7 +160,10 @@ with tempfile.TemporaryDirectory() as folder:
     }
 """+text[text.index('    void Reveal()'):]
     def maintenance(text):
-        text=text.replace('bool quiet=args.Length==1&&args[0]=="--quiet";','bool quiet=true;')
+        text=text.replace('Process.Start(new ProcessStartInfo(Path.Combine(folder,"AgentChat.exe"),args){WorkingDirectory=folder,UseShellExecute=false});',
+                          'File.WriteAllText(Path.Combine(Root,"restart-test"),folder+"|"+args);')
+        assert 'restart-test' in text
+        text=text.replace('bool quiet=automatic||(args.Length==1&&args[0]=="--quiet");','bool quiet=true;')
         text=re.sub(r'static bool Confirm.*','static bool Confirm(string s){return true;}',text)
         text=re.sub(r'var choice=MessageBox.Show.*','var choice=args[1]=="rollback"?DialogResult.No:DialogResult.Cancel;',text)
         assert 'bool quiet=true;' in text and 'var choice=args' in text
@@ -137,8 +178,72 @@ with tempfile.TemporaryDirectory() as folder:
     data=install/'data/agent-chat.sqlite'
     import shutil
     shutil.copyfile(snapshot,data)
-    run([setup,'update',package],check=True)
+    # Start the old slot with a lower version. Leave the signed new package intact.
+    old=pathlib.Path(first)
+    (old/'VERSION').write_text('0.1.0')
+    server=old/'packages/server/src/cli.mjs'
+    server_source=server.read_text(encoding='utf8')
+    assert 'var currentVersion = package_default.version;' in server_source
+    server.write_text(server_source.replace('var currentVersion = package_default.version;',
+                                            'var currentVersion = "0.1.0";'),encoding='utf8')
+    shutil.copyfile(setup,old/'Maintenance.exe')
+    shutil.copyfile(desktop,old/'TestShell.exe')
+    meta=dict(tag_name='v'+version,body='Trial update',prerelease=False,draft=False,assets=[
+        dict(name='AgentChat.acupdate',state='uploaded',size=package.stat().st_size,digest='sha256:'+digest,
+             browser_download_url='https://github.com/Ayia-Anna/agent-chat/releases/download/v'+version+'/AgentChat.acupdate')])
+    (old/'release.mjs').write_text("""
+      globalThis.fetch=async url=>{
+        if(url!=='https://api.github.com/repos/Ayia-Anna/agent-chat/releases/latest')throw Error('unexpected URL');
+        return Response.json("""+json.dumps(meta)+""");
+      };
+    """)
+    env.update(AC_UPDATE_TEST='1',AC_TEST_PACKAGE=str(package),AGENT_CHAT_DB=str(data))
+    with subprocess.Popen([old/'TestShell.exe'],env=env,creationflags=hidden) as proc:
+        for _ in range(150):
+            if (install/'test-url').exists():break
+            time.sleep(.1)
+        url=(install/'test-url').read_text()
+        token=json.loads(read('/v1/bootstrap'))['token']
+        def update_action(body=None):
+            req=urllib.request.Request(url+'/v1/updates',json.dumps(body).encode() if body else None,
+                {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+            return json.load(urllib.request.urlopen(req,timeout=5))
+        for _ in range(60):
+            if update_action()['desktop']: break
+            time.sleep(.1)
+        if os.environ.get('AC_TEST_HEADLESS_UPDATES')=='1':
+            from playwright.sync_api import sync_playwright,expect
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(channel="chrome",headless=True)
+                page=browser.new_page(viewport={"width":1280,"height":850})
+                page.route('**/v1/connectors?*',lambda route:route.fulfill(json=dict(connectors=[])))
+                page.goto(url)
+                page.locator(".rail-links button:visible").filter(has_text="设置").click()
+                page.locator('.room-item:visible').filter(has_text="检查更新").click()
+                pane=page.locator('.update-settings')
+                expect(pane).to_contain_text('v0.1.0')
+                pane.get_by_role('button',name="检查更新").click()
+                expect(pane).to_contain_text("Trial update")
+                expect(pane).to_contain_text('v'+version)
+                with page.expect_response(lambda r:r.url.endswith('/v1/updates') and r.request.method=='POST') as result:
+                    pane.get_by_role('button',name="一键更新并重启").click()
+                assert result.value.status==202
+                browser.close()
+        else:
+            status=update_action(dict(action='check'))
+            assert status['desktop'] and status['relation']=='newer' and status['latest']==version,status
+            assert update_action(dict(action='install',version=version))['phase']=='queued'
+        assert proc.wait(timeout=30)==0
+    for _ in range(300):
+        if (install/'restart-test').exists(): break
+        time.sleep(.1)
+    assert (install/'restart-test').read_text().strip()==(install/'active').read_text()+'|--tray'
+    assert not list((install/'updates').glob('*.acupdate'))
     assert (install/'active').read_text()!=first
+    upgraded=pathlib.Path((install/'active').read_text())
+    assert (upgraded/'VERSION').read_text().strip()==version
+    assert (upgraded/'AgentChat.exe').read_bytes()==(app/'AgentChat.exe').read_bytes()
+    assert pathlib.Path((install/'previous').read_text().splitlines()[1]).is_file()
     with sqlite3.connect(data) as change:
         change.execute('create table post_update (id int)')
     change.close()

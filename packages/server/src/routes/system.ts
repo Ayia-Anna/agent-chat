@@ -10,7 +10,32 @@ export async function systemRoute({
   method,
   store,
   scheduler,
+  updates,
+  desktopOwner,
 }: RequestContext): Promise<void | false> {
+  function workload() {
+    const active = store.db.prepare(
+      "SELECT COUNT(*) n FROM deliveries WHERE state IN ('pending','submitting','running','waiting_approval','accepted','queued_not_woken')",
+    ).get()!.n;
+    // A freshly seeded demo contains example approvals. They never block a real update.
+    const approvals = store.db.prepare(
+      "SELECT COUNT(*) n FROM approvals a JOIN rooms r ON a.room_id=r.id WHERE r.mode='live' AND a.status='pending' AND a.expires_at>?",
+    ).get(new Date().toISOString())!.n;
+    return {active, approvals};
+  }
+  if (pathname === '/v1/updates' && method === 'GET') {
+    sendJson(res, 200, updates.status());
+    return;
+  }
+  if (pathname === '/v1/updates' && method === 'POST') {
+    const b = await readJsonBody(req);
+    if (b.action === 'check') sendJson(res, 200, await updates.check());
+    else if (b.action === 'install') {
+      const {active, approvals} = workload();
+      sendJson(res, 202, updates.install(b.version, !!active || !!approvals));
+    } else throw new RangeError('未知的更新操作');
+    return;
+  }
   if (pathname === '/v1/desktop' && method === 'POST') {
     const b = await readJsonBody(req);
     if (b.action === 'stop') {
@@ -28,12 +53,15 @@ export async function systemRoute({
       return;
     }
     if (b.action === 'pause') for (const r of store.listRooms()) scheduler.pauseRoom(r.id);
-    const active = store.db
-      .prepare(
-        "SELECT COUNT(*) n FROM deliveries WHERE state IN ('pending','submitting','running','waiting_approval','accepted','queued_not_woken')",
-      )
-      .get()!.n;
-    sendJson(res, 200, { active, approvals: store.listApprovals('pending').length });
+    const state = workload();
+    const busy = !!state.active || !!state.approvals;
+    if (!desktopOwner && (b.action === 'desktop-poll' || b.action === 'desktop-report')) {
+      sendJson(res, 403, {error:'仅限当前桌面进程'});
+      return;
+    }
+    if (b.action === 'desktop-poll') sendJson(res, 200, {...state, update: updates.poll(busy)});
+    else if (b.action === 'desktop-report') sendJson(res, 200, {allowed: updates.report(b.outcome, busy)});
+    else sendJson(res, 200, state);
     return;
   }
   // ==================== Preferences, Export & Demo Reset ====================
