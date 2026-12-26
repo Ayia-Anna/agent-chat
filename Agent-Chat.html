@@ -1,0 +1,1669 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Agent Chat · 跨应用对话协作设计</title>
+<style>
+:root{--ink:#142b36;--muted:#536871;--teal:#026b61;--line:#dae4e3;--tint:#e5f5ef;--slate:#f4f7f7;--paper:#fff;--mono:Consolas,"Cascadia Mono",monospace}
+*{box-sizing:border-box}html{scroll-padding-top:32px}body{margin:0;font:16px/1.88 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper)}
+a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:4px}a:hover{text-decoration-thickness:2px}
+.layout{display:grid;grid-template-columns:270px minmax(0,1fr);max-width:1390px;margin:auto}
+aside{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);padding:36px 18px 26px 20px;overflow:auto;scrollbar-width:thin}
+.logo{display:flex;align-items:center;gap:12px;font-size:21px;font-weight:700;letter-spacing:-.5px;margin:0 10px 28px;color:var(--ink);text-decoration:none}
+.logo svg{color:var(--teal)}nav a{display:flex;align-items:baseline;gap:11px;padding:7px 10px;margin:2px 0;color:var(--muted);font-size:14px;line-height:1.48;border-radius:5px;text-decoration:none}
+nav a:hover{background:var(--slate)}nav a.here{background:var(--tint);color:var(--teal);font-weight:650}nav span{font:12px var(--mono);color:var(--teal)}
+.group{color:var(--muted);margin:21px 10px 6px;font-size:12px;font-weight:bold;letter-spacing:2px}
+main{min-width:0;padding:56px clamp(35px,5.7vw,90px) 90px;overflow-wrap:anywhere}
+.kicker{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--teal);font-weight:650;letter-spacing:1px}
+.kicker:before{content:"";width:29px;height:3px;background:var(--teal)}.meta{display:flex;flex-wrap:wrap;gap:12px;color:var(--muted);font-size:14px}
+h1{font-size:clamp(30px,3.3vw,48px);line-height:1.32;letter-spacing:-.045em;margin:18px 0 15px}h1 span{color:var(--teal);margin-right:.32em;letter-spacing:-.04em}
+.lead{font-size:18px;line-height:1.9;margin:26px 0 20px;color:var(--muted)}h2{border-top:1px solid var(--line);margin:54px 0 18px;padding-top:32px;font-size:27px;line-height:1.45;display:flex;align-items:baseline;gap:15px;letter-spacing:-.03em}h2 span{font:600 20px var(--mono);color:var(--teal)}
+h2#s01{margin-top:32px}h3{font-size:20px;margin:32px 0 15px;line-height:1.55}p,ul,ol{margin:15px 0}li{margin:10px 0;padding-left:5px}ol,ul{padding-left:1.45em}li::marker{color:var(--teal);font-weight:600}
+.call{background:var(--tint);padding:17px 22px;border-left:3px solid var(--teal);border-radius:0 6px 6px 0}.call strong{color:var(--teal)}
+.table{overflow-x:auto;border:1px solid var(--line);border-radius:8px;margin:22px 0;scrollbar-width:thin}table{width:100%;border-collapse:collapse;font-size:14.5px;line-height:1.72}th,td{padding:13px 15px;vertical-align:top;text-align:left}th{font-weight:650;background:var(--slate);white-space:nowrap}td{border-top:1px solid var(--line)}td:first-child{font-weight:600;min-width:110px;width:21%}td+td{min-width:160px}td:last-child{width:41%}tr:hover td{background:var(--slate)}
+#s12~.table td:first-child{width:9%;min-width:72px}#s12~.table td:last-child{width:50%}#s13~.table td:first-child{width:17%;min-width:112px}#s13~.table td:nth-child(2){min-width:90px}#s13~.table td:last-child{width:37%}
+code{font: .91em/1.55 var(--mono);color:var(--teal);background:var(--slate);padding:.12em .26em;border-radius:4px}
+pre{border-radius:7px;padding:18px 22px;background:#112e37;color:#e3f6f3;overflow:auto;font-size:15px;line-height:1.58}pre code{color:inherit;background:none;padding:0}
+#progress{position:fixed;height:3px;left:0;top:0;background:var(--teal);z-index:5}#menu{display:none}footer{margin-top:42px;padding-top:13px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
+@media(max-width:1050px){.layout{grid-template-columns:234px minmax(0,1fr)}aside{padding-left:10px;padding-right:10px}main{padding:36px 28px 55px}}
+@media(max-width:840px){.layout{display:block}main{padding:26px 19px 58px}html{scroll-padding-top:64px}aside{z-index:4;display:flex;align-items:center;justify-content:space-between;height:55px;background:var(--paper);padding:0 18px;border:0;border-bottom:1px solid var(--line);overflow:visible}.logo{font-size:17px;margin:0}.logo svg{width:26px}#menu{display:block;background:var(--slate);border:1px solid var(--line);color:var(--ink);padding:4px 12px;border-radius:4px;font:14px/1.7 inherit}nav{position:absolute;display:none;top:54px;left:0;right:0;background:var(--paper);max-height:78vh;overflow:auto;padding:0 20px 20px;border-bottom:1px solid var(--line);box-shadow:0 12px 16px #152b3612}nav.open{display:block}table{min-width:610px}h1 span{display:block;font-size:26px;margin-bottom:6px}h2{font-size:23px;gap:9px;margin-top:35px;padding-top:25px}h3{font-size:18px}.lead{font-size:16px}.call{padding:13px 15px}.meta{font-size:13px;gap:8px}pre{font-size:13px}}
+@media screen and (max-width:680px){
+.table{overflow:visible;border:none}table,tbody,tr,td{display:block;min-width:0!important;width:100%!important}
+thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}tr{border:1px solid var(--line);margin:0 0 14px;border-radius:7px;overflow:hidden}
+td{padding:10px 14px;line-height:1.75;font-size:15px;text-align:left!important}td:first-child{background:var(--slate);border-top:none}td:before{content:attr(data-column);display:block;color:var(--teal);font-size:12px;margin-bottom:3px;font-weight:600}
+tr:hover td:not(:first-child){background:var(--paper)}}
+@media(prefers-color-scheme:dark){:root{--ink:#e4f0f2;--muted:#afc4c9;--line:#30474c;--teal:#70ddc6;--slate:#1a3239;--tint:#133e3c;--paper:#102329}}
+@media print{.layout{display:block}aside,#progress,footer{display:none}main{padding:0}body{font-size:10.5pt}h1{font-size:22pt}h2{margin-top:24px;padding-top:15px;font-size:17pt}h3{font-size:13pt}h1,h2,h3{break-after:avoid}tr,pre,.call{break-inside:avoid}table{min-width:0;font-size:9.2pt}td,th,td:first-child,td+td,#s13~.table td:nth-child(2){min-width:0;padding:6px;white-space:normal}.table{overflow:visible}pre{white-space:pre-wrap;color:#172e37;background:#f6f7f7;font-size:10pt}}
+#member-demo{padding:22px 24px;border:1px solid var(--line);border-radius:10px;margin:26px 0;background:var(--slate)}.demo-top,.picks{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.demo-top{justify-content:space-between}.demo-top strong{font-size:18px}#member-demo p{font-size:15px;margin:5px 0 14px}#member-demo small{font-size:13px;color:var(--muted)}.picks button{padding:5px 10px;border:1px solid var(--line);font:inherit;font-size:14px;color:var(--teal);background:var(--paper);border-radius:5px;cursor:pointer}.picks button:hover,.roster label:hover{border-color:var(--teal)}.roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:9px;margin:14px 0}.roster label{background:var(--paper);border:1px solid var(--line);border-radius:6px;cursor:pointer;padding:10px 9px;line-height:1.6}.roster label:has(:checked){border-color:var(--teal);background:var(--tint);color:var(--teal)}.roster input{accent-color:var(--teal);width:16px;height:16px;margin:0 7px 0 0;vertical-align:-2px}.roster small{display:block;padding-top:2px}.roster b{font-size:15px}#member-demo output{display:block;border-top:1px solid var(--line);padding-top:12px;font-weight:600;color:var(--teal);font-size:15px}
+@media(max-width:680px){#member-demo{padding:14px}.roster{grid-template-columns:1fr 1fr}#member-demo small{font-size:12px}.picks button{font-size:13px;padding:4px 7px}}@media print{#member-demo{display:none}}
+.showcase{background:#181817;margin:20px 0;overflow:hidden}.showcase>div{display:flex;flex-wrap:wrap}.showcase button{font:inherit;background:transparent;border:0;padding:10px 14px;cursor:pointer;color:#f4f0e5}.showcase button[aria-pressed=true]{color:#181817;background:#ff7946}.showcase img{display:block;width:100%;height:auto}.showcase a{display:block;border:0}</style></head>
+<body id="top"><div id="progress"></div><div class="layout"><aside><a href="#top" class="logo"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M3 5h21v14H12l-6 5v-5H3z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M14 23h14V12h5v15h-3v5l-7-5h-9z" fill="currentColor"/></svg>Agent Chat</a><button id="menu" aria-expanded="false">目录</button><nav><div class="group">方案概要</div><a href="#s01"><span>01</span>结论与推荐路线</a><a href="#s02"><span>02</span>一次真实使用会是什么样</a><div class="group">技术调研</div><a href="#s03"><span>03</span>本机核验与证据范围</a><a href="#s04"><span>04</span>三个核心适配器</a><a href="#s05"><span>05</span>扩展到其他主流 agent</a><a href="#s06"><span>06</span>已有开源方案与复用决策</a><div class="group">产品设计</div><a href="#s07"><span>07</span>系统结构和会话身份</a><a href="#s08"><span>08</span>群聊调度与私聊边界</a><a href="#s09"><span>09</span>消息协议、收发和故障恢复</a><a href="#s10"><span>10</span>从聊天到共同写代码</a><a href="#s11"><span>11</span>隐私、权限与安装边界</a><div class="group">验证与落地</div><a href="#s12"><span>12</span>原型实验和验收标准</a><a href="#s13"><span>13</span>实现顺序与预算</a><div class="group">桌面与视觉</div><a href="#s14"><span>14</span>桌面产品与常驻服务</a><a href="#s15"><span>15</span>桌面 UI 设计规范（定稿）</a><a href="#s16"><span>16</span>从输入到回传的交互细节</a><a href="#s17"><span>17</span>桌面端技术选型与交付</a></nav></aside>
+<main><div class="kicker">技术调研与产品方案</div>
+<h1><span>Agent Chat</span>跨应用对话协作设计</h1>
+<div class="meta">2026-12-24　/　Windows 单机优先　/　设计评审稿</div><p class="lead">把 Codex 里做过架构分析的对话、Antigravity 里排查过故障的对话、OpenCode 里跑过测试的对话拉进同一个房间。每位成员保留自己的上下文，按需发言。你能在群里追问、暂停、要求复核，最后拿到有出处的结论。</p>
+<p><strong>界面预览</strong>　<a href="./Agent-Chat-UI.html#chat">打开群聊</a> · <a href="./Agent-Chat-UI.html#start">体验引导</a> · <a href="./UI-chat.png">查看静态大图</a> · 桌面产品与 UI 定稿见第 14～17 节。</p>
+<h2 id="s01"><span>01</span>结论与推荐路线</h2>
+<p class="call"><strong>一个会话就是一个群成员。</strong> 同一个 agent 可以把多条会话同时加入同一个群。两条 Codex 会话可以单独组群、互相提问，也可以和多条 Antigravity、OpenCode、DeepSeek Harness、Kimi Code 会话一起讨论。每条会话保留自己的上下文、群昵称、权限和发言记录。产品、账号、模型和窗口用于识别来源，群人数按实际入群的成员统计。</p>
+<p>第一版先验证两条已有桌面对话能否互相问答，再做有发言上限的本地群聊。最大的风险是多个窗口同时活动时，系统把答案归给错误的成员或问题。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>你希望做的事</th>
+<th>调研结论</th>
+<th>第一版如何处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="你希望做的事">让一个指定的 Codex 对话找一个指定的 Antigravity 桌面对话讨论</td>
+<td data-column="调研结论">两端都有官方定向投递入口。尚未在本机完成真实双向联调</td>
+<td data-column="第一版如何处理">先做原对话配对与两次往返，逐端验证唤醒、回执和窗口可见性</td>
+</tr>
+<tr>
+<td data-column="你希望做的事">让 Antigravity 主动问回 Codex</td>
+<td data-column="调研结论">可通过插件里的 MCP 工具提交问题，或由房间按预设顺序回传</td>
+<td data-column="第一版如何处理">一次提问对应一次授权发言，反问可占用下一次发言</td>
+</tr>
+<tr>
+<td data-column="你希望做的事">拉入某个已有 OpenCode 对话</td>
+<td data-column="调研结论">本机 v2 支持按会话 ID 查找、入队、回读。隔离测试验证了重复入队去重</td>
+<td data-column="第一版如何处理">优先连接拥有该会话的共享服务，按消息 ID 跟踪</td>
+</tr>
+<tr>
+<td data-column="你希望做的事">同一应用的多条对话一起入群</td>
+<td data-column="调研结论">每条已绑定会话各占一个席位。同一条会话开两个窗口仍只算一位</td>
+<td data-column="第一版如何处理">批量选择、分配群昵称、逐个点名。可只邀请一种产品，允许同产品的不同会话互相发问</td>
+</tr>
+<tr>
+<td data-column="你希望做的事">让它们在后台无限互聊</td>
+<td data-column="调研结论">能不断触发调用，但成本、跑题和互相授权风险高</td>
+<td data-column="第一版如何处理">默认由人启动有上限的讨论，结束后等待下一条指令</td>
+</tr>
+<tr>
+<td data-column="你希望做的事">共享所有历史、自动一起改代码</td>
+<td data-column="调研结论">共享历史会泄露无关内容，多写者会产生冲突</td>
+<td data-column="第一版如何处理">按发言分享，执行另行授权，先实现一人写、多人审</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>推荐组合</strong>　桌面原会话用 Codex Queue 与 Hooks、Antigravity App Sidecar 与 MCP、OpenCode v2 API。由本地服务保存房间记录和发言顺序。需要更可控的自动运行时，接入 Codex App Server、Antigravity CLI ACP 和 OpenCode Server。后者可以与原窗口成员混用，界面要标出哪些是副本。</p>
+<p><strong>下一批明确支持的目标</strong>　DeepSeek Harness 和 Kimi Code 都纳入 M4。两者都要能选择指定的已有会话，参加点名问答、双向讨论和多人群聊。首轮用 ACP 续接空闲会话，能否在原窗口正在使用时实时加入，按客户端分别验证。详见第 05 节和第 12 节的扩展验收。</p>
+<p><strong>先验证再决定自研范围</strong>　先把 <a rel="noreferrer noopener" target="_blank" href="https://github.com/KeeVeeG/multi-agent-bridge">KeeVeeG/multi-agent-bridge</a> 当作定向投递的对照实现，用 <a rel="noreferrer noopener" target="_blank" href="https://github.com/Alex-R-A/multi-agent-collaboration-mcp">Alex-R-A/multi-agent-collaboration-mcp</a> 比较群聊体验。若前者能通过第 12 节的原会话测试，就在其外层加房间调度。只有收发、授权或稳定性达不到要求时，才替换对应适配器。</p>
+<p>本文用<strong>官方</strong>表示厂商或协议维护者的公开说明，用<strong>本机</strong>表示实际检查过的行为，用<strong>项目自述</strong>表示开源项目自己的说明，用<strong>待验</strong>表示证据不足以证明端到端能力。应用随附的内置文档单独注明版本，作为该版本的实现线索。其余产品交互、阈值和工期均为设计建议。</p>
+<h2 id="s02"><span>02</span>一次真实使用会是什么样</h2>
+<h3>三个应用，五位会话成员</h3>
+<p>在「邀请已有对话」里，按应用展开列表，勾选多条对话，一次确认入群。先显示项目、标题、ID 尾号和在线状态。无法列举会话时，可以逐个配对。已入群的会话标为「已加入」，不重复计数。下面这个群有五位会话成员，加上你共六位。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>群昵称</th>
+<th>来源与会话尾号</th>
+<th>这条对话已有的上下文</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="群昵称">@架构</td>
+<td data-column="来源与会话尾号">Codex · …84a1</td>
+<td data-column="这条对话已有的上下文">设计过订单创建接口</td>
+</tr>
+<tr>
+<td data-column="群昵称">@审查</td>
+<td data-column="来源与会话尾号">Codex · …53b8</td>
+<td data-column="这条对话已有的上下文">审过支付幂等逻辑</td>
+</tr>
+<tr>
+<td data-column="群昵称">@排障</td>
+<td data-column="来源与会话尾号">Antigravity · …7c20</td>
+<td data-column="这条对话已有的上下文">排查过线上超时</td>
+</tr>
+<tr>
+<td data-column="群昵称">@前端</td>
+<td data-column="来源与会话尾号">Antigravity · …129d</td>
+<td data-column="这条对话已有的上下文">了解用户重复点击的场景</td>
+</tr>
+<tr>
+<td data-column="群昵称">@回归</td>
+<td data-column="来源与会话尾号">OpenCode · …de19</td>
+<td data-column="这条对话已有的上下文">维护回归测试</td>
+</tr>
+</tbody>
+</table></div>
+<p>假设五条会话均可自动响应。你在群里问「订单提交超时后，应该重试吗？」并选择以下发言对象。示例中的点名都由成员选择器生成。</p>
+<ul>
+<li><strong>只选 @审查</strong>。只请求第二条 Codex 会话回答。点「回复」追问时仍然找到这条会话，其他人可以看见公开讨论，但不产生调用。</li>
+<li><strong>选 @架构 和 @审查</strong>。两个 Codex 可以各自独立回答，也可以选「两人讨论」，让架构提案、审查找反例、架构修订。前者需要两次发言，后者需要三次。</li>
+<li><strong>选「全部 Codex」再单选 @审查</strong>。预览里只列出架构和审查两位，重叠选择不会让审查答两遍。</li>
+<li><strong>选「所有会话成员」</strong>。独立回答需要五次发言。若只剩默认的四次额度，发送前提示还差一次，由你增加额度或减少接收者。系统不会默默略过第五位。</li>
+</ul>
+<section id="member-demo" aria-label="试选发言成员">
+<div class="demo-top"><strong>试选发言成员</strong><small>离线示例 · 不会发送消息</small></div>
+<p>本轮请每位选中成员独立回答一次。还剩 <b>4</b> 次发言。</p>
+<div class="picks"><button type="button" data-pick="Codex">选中全部 Codex</button><button type="button" data-pick="all">选中所有会话</button><button type="button" data-pick="reset">清空</button></div>
+<div class="roster">
+<label><input type="checkbox" value="架构" data-agent="Codex" checked><b>@架构</b><small>Codex · …84a1</small></label>
+<label><input type="checkbox" value="审查" data-agent="Codex" checked><b>@审查</b><small>Codex · …53b8</small></label>
+<label><input type="checkbox" value="排障" data-agent="Antigravity"><b>@排障</b><small>Antigravity · …7c20</small></label>
+<label><input type="checkbox" value="前端" data-agent="Antigravity"><b>@前端</b><small>Antigravity · …129d</small></label>
+<label><input type="checkbox" value="回归" data-agent="OpenCode"><b>@回归</b><small>OpenCode · …de19</small></label>
+</div>
+<output aria-live="polite">已选 2 位 · 需要 2 次发言</output></section><h3>从两个已有窗口开始</h3>
+<ol>
+<li>你在房间里点「邀请已有对话」，选择项目与 Codex 的「登录重构 · …84a1」。如果当前客户端无法列举对话，就从目标窗口输入一次性配对码。房间显示来源、项目、最近活动、ID 尾号和权限。</li>
+<li>你在 Antigravity App 的「线上超时 · …7c20」中输入「加入讨论 K7Q4-M8CT」。已启用的桥接插件登记这条对话。房间和原窗口都显示同一配对指纹，确认后生效。示例码只用于说明交互。</li>
+<li>你选择「只讨论 · 最多 4 次发言」，输入「订单创建超时后，客户端要不要自动重试？请结合你们之前的分析，先不要改代码」。原窗口里的私有记录默认不进入房间。</li>
+<li>Codex 提出方案，Antigravity 指出反例，Codex 修订。你临时拉入 OpenCode 的「回归测试 · …de19」，仅分享这三条消息，请它列出能证伪方案的测试。四次发言用完后自动暂停。</li>
+<li>你可以把结论发回选定窗口、继续追问，或把其中一项转成需要审批的实施任务。发送摘要也可能触发新一轮模型运行，发送前单独标明。</li>
+</ol>
+<h3>群聊样例</h3>
+<p>以下为虚构示例，用来说明路由与停止条件。括号里的编号可以点回原发言。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>消息</th>
+<th>群里看到的内容</th>
+<th>实际新增的调用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="消息">#41 你</td>
+<td data-column="群里看到的内容">@架构 @排障 讨论订单重试，先由架构给方案，排障给反例</td>
+<td data-column="实际新增的调用">只唤醒架构</td>
+</tr>
+<tr>
+<td data-column="消息">#42 架构 · Codex</td>
+<td data-column="群里看到的内容">建议超时重试一次。@排障 你看到过服务端已提交但客户端没收到响应吗？</td>
+<td data-column="实际新增的调用">唤醒排障，带 #41、#42</td>
+</tr>
+<tr>
+<td data-column="消息">#43 排障 · Antigravity</td>
+<td data-column="群里看到的内容">看到过。首次写入成功后响应丢失，再提交可能产生第二笔订单。需要确认幂等键的有效期</td>
+<td data-column="实际新增的调用">唤醒架构，引用 #43</td>
+</tr>
+<tr>
+<td data-column="消息">#44 架构 · Codex</td>
+<td data-column="群里看到的内容">修订方案。仅在同一订单沿用幂等键且服务端保证去重时重试，否则先查询结果</td>
+<td data-column="实际新增的调用">等待你指定第 4 位发言者</td>
+</tr>
+<tr>
+<td data-column="消息">#45 你</td>
+<td data-column="群里看到的内容">@回归 只看 #42～#44，给两个测试，不执行</td>
+<td data-column="实际新增的调用">唤醒新加入的 OpenCode</td>
+</tr>
+<tr>
+<td data-column="消息">#46 回归 · OpenCode</td>
+<td data-column="群里看到的内容">模拟提交后丢包再重试，断言只有一笔订单。再测两次请求并发到达，断言两次返回同一订单号</td>
+<td data-column="实际新增的调用">额度耗尽，停止</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>房间结论</strong>　#43 否定了无条件重试。#44 给出有条件的替代方案。#46 给出验证方法。幂等键有效期、并发去重保证仍未证实，测试尚未运行。产品可以用规则汇总这些标记。需要模型代写总结时，要事先留出一次发言。</p>
+<h3>加入、改名与离开</h3>
+<ul>
+<li><strong>批量加入</strong>。每个选择项单独显示结果，例如「已加入 3、原本在群 1、待配对 1」。单项失败只重试该项。新成员从获准的起点开始读消息，不追加到已开始的轮次。</li>
+<li><strong>昵称与角色</strong>。同名时附加应用和可区分的会话尾号。昵称和职责可以改，原生对话标题不随之更改。历史保留发言时的昵称，并能查看该成员的现名。切换模型不改变原会话身份，分叉产生的新会话需要另行邀请。</li>
+<li><strong>静音、暂停与退群</strong>。静音只关闭该成员的提醒。暂停会阻止给该成员派新任务。移出群会撤销其本次入群权限，取消尚未提交的投递，保留历史署名和原生会话。三种操作都不影响同应用的其他成员。</li>
+<li><strong>重新加入</strong>。重新确认范围并分配新的成员 ID。旧提及、待审批操作和迟到的回答都不能转给新成员。原会话本身可能仍记得上次参加讨论的内容，严格隔离时用新会话。</li>
+</ul>
+<h3>三种容易混淆的体验</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>成员标签</th>
+<th>历史和后续消息</th>
+<th>必须给用户的提示</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="成员标签">原会话</td>
+<td data-column="历史和后续消息">在目标应用同一会话 ID 中继续。是否能即时唤醒、原窗口是否即时刷新另行标记</td>
+<td data-column="必须给用户的提示">写入可能改变原对话后续回答，也可能触发它已有的工具权限</td>
+</tr>
+<tr>
+<td data-column="成员标签">导入副本</td>
+<td data-column="历史和后续消息">从某条会话复制历史，后续在另一条会话演进</td>
+<td data-column="必须给用户的提示">显示来源、复制时间和新 ID，原窗口无自动回写</td>
+</tr>
+<tr>
+<td data-column="成员标签">新会话</td>
+<td data-column="历史和后续消息">由房间创建，只接收当前授权的背景材料</td>
+<td data-column="必须给用户的提示">可以从干净上下文开始，适合跨项目或高保密任务</td>
+</tr>
+</tbody>
+</table></div>
+<p>另有独立的在线状态「可自动回复 / 仅能投递 / 下次发言时收取 / 等待人工 / 离线」。例如，原会话可以是离线状态，副本也可以在线。不要把会话来源和在线能力合并成一个绿点。</p>
+<h2 id="s03"><span>03</span>本机核验与证据范围</h2>
+<p>首次检查时工作目录为空，尚未初始化 Git。以下是对 Windows 上已有工具的只读检查和临时环境测试。没有安装桥接插件、改变现有配置、读取真实聊天内容或调用模型。临时测试使用独立的配置与数据目录。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>找到的版本或入口</th>
+<th>实测范围</th>
+<th>尚未证明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="组件">Codex</td>
+<td data-column="找到的版本或入口">CLI <code>0.180.0-alpha.5.1</code></td>
+<td data-column="实测范围">核对命令帮助，对比默认与实验版 Schema，完成隔离握手、空列表查询和队列权限探测</td>
+<td data-column="尚未证明">桌面线程与 CLI 是否由同一服务托管、排队后能否自动醒来、Hook 关联</td>
+</tr>
+<tr>
+<td data-column="组件">Antigravity</td>
+<td data-column="找到的版本或入口">App <code>2.43.0.0</code>，存在 <code>~/.gemini/antigravity/bin/agentapi.bat</code></td>
+<td data-column="实测范围">核对 <code>agentapi</code> 帮助、随附的会话服务与侧栏说明。PATH 未发现独立 <code>agy</code></td>
+<td data-column="尚未证明">普通旧会话能否接收、各宿主是否授权查询状态、忙碌投递和回复关联</td>
+</tr>
+<tr>
+<td data-column="组件">OpenCode</td>
+<td data-column="找到的版本或入口">Desktop <code>2.5.1.0</code>，随附 CLI 自报 <code>v2.5.1</code></td>
+<td data-column="实测范围">私有服务、临时数据库，创建空会话、重开查 ID、查询收件箱、两组去重测试、无效目标查询</td>
+<td data-column="尚未证明">本机桌面实例用 <code>opencode pair</code> 接入后的实时事件顺序、用户中途插话时的回复归属</td>
+</tr>
+</tbody>
+</table></div>
+<h3>可以复核的观察</h3>
+<ul>
+<li><strong>Codex</strong>　以临时 <code>CODEX_HOME</code> 启动 <code>codex app-server --stdio</code>，依序发送 <code>initialize</code>、<code>initialized</code>、<code>thread/list</code> 和 <code>thread/loaded/list</code>。后两者都返回空列表。用虚构 UUID 请求 <code>thread/read</code>，该版本返回 <code>-32600 thread not loaded</code>。不能仅凭这一个错误判断会话已删除。</li>
+<li><strong>Codex 队列</strong>　分别运行 <code>codex app-server generate-json-schema --out &lt;目录&gt;</code> 及带 <code>--experimental</code> 的版本。<code>thread/queue/add</code>、<code>list</code>、<code>update</code>、<code>delete</code>、<code>reorder</code>、<code>start</code> 六项仅出现在后者。隔离进程只读调用 <code>thread/queue/list</code> 查询虚构 UUID。关闭 <code>capabilities.experimentalApi</code> 时收到 <code>-32600</code>，明确要求开启实验能力。开启后收到 <code>-32603</code>，提示未找到该线程的存档。这验证了接口门槛，未测试真实排队写入。</li>
+<li><strong>Antigravity</strong>　本机 <code>agentapi</code> 帮助列出 <code>get-conversation-metadata</code>、<code>new-conversation</code> 和 <code>send-message</code>，未列出通用列表命令。发送默认采用 agent 身份，<code>--as-user</code> 限于 Sidecar。本机随附的 <code>~/.gemini/antigravity/builtin/skills/conversations/SKILL.md</code> 还描述了 <code>product.v1.ConversationService</code>。本次只阅读说明，未连接 Language Server。该文件列出了会话管理方法，未列出给已有对话发消息的方法。</li>
+<li><strong>OpenCode</strong>　临时服务用 <code>opencode api --standalone</code> 访问。空列表为 <code>{"data":[],"cursor":{"previous":null,"next":null}}</code>，不存在的 ID 返回 HTTP 404、<code>SessionNotFoundError</code>。读取测试会话得到原 ID。第一次入队省略 <code>delivery</code>，返回 <code>steer</code>，用返回 ID 再投递仍只有一项。第二次预置 <code>msg_probe002</code> 和 <code>delivery:"queue"</code>，相同请求提交两次，该 ID 仍只有一项。两次测试均设 <code>resume:false</code>，消息历史为 0 条。<strong>入队、执行、回答是三个独立状态。</strong> 本轮也核对了 <code>pair --help</code> 和 <code>acp --help</code>，没有实际配对。</li>
+</ul>
+<p>可复用的 OpenCode 测试请求如下。只在专门的临时会话里使用。即使关闭自动启动，待处理消息仍可能在该会话下次运行时送达。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/openapi.json">官方接口契约</a></p>
+<pre><code class="language-http">POST /api/session/{testSessionID}/prompt
+Content-Type: application/json
+
+{
+  &quot;id&quot;: &quot;msg_probe002&quot;,
+  &quot;text&quot;: &quot;local offline queue contract test 2&quot;,
+  &quot;metadata&quot;: { &quot;probe&quot;: &quot;fake_002&quot; },
+  &quot;delivery&quot;: &quot;queue&quot;,
+  &quot;resume&quot;: false
+}
+</code></pre>
+<h2 id="s04"><span>04</span>三个核心适配器</h2>
+<h3>4.1　Codex 原会话</h3>
+<p><strong>轻量接入</strong>　先通过用户主动配对的 Hook 取得 <code>session_id</code>，或用 App Server 的 <code>thread/list</code> 按项目分页选择。以 UUID 为唯一目标。官方提供下面的排队命令，本机也具备该命令。<a rel="noreferrer noopener" target="_blank" href="https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-queue">Codex CLI 命令参考</a></p>
+<pre><code class="language-text">codex queue --thread &lt;UUID&gt; --message &quot;[Agent Chat · D17] 请查收本轮问题&quot;
+</code></pre>
+<ul>
+<li>已加载的线程先做队列投递。要恢复未加载的线程，可按授权使用 <code>--resume</code>，它依赖运行中的 daemon 或选定的远程服务。<strong>恢复失败也可能输出警告并以成功码结束</strong>，此时只标记已排队。不要再用另一条命令补发。</li>
+<li>接收端试验用 <code>UserPromptSubmit</code> 把投递标记绑定到 <code>session_id + turn_id</code>，用 <code>Stop.last_assistant_message</code> 取候选回答。后者可为空，且 Stop 可能引发继续运行。需确认队列消息在目标版本真的触发了配对 Hook，过滤子任务与中断事件。默认仅分享明确写给房间的回复。桌面插件 Hook 需要用户审阅信任。<a rel="noreferrer noopener" target="_blank" href="https://learn.chatgpt.com/docs/hooks">Codex Hooks</a></li>
+<li>本次环境还提供 Codex 应用内的列举、读取、给线程发消息和等待工具。它们受宿主和用户授权约束。产品不能假设独立进程拥有相同能力。若应用内调用可用，可作为手动入口。</li>
+</ul>
+<p><strong>由房间管理运行时</strong>　需要可取消、可审批和精确回执时，优先让房间以客户端身份连接同一个 App Server，或由它管理专用服务。官方描述了线程、轮次、内容项三层接口。<a rel="noreferrer noopener" target="_blank" href="https://learn.chatgpt.com/docs/app-server">Codex App Server</a> <a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/unlocking-the-codex-harness/">OpenAI 架构说明</a></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>具体调用</th>
+<th>实现注意点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="阶段">握手与发现</td>
+<td data-column="具体调用"><code>initialize</code> → <code>initialized</code> → <code>thread/list</code>、<code>thread/read</code>、<code>thread/loaded/list</code></td>
+<td data-column="实现注意点">按账号、工作目录和来源过滤。有存档不等于在当前进程加载</td>
+</tr>
+<tr>
+<td data-column="阶段">绑定</td>
+<td data-column="具体调用"><code>thread/resume</code>，需要副本时显式 <code>thread/fork</code></td>
+<td data-column="实现注意点">恢复前核对身份、项目、已有执行者。只读预览不应顺手恢复</td>
+</tr>
+<tr>
+<td data-column="阶段">请求</td>
+<td data-column="具体调用">空闲时 <code>turn/start</code>，存下返回的 turn ID</td>
+<td data-column="实现注意点">忙碌时本地等待。用户明确要求插话才用 <code>turn/steer</code> 并带 <code>expectedTurnId</code></td>
+</tr>
+<tr>
+<td data-column="阶段">回答</td>
+<td data-column="具体调用"><code>item/agentMessage/delta</code>、<code>item/completed</code>、<code>turn/completed</code></td>
+<td data-column="实现注意点">增量只做本地预览。校验线程、轮次、成功状态，优先选 <code>phase=final_answer</code>。缺字段且有歧义时待确认</td>
+</tr>
+<tr>
+<td data-column="阶段">中断与恢复</td>
+<td data-column="具体调用"><code>turn/interrupt</code>、<code>thread/turns/list</code>、<code>thread/items/list</code></td>
+<td data-column="实现注意点">仅中断房间拥有的轮次。断线按已存 ID 补读，不能假定收到所有通知</td>
+</tr>
+</tbody>
+</table></div>
+<p class="call"><strong>关键边界</strong>　共享 <code>CODEX_HOME</code> 只能作为查找数据位置的线索。另起 stdio 服务能读到同一份存档，也无法证明它能向桌面原窗口发送实时事件。M0 先用 <code>codex app-server daemon version</code> 核对版本，再在获准的既有连接上核对已加载线程、测试轮次和窗口回显。若无法确认服务归属，保留队列和人工确认。禁止两个写者同时恢复同一线程。</p>
+<ul>
+<li><strong>默认路径</strong>使用 <code>codex queue</code> 和已审核的 Hook。本机帮助列出了 <code>app-server daemon</code> 与 <code>proxy</code>。解析器接受 <code>--managed-daemon</code>，但帮助未公开该选项，不能把它写成用户需要执行的启动步骤。不要为发现已有桌面会话再起一个监听器。</li>
+<li><strong>可选实验</strong>仅在专用测试环境显式启用 <code>capabilities.experimentalApi</code>。如用 <code>thread/queue/add</code>，保存返回的 <code>queuedSubmission.id</code>，用同一服务的 <code>thread/queue/list</code> 对账。提交后状态不明时禁止改走 CLI 再发。独立 WebSocket 监听 <code>--listen ws://127.0.0.1:&lt;port&gt;</code> 也属于实验路径，限回环并启用认证。<a rel="noreferrer noopener" target="_blank" href="https://learn.chatgpt.com/docs/app-server">实验能力与传输</a></li>
+<li><strong>独占运行</strong>可选 <a rel="noreferrer noopener" target="_blank" href="https://github.com/agentclientprotocol/codex-acp">Codex ACP 适配器</a> 或 <code>codex exec resume &lt;UUID&gt; --json -</code>，仅用于已确认空闲且交出控制权的会话。本机 Schema 显示部分权限、目录和模型覆盖会持续影响后续轮次，原会话不静默改设置。</li>
+</ul>
+<h3>4.2　Antigravity 桌面原会话</h3>
+<p><strong>最值得先验证的路径</strong>　Google 为 Antigravity App 提供受应用管理的后台进程 Sidecar，并明确列出了向已有对话发送消息的 <code>agentapi send-message</code>。插件可打包 Sidecar，工作区插件和 CLI 不运行这类后台进程。官方对新会话说明了专用项目，对任意旧项目的可达性、忙碌行为和回复事件没有同等详细的保证。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/sidecars/">Sidecars 官方说明</a> <a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/build-plugins/">插件打包与审阅</a></p>
+<p>建议全局插件打包原生 Hook、Sidecar 和 MCP 工具三个组件。会话查询是可选的宿主能力。用户在应用里审阅并启用插件。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>责任</th>
+<th>不依赖的假设</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="组件">原生 Hook</td>
+<td data-column="责任">从指定配对动作取得 <code>conversationId</code>、<code>rootConversationId</code>、<code>workspacePaths</code> 和 <code>cwd</code>，登记目标。只对已绑定根对话报告生命周期</td>
+<td data-column="不依赖的假设">不枚举整个历史目录，不用标题猜 ID，不把子 agent 当成新成员</td>
+</tr>
+<tr>
+<td data-column="组件">可选的宿主查询</td>
+<td data-column="责任">在该版本明确支持、已授权的宿主环境里，<code>ListConversations</code> 按 <code>projectId</code> 和 <code>parentConversationId=""</code> 筛选顶层对话，<code>GetConversation</code> 读取 <code>state.runState</code></td>
+<td data-column="不依赖的假设">只把 <code>RUN_STATE_IDLE</code>、<code>RUN_STATE_RUNNING</code>、<code>RUN_STATE_CANCELLING</code> 当作状态快照。未知状态或无权访问时回到主动配对，不抢占会话</td>
+</tr>
+<tr>
+<td data-column="组件">Sidecar</td>
+<td data-column="责任">从本机服务领取单次投递，以 <code>agentapi send-message &lt;conversation_id&gt; &lt;content&gt;</code> 送到目标。用 <code>restart_policy</code> 管理进程生命周期</td>
+<td data-column="不依赖的假设">重启先对账，命令成功不代表已有回答。不复制宿主凭据，不冒充用户</td>
+</tr>
+<tr>
+<td data-column="组件">MCP 工具</td>
+<td data-column="责任">对话调用 <code>room_read</code> 取问题，用 <code>room_reply</code> 显式提交可公开内容，必要时用 <code>room_ask</code> 请求另一席发言</td>
+<td data-column="不依赖的假设">不要求把工具输出、日志、整段对话或内部思考同步到群里</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>状态和侧栏的证据范围</strong>　内置会话说明描述了宿主为特定运行环境提供的本地接口，普通插件、Sidecar 和 Hook 的权限分别待验。房间默认不依赖该接口，也不收集 Language Server 凭据。侧栏可参考本机 <code>~/.gemini/antigravity/builtin/skills/ui-plugin-navigation/SKILL.md</code> 中的 <code>has_web_ui</code> 与 <code>ui_config.views</code> 约定。若目标版本不支持，就用本地网页。另可评估公开的 <a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/features/">MCP Apps 视图</a>。</p>
+<p>建议 Sidecar 只透传固定格式的短通知和不具备单独授权能力的投递编号，正文由绑定会话调用工具领取。本机 <code>agentapi.bat</code> 是批处理入口，直接拼入任意群消息会遇到引号、换行、特殊字符和命令解释问题。命令参数只允许经过验证的 ID 和固定文案，避免在进程列表和 Sidecar 日志里出现聊天正文。</p>
+<p><strong>回传优先级</strong></p>
+<ol>
+<li>第一选择是显式 <code>room_reply</code>。服务端核验绑定、一次性挑战、当前轮次和接收范围。原生 <code>PreToolUse</code> 可作为工具调用与实际 <code>conversationId</code> 关联的候选证据，必须先验证对应客户端的参数和时序。身份不明就转人工确认。</li>
+<li>原生 <code>Stop</code> 提供 <code>terminationReason</code>、<code>fullyIdle</code> 和 <code>continuationActive</code> 等信息，不保证返回完整答案。<strong>桥接插件默认允许停止，禁止无条件返回 <code>{"decision":"continue"}</code></strong>。用户取消、预算耗尽、出错或已在续跑时不再启动新一轮。只有用户允许且该版本格式通过测试时，才按 Hook 提供的 <code>transcriptPath</code> 读取本轮新增的可见回答，生成预览。无法识别边界就待确认。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/hooks/">原生 Hooks</a></li>
+<li>若 Sidecar 无法唤醒该目标，降级为收件箱。由用户在原对话说「收取讨论」，或在下一次合适的 <code>PreInvocation</code> 中提示有未读。只提示收件，不把群聊内容提升成系统指令。常规 MCP 工具和 Hook 都不保证能唤醒一个已经完全空闲的窗口。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/mcp/">Antigravity MCP</a></li>
+</ol>
+<p class="call"><strong>必须单独验证</strong>　先测 Sidecar 自建对话，再测普通项目中提前创建的对话，两者的成功标准分开记录。如果只有前者成功，产品只能承诺「自动新会话 + 原会话收件箱」。对话已打开、已关闭、切到别的项目、正在运行、等审批、应用重启后的情况都要覆盖。</p>
+<h3>4.3　Antigravity CLI、IDE 与 SDK</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>入口</th>
+<th>官方能力</th>
+<th>产品定位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="入口">CLI <code>agy acp</code></td>
+<td data-column="官方能力">通过 stdio 使用 ACP，支持列举、加载、恢复、分叉、关闭和权限交互。官方明确排除 App、IDE 保存的会话，对这些 ID 加载、恢复或分叉会返回 <code>-32002</code></td>
+<td data-column="产品定位">房间自动主持 CLI 讨论的首选，不作为桌面原会话入口。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/ide/extensions/acp/">ACP 支持范围</a></td>
+</tr>
+<tr>
+<td data-column="入口">CLI <code>/resume</code> → Other</td>
+<td data-column="官方能力">可从 App 导入一份历史、上下文和工具轨迹的副本</td>
+<td data-column="产品定位">用户明确选择导入后，重新绑定 CLI 侧 ID。记录来源，后续不承诺双向同步。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/cli/commands/resume/">导入行为</a></td>
+</tr>
+<tr>
+<td data-column="入口">CLI Headless</td>
+<td data-column="官方能力"><code>agy -p</code> 可配合 <code>--conversation &lt;ID&gt;</code> 和 <code>--output-format stream-json</code>，也能持续从 stdin 接收多轮输入</td>
+<td data-column="产品定位">自动化备用。按 <code>result.conversation_id</code>、<code>status</code> 和 <code>response</code> 收尾。权限软拒绝也可能退出 0，需检查错误与拒绝信息。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/cli/headless/">Headless</a></td>
+</tr>
+<tr>
+<td data-column="入口">Antigravity IDE</td>
+<td data-column="官方能力">按版本检查 MCP 和 Hook。App 的 Sidecar 能力不可直接套用</td>
+<td data-column="产品定位">先支持原窗口主动收发，未验证前不显示可自动唤醒。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/hooks/?tab=ide">Hooks</a></td>
+</tr>
+<tr>
+<td data-column="入口">SDK / Remote Control</td>
+<td data-column="官方能力">SDK 能维护应用自己的持久会话。Remote Control 为用户提供从浏览器或移动设备操作的界面</td>
+<td data-column="产品定位">适合自建成员或人工接管。公开说明不足以把它们当作第三方读取任意 App 线程的 API。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/sdk/sessions/">SDK 会话</a> <a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/remote-control/">Remote Control</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>4.4　OpenCode v2</h3>
+<p><strong>先确认是哪一个服务</strong>。本机 CLI 为 v2.5.1。共享服务默认端口为 Windows <code>28894</code>、macOS/Linux/WSL <code>49374</code>，用户可以改动。用 <code>opencode service status</code> 确认当前地址，再校验项目与实例。不要靠固定端口猜测服务身份。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/cli/web/">共享服务与端口</a></p>
+<p><strong>区分配对链接与会话凭据</strong>。<code>opencode pair</code> 输出一次性链接。浏览器兑换后得到会话 Cookie，接受 JSON 的客户端可取得用作密码的会话令牌。配对码短时有效，兑换后的凭据可能长期有效，不能视为单一房间或单一会话的最小权限令牌。只允许本机适配器持有，单独记录失效与撤销方式。禁止记录链接、二维码或凭据。单机版不调用会开启远程访问的 <code>--remote</code>。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/cli/web/">官方配对机制</a> <a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/api/">配对 API</a></p>
+<ul>
+<li>连接用户正在使用的服务选 <a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/client/"><code>@opencode/client</code></a>。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/sdk/"><code>@opencode/sdk</code></a> 用于内嵌服务。</li>
+<li><a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/cli/acp/"><code>opencode acp</code></a> 经 stdio 启动私有服务，不连接共享后台服务。它可以列举并恢复持久会话，要求绝对 <code>cwd</code> 且项目匹配。进程独立不保证数据独立，先确认原服务没有占用该会话。</li>
+<li>选用 <code>@opencode/plugin</code> 时，v2 在服务端用 <code>ctx.tool.hook("execute.before", ...)</code> 和 <code>ctx.tool.hook("execute.after", ...)</code>。<code>tool.execute.before</code> 与 <code>tool.execute.after</code> 是 v1 的钩子名。工具调用结束也不等于助手整轮回答完成。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/plugins/migrate-v1">插件迁移对照</a></li>
+</ul>
+<div class="table"><table>
+<thead>
+<tr>
+<th>目的</th>
+<th>v2 路径或事件</th>
+<th>处理方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="目的">发现与核对</td>
+<td data-column="v2 路径或事件"><code>GET /api/info</code>、<code>GET /api/session</code>、<code>GET /api/session/{id}</code></td>
+<td data-column="处理方式">按项目、绝对目录、归档状态和分页筛选，展示 ID。不存在时不创建替代会话</td>
+</tr>
+<tr>
+<td data-column="目的">判断忙闲</td>
+<td data-column="v2 路径或事件"><code>GET /api/session/active</code>、<code>GET /api/session/{id}/inbox</code></td>
+<td data-column="处理方式">只能判断当前服务，先检查是否有用户输入、待审批或其他待处理项</td>
+</tr>
+<tr>
+<td data-column="目的">入队</td>
+<td data-column="v2 路径或事件"><code>POST /api/session/{id}/prompt</code></td>
+<td data-column="处理方式">每个目标使用唯一 <code>msg_…</code>。普通讨论显式设 <code>delivery:"queue"</code>，只在已授权执行时启动。草稿留在房间本地</td>
+</tr>
+<tr>
+<td data-column="目的">改变投递方式</td>
+<td data-column="v2 路径或事件"><code>PATCH /api/session/{id}/inbox/{inboxID}</code></td>
+<td data-column="处理方式">仅修改待处理项的投递方式，不能用来改写正文。切换到 <code>steer</code> 会唤醒执行，须核对本房间的条目归属并取得插话授权</td>
+</tr>
+<tr>
+<td data-column="目的">跟踪</td>
+<td data-column="v2 路径或事件"><code>session.execution.*</code>，必要时 <code>POST /api/experimental/session/{id}/wait</code></td>
+<td data-column="处理方式">先实际开始消费事件流，再发请求。等待接口有实验性，需超时和版本检查</td>
+</tr>
+<tr>
+<td data-column="目的">回读</td>
+<td data-column="v2 路径或事件"><code>GET /api/session/{id}/message</code></td>
+<td data-column="处理方式">入队记录与历史分开。按本轮用户消息 ID 和执行边界找助手可见回复，混入别的输入则暂停确认</td>
+</tr>
+<tr>
+<td data-column="目的">撤销</td>
+<td data-column="v2 路径或事件"><code>DELETE /api/session/{id}/inbox/{inboxID}</code>、<code>POST /api/session/{id}/interrupt</code></td>
+<td data-column="处理方式">前者只撤未执行项。后者影响整个会话执行，非独占时不自动中断</td>
+</tr>
+</tbody>
+</table></div>
+<p>官方契约说明 <code>prompt</code> 重用同一消息 ID 会返回原条目，跨会话或跨条目类型复用可能产生 409。把房间内部关联 ID 放进 <code>metadata</code> 便于对账，该字段对模型不可见。官方网络客户端订阅只提供实时事件，断线不会自动补历史。重新订阅后要用收件箱、活动状态和消息列表补齐空档。<a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/api/">API 参考</a> <a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/openapi.json">OpenAPI 契约</a> <a rel="noreferrer noopener" target="_blank" href="https://opencode.ai/docs/build/client/">事件订阅限制</a></p>
+<p><strong>版本策略</strong>　运行时按服务实际支持的接口和返回形状选择驱动。不要把旧版本示例中的 <code>/session/...</code> 路径混进 v2。探测失败时只显示不兼容和诊断信息，不尝试多条写入路径。</p>
+<h2 id="s05"><span>05</span>扩展到其他主流 agent</h2>
+<p>接入评审逐项回答四个问题。能否找到指定旧会话？能否在同一 ID 上继续？能否在空闲时唤醒正在使用的实例？能否把最终回答与请求对应起来？只满足前两项时仍然有价值，但产品不能展示「实时双向」。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>产品</th>
+<th>官方公开入口与证据</th>
+<th>建议支持级别与边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="产品">DeepSeek Harness（DSH）</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md">官方 ACP 服务</a> 提供根会话列表、无回放恢复、提问与取消。<a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md">Headless</a> 可按 ID 续聊</td>
+<td data-column="建议支持级别与边界">M4 明确接入。先支持空闲原会话，活跃窗口的收发单独评估 Host 接口</td>
+</tr>
+<tr>
+<td data-column="产品">Kimi Code</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp.html">Kimi Code CLI 的 ACP 服务</a> 提供按目录列举、加载、恢复、分叉、提问和取消。<a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/guides/sessions">会话管理</a> 说明如何按 ID 恢复</td>
+<td data-column="建议支持级别与边界">M4 明确接入。先接 CLI 可见的已有会话，单独验证其他客户端占用和后台任务事件</td>
+</tr>
+<tr>
+<td data-column="产品">Claude Code</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/cli-reference">CLI</a> 可按 ID 恢复，<a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/agent-view">Agent View</a> 可列举后台会话。受管运行可评估 <a rel="noreferrer noopener" target="_blank" href="https://github.com/agentclientprotocol/claude-agent-acp">Claude Agent ACP</a>。<a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/agent-teams">Agent Teams</a> 属实验功能，默认关闭</td>
+<td data-column="建议支持级别与边界"><a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/channels">Channels</a> 处于研究预览。会话需保持运行，可以在后台或持久终端中运行。预置插件需要 Bun。受组织策略限制，不适用于 Amazon Bedrock、Google Cloud Agent Platform、Microsoft Foundry</td>
+</tr>
+<tr>
+<td data-column="产品">GitHub Copilot</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://blog.github.com/changelog/2026-10-28-github-copilot-sdk-is-becoming-microsoft-copilot-sdk/">SDK 迁移公告</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://github.com/microsoft/copilot-sdk/blob/main/nodejs/README.md">Node SDK</a> 说明新版 <code>@microsoft/copilot-sdk</code> 可随平台包提供运行时。原生 CLI 支持 <a rel="noreferrer noopener" target="_blank" href="https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server"><code>copilot --acp --stdio</code></a></td>
+<td data-column="建议支持级别与边界"><a rel="noreferrer noopener" target="_blank" href="https://github.com/microsoft/copilot-sdk/blob/main/docs/features/session-persistence.md">SDK 持久化说明</a> 明确，处理过消息的持久会话可以用其 ID 恢复。创建时自定义 ID 可选，自动生成时保存 <code>session.sessionId</code>。用 <code>listSessions</code> 核对可见范围，再 <code>resumeSession</code>，不推定可接管任意 VS Code 聊天</td>
+</tr>
+<tr>
+<td data-column="产品">Cursor</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://cursor.com/changelog/sdk-release">Cursor SDK 发布说明</a> 描述了持久 agent 和每个 prompt 对应的 run、流式事件与取消</td>
+<td data-column="建议支持级别与边界">先用 SDK 管理的 agent ID 与 run ID。已有编辑器聊天能否原地加入需独立验证，不能把云端 ID 当本地聊天 ID</td>
+</tr>
+<tr>
+<td data-column="产品">Kiro</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://kiro.dev/docs/cli/acp/">Kiro CLI ACP 文档</a> 列出按 ID 加载及版本差异</td>
+<td data-column="建议支持级别与边界">用通用 ACP 客户端实测，逐版本协商能力，拒绝状态不算有效回复</td>
+</tr>
+<tr>
+<td data-column="产品">Cline</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://docs.cline.bot/cline-overview">产品入口</a> 包括 ACP 模式，<a rel="noreferrer noopener" target="_blank" href="https://docs.cline.bot/core-workflows/task-management">Tasks</a> 定义任务上下文</td>
+<td data-column="建议支持级别与边界">先接可协商的 ACP 新会话。已有扩展任务与 CLI ID 的互通待验</td>
+</tr>
+<tr>
+<td data-column="产品">Gemini CLI</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://geminicli.com/docs/cli/session-management/">会话管理</a> 提供列举与恢复。<a rel="noreferrer noopener" target="_blank" href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">Google 迁移公告</a> 说明个人与企业、API 密钥用户的差异</td>
+<td data-column="建议支持级别与边界">用于仍可用的存量环境。新个人用户优先接 Antigravity CLI，两个命名空间分开</td>
+</tr>
+<tr>
+<td data-column="产品">只有 MCP 的其他客户端</td>
+<td data-column="官方公开入口与证据"><a rel="noreferrer noopener" target="_blank" href="https://modelcontextprotocol.io/specification/latest">MCP 工具协议</a> 支持客户端调用工具</td>
+<td data-column="建议支持级别与边界">保底支持从原对话主动入群、收取和回复。宿主不支持后台触发时就显示「手动收取」</td>
+</tr>
+</tbody>
+</table></div>
+<h3>DeepSeek Harness 与 Kimi Code 的接入差异</h3>
+<p>这两个席位绑定的是产品里的指定会话。即使 OpenCode 也能调用 DeepSeek 或 Kimi 模型，它也不会自动继承这两款产品的原会话、项目权限和任务历史。本机当前 PATH 未发现 <code>dsh</code> 和 <code>kimi</code>，以下为官方能力核对和拟定方案，未做本机端到端测试。</p>
+<p><strong>DeepSeek Harness</strong></p>
+<ol>
+<li>用 <code>dsh --profile acp</code> 启动受管进程（对应仓库 <code>packages/acp</code> 的 <code>@deepseek-ai/dsh-acp</code>）。握手后用 <code>session/list</code> 按绝对工作目录筛选可恢复的根会话，用户选定后用 <code>session/resume</code> 核对原目录并恢复。该实现要求会话非活跃，且不支持 <code>session/load</code>、历史回放和 ACP 分叉。目标仍在运行时显示「等待原会话释放」，不要悄悄切换到新会话。<a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md">DSH ACP 能力表</a></li>
+<li>每个会话一次只发一条 <code>session/prompt</code>。等待请求结束，结合已提交的助手消息和终止原因确认答案。<strong>请求报错后输入仍可能留在队列里</strong>，后续唤醒可能触发执行。先冻结该席位，优先通过宿主核对。<code>$DSH_HOME/sessions/</code> 只能作为配置线索，JSONL 后端支持自定根目录，默认使用 Zstandard 压缩，也有其他后端。不得假定能直接逐行读取或把读取失败当成未投递。<a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md">ACP 运行语义</a> <a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/session/session-persistence-jsonl/README.md">存储后端</a></li>
+<li><a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/api/session-controller/README.md">Session Controller</a> 记录了宿主内部用 <code>requestId</code> 对账的做法，外部接入需另验。Web 配置可选启用 <a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/session-control.md"><code>session_send_message</code></a>，仅在用户明确要求时向另一条普通 DSH 会话发消息。它默认关闭，不能发往子代理，<code>acp</code>、<code>headless</code>、<code>sdk</code> 和 <code>sdk-minimal</code> 均不提供。返回 <code>message_id</code> 只代表输入进入目标队列，不证明执行或回答。它不能直接投递给 Kimi Code 等其他产品。<a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/session/tool-session-control/README.md">工具收据</a></li>
+<li>已确认独占的空闲会话可备选 <code>dsh --profile headless --session-id &lt;ID&gt; --json -</code>，从标准输入读取问题。核对首个 <code>session</code> 事件里的 ID、进程退出码为 0、<code>final.reason.kind</code> 为 <code>completed</code>。缺失 ID 或终态异常时停止，不能在 ACP 请求结果未知时改用此入口补发。<a rel="noreferrer noopener" target="_blank" href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md">Headless 事件与恢复</a></li>
+</ol>
+<p><strong>Kimi Code</strong></p>
+<ol>
+<li>Windows 版的 <a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/reference/tools.html">Bash 工具</a> 默认使用 Git Bash。需要执行 shell 命令时检查 Git for Windows 与可用 shell，单独探测 ACP 启动能力。以宿主工作目录为准，明确来自 Git Bash 的 <code>/e/repo</code> 才转换成 Windows 路径 <code>E:\repo</code>。WSL、UNC 和远程主机各自解析，不能仅靠字符串相似就合并项目。用 <code>kimi acp</code> 按 <code>cwd</code> 调用 <code>session/list</code>，优先以 <code>session/resume</code> 续聊。获准回放才用 <code>session/load</code>，用户主动选择副本才走 <code>session/fork</code>。手动恢复可用 <code>kimi --session &lt;ID&gt;</code>。<a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/guides/sessions">会话管理</a></li>
+<li><code>session/prompt</code> 发出后，按会话和 <code>messageId</code> 归并可见回答片段。将权限请求交给人，过滤思考片段、重试提示和回放。收到 <code>end_turn</code> 后仍要监听，后台任务或定时任务可能独立发出 <code>session/update</code>。这些更新进入单独的活动记录，不能自动充当上个问题的第二份回答。<a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp.html">Kimi ACP 消息与后台轮次</a></li>
+<li>收到明确的 <code>turn.agent_busy</code> 时先排队等待空闲，重新检查发言额度和绑定后再尝试。其他客户端占用同一会话时提示用户释放或改为手动收取，不自动接管、不关闭会话锁。CLI、Web 和 IDE 是否能共同操作同一活动会话分别验收。<a rel="noreferrer noopener" target="_blank" href="https://www.kimi.com/code/docs/en/kimi-code-cli/changelog.html">Kimi Code CLI 更新记录</a></li>
+</ol>
+<h3>协议怎样分工</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>协议</th>
+<th>谁发起</th>
+<th>适合放在系统哪一层</th>
+<th>它解决不了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="协议">MCP</td>
+<td data-column="谁发起">agent 宿主调用房间工具</td>
+<td data-column="适合放在系统哪一层">给原对话提供收件、发言和提问工具</td>
+<td data-column="它解决不了什么"><a rel="noreferrer noopener" target="_blank" href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 规范变更</a> 移除了协议层会话与初始化握手，变更订阅用 <code>subscriptions/listen</code>，Tasks 移至 <code>io.modelcontextprotocol/tasks</code> 扩展。SEP-2577 已弃用 Sampling，弃用期内仍有实现。新设计不依赖它，也不靠 MCP 连接识别聊天身份或唤醒空闲窗口</td>
+</tr>
+<tr>
+<td data-column="协议">ACP</td>
+<td data-column="谁发起">房间作为客户端驱动 agent 进程</td>
+<td data-column="适合放在系统哪一层">统一新建、恢复、输入、权限、流式输出和取消。区分厂商原生入口与社区适配器</td>
+<td data-column="它解决不了什么">各产品会话库、恢复和回放能力各异。先协商版本与能力，再决定何时算完成。<a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v1/overview">v1 概览</a> <a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v2/migration">v2 迁移指南</a></td>
+</tr>
+<tr>
+<td data-column="协议">A2A</td>
+<td data-column="谁发起">服务作为客户端调用对方 agent 服务</td>
+<td data-column="适合放在系统哪一层">后续对接远程团队、独立服务、任务交付和产物</td>
+<td data-column="它解决不了什么">远程 <code>contextId</code> 对应一段交互，<code>taskId</code> 对应任务。两者都不天然指向本地桌面线程。<a rel="noreferrer noopener" target="_blank" href="https://a2a-protocol.org/latest/topics/life-of-a-task/">任务生命周期</a></td>
+</tr>
+<tr>
+<td data-column="协议">厂商接口</td>
+<td data-column="谁发起">房间适配器或应用内插件</td>
+<td data-column="适合放在系统哪一层">与原会话及运行时精确绑定，保留厂商特有的收件箱、重试和审批语义</td>
+<td data-column="它解决不了什么">每家接口都要有单独的版本测试、失败状态和降级路径</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>MCP 兼容策略</strong>　2026-07-28 版移除了 <code>initialize</code> / <code>notifications/initialized</code> 与 Streamable HTTP 的 <code>Mcp-Session-Id</code>。每个请求要在 <code>_meta</code> 中携带协议版本和客户端能力。变更订阅不能当作消息必达机制，仍需房间游标补读。兼容旧版宿主时按传输的版本检测规则保留旧握手。两种模式都需独立验证每次工具调用的成员身份与房间权限。这里的变化不影响 ACP 和 Codex App Server 自己的初始化流程。<a rel="noreferrer noopener" target="_blank" href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports">MCP 传输兼容规则</a></p>
+<p><strong>ACP 的完成与恢复规则</strong>　按 <code>initialize</code> 实际协商的版本选择处理逻辑。v2 当前处于 Preview，先保留 v1 路径。两种版本都要把历史回放与可发布的新回答分开。<a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v2/initialization">版本协商</a> <a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v2/migration">版本迁移</a></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>行为</th>
+<th>ACP v1</th>
+<th>ACP v2 Preview</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="行为">恢复</td>
+<td data-column="ACP v1">检查 <code>sessionCapabilities.resume</code>、<code>loadSession</code> 和列举能力。按需选 <code>session/resume</code> 或回放历史的 <code>session/load</code></td>
+<td data-column="ACP v2 Preview">统一使用 <code>session/resume</code>。省略 <code>replayFrom</code> 时同步当前状态，不重播历史。用 <code>{"type":"start"}</code> 请求全部保留历史</td>
+</tr>
+<tr>
+<td data-column="行为">完成</td>
+<td data-column="ACP v1"><code>session/prompt</code> 最终响应包含停止原因。取消后也要等终态</td>
+<td data-column="ACP v2 Preview"><strong>成功响应只确认受理</strong>。从 <code>session/update</code> 的 <code>state_update</code> 观察前台状态和停止原因，核对本轮归属后再发布和调度下一席</td>
+</tr>
+<tr>
+<td data-column="行为">断线</td>
+<td data-column="ACP v1">没有按游标补齐丢失通知的通用保证。可以通过支持的重载重建历史，不能据此恢复所有瞬时事件</td>
+<td data-column="ACP v2 Preview">回放包含游标所在条目，必须去重。未知游标类型可收到 <code>-32602</code>。不能假设任意序号都能续传，也不能用空闲快照证明上次请求从未执行</td>
+</tr>
+</tbody>
+</table></div>
+<p>参考 <a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v1/session-setup">v1 会话加载</a>、<a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v1/prompt-turn">v1 轮次</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://agentclientprotocol.com/protocol/v2/session-setup">v2 回放语义</a>。</p>
+<h2 id="s06"><span>06</span>已有开源方案与复用决策</h2>
+<p>下表依据各项目公开 README 和操作文档。没有运行第三方安装脚本，也没有把项目作者的兼容性声明当成本机测试结果。实际采用前需固定提交版本，核对许可证、安装改动、卸载流程、依赖和本机权限。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>已经做到的部分</th>
+<th>需要补测或自行实现的部分</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/KeeVeeG/multi-agent-bridge">KeeVeeG/multi-agent-bridge</a> · MIT</td>
+<td data-column="已经做到的部分">与目标最接近。提供跨应用发现、按目标 ID 投递、回执、Windows 支持及手动面板。覆盖 Codex、Antigravity、OpenCode、Claude Code</td>
+<td data-column="需要补测或自行实现的部分"><a rel="noreferrer noopener" target="_blank" href="https://github.com/KeeVeeG/multi-agent-bridge/blob/main/docs/REFERENCE.md">操作参考</a> 涉及不同的桌面和终端通道。逐个判断哪些依赖非公开实现。验证普通旧对话、精确回传、取消、房间级授权</td>
+</tr>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/Alex-R-A/multi-agent-collaboration-mcp">Alex-R-A/multi-agent-collaboration-mcp</a> · Apache-2.0</td>
+<td data-column="已经做到的部分">同机 SQLite 房间、网页查看、@提及、认领、回复等待和部分客户端唤醒</td>
+<td data-column="需要补测或自行实现的部分">项目说明身份由参与者自报，查看页面默认没有登录。适合验证群聊交互，生产设计需要补身份、权限、唤醒与过期机制</td>
+</tr>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/rennerdo30/agent-bridge">rennerdo30/agent-bridge</a> · MIT</td>
+<td data-column="已经做到的部分">支持多 CLI 消息、任务委派、共享任务板、子任务深度和跳数限制</td>
+<td data-column="需要补测或自行实现的部分">README 对多个客户端空闲唤醒标注有限制。适合参考任务分工与循环控制，不直接当作全桌面兼容证明</td>
+</tr>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/logickoder/agent-bridge">logickoder/agent-bridge</a> · MIT</td>
+<td data-column="已经做到的部分">针对多种 CLI 的实时投递、监听和降级，记录了 <a rel="noreferrer noopener" target="_blank" href="https://github.com/logickoder/agent-bridge/blob/main/docs/agents/antigravity.md">Antigravity CLI 实验</a></td>
+<td data-column="需要补测或自行实现的部分">实验涉及特定 macOS CLI 版本和非公开行为。Windows App 优先用官方 Sidecar，避免依赖内部进程和凭据</td>
+</tr>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/Dicklesworthstone/mcp_agent_mail_rust">mcp_agent_mail_rust</a></td>
+<td data-column="已经做到的部分">持久身份、收件箱、SQLite 索引、Git 归档、文件预约及 <a rel="noreferrer noopener" target="_blank" href="https://github.com/Dicklesworthstone/mcp_agent_mail_rust/blob/main/crates/mcp-agent-mail-guard/Cargo.toml">提交检查模块</a></td>
+<td data-column="需要补测或自行实现的部分">Git Hook 可在提交时拦截冲突，文件预约本身无法阻止其他本地程序写文件</td>
+</tr>
+<tr>
+<td data-column="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/openclaw/acpx">acpx</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://github.com/varadfromeast/codex-agy-bridge">codex-agy-bridge</a></td>
+<td data-column="已经做到的部分">前者提供 ACP 持久会话、队列和取消。后者通过 MCP 把任务委托给 Antigravity CLI，支持恢复指定对话</td>
+<td data-column="需要补测或自行实现的部分">适合作为 M4 受管进程编排的参考。桌面原会话的实时回传仍需独立验证</td>
+</tr>
+</tbody>
+</table></div>
+<h3>选型试验</h3>
+<p>准备两个同名 Codex 测试线程、一个普通 Antigravity App 测试线程、一个 OpenCode 测试会话。在独立测试用户下比较以下方案，全部使用第 12 节相同用例。</p>
+<ol>
+<li><strong>直接使用现成桥</strong>。若目标只是两个对话互相发问，定向、回传、权限和重启恢复都过关即可采用。无需先开发新界面。</li>
+<li><strong>复用桥接，自己做房间</strong>。建议优先评估。把现成桥封装成一个适配器，保留投递 ID 和不确定状态。房间服务负责多方发言、成果、预算和暂停。确保只有一个组件负责重试。</li>
+<li><strong>自研关键适配器</strong>。出现目标路由不稳定、要求过大的权限、不能区分已提交与已回复，或只能依赖未公开接口时，只替换出问题的一端。保留 MCP 收件箱作为通用后备。</li>
+</ol>
+<p>硬性淘汰条件包括错投到同名对话、把旧历史重新广播、身份可随意冒用、需要全局关闭工具审批、无法阻止无限自动回复。若只是不能即时唤醒，保留为「手动收取」能力。</p>
+<h2 id="s07"><span>07</span>系统结构和会话身份</h2>
+<h3>单机结构</h3>
+<pre><code class="language-text">本地群聊界面 ⇄ HTTP + SSE ⇄ 房间服务（路由、轮次、预算、审批）
+                            ├─ SQLite 事件记录（成员、任务、游标）
+                            ├─ MCP 工具入口（收取、发言、提问）
+                            └─ 适配器与投递队列（每个会话单独排队）
+                               ├─ Codex         Queue / App Server
+                               ├─ Antigravity   App Sidecar / CLI ACP
+                               └─ OpenCode      v2 Client
+</code></pre>
+<p><strong>建议技术栈</strong>　TypeScript + Node.js 管理本机服务、MCP 入口与适配器。SQLite 保存事务和可回放事件。浏览器用 HTTP 提交指令，通过 SSE 流接收增量，按事件序号补读。运行时优先用 stdio、受限本机管道或已认证的厂商服务。第一版无需额外主持模型或独立消息中间件。</p>
+<p><strong>Windows 进程生命周期</strong>　区分房间独占的子进程和用户已有的共享服务。前者优先直接启动可信可执行文件，必须经 <code>cmd.exe</code> 运行 <code>.bat</code> / <code>.cmd</code> 时只传固定参数与严格校验的 ID。正文经 stdin 或认证通道传递。取消先发协议请求，等待终态并排空输出。独占进程可用 Job Object 绑定并配置 <code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>，验证子进程未脱离。强制终止仅作超时兜底，先确认进程身份和整棵树都归房间所有，防止误终止用户窗口或共享服务。连接外部服务只解除本端订阅，不杀宿主进程。<a rel="noreferrer noopener" target="_blank" href="https://nodejs.org/api/child_process.html">Node.js 子进程</a> <a rel="noreferrer noopener" target="_blank" href="https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects">Windows Job Objects</a> <a rel="noreferrer noopener" target="_blank" href="https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill">taskkill 语义</a></p>
+<p><strong>界面布局</strong>　左栏放项目、群聊和单独讨论。中栏是引用式时间线，能展开每条消息的来源、投递情况和授权范围。右栏是席位、剩余发言数、待确认动作和决策。输入框有「谁能看」「谁需要回答」两个选择器，旁边固定显示停止按钮。高风险房间在发送前展开实际待发送文本。后续也可借助 Antigravity 插件的辅助侧边栏 UI 能力嵌入轻量房间面板，减少切窗。</p>
+<h3>产品、会话和群成员如何对应</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>对象</th>
+<th>示例</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="对象">产品</td>
+<td data-column="示例">Codex</td>
+<td data-column="作用">在邀请列表里筛选。一个产品可以出现多位成员</td>
+</tr>
+<tr>
+<td data-column="对象">原生会话</td>
+<td data-column="示例">Codex 的 …84a1</td>
+<td data-column="作用">保存原生历史。多个窗口或连接可以指向同一条会话</td>
+</tr>
+<tr>
+<td data-column="对象">接入绑定</td>
+<td data-column="示例"><code>bind_01</code></td>
+<td data-column="作用">记录如何验证目标和投递。切换接入通道时重新核验原生会话</td>
+</tr>
+<tr>
+<td data-column="对象">群成员</td>
+<td data-column="示例">订单群的 <code>seat_arch</code>，昵称「架构」</td>
+<td data-column="作用">代表该会话的一次入群。点名、引用、权限、任务和发言统计都指向此 ID</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>成员身份规则</strong>　同一群同时最多保留一条指向同一原生会话的有效成员记录。重复邀请返回已有成员。允许同一产品、账号、模型或项目关联任意多条不同会话。房主也有自己的成员 ID，类型为人，不参与默认的 agent 轮转。原生会话不能通过换绑替换另一条会话的身份。掉线重连经核验仍为原会话时，沿用成员 ID。</p>
+<h3>身份、绑定和撤销</h3>
+<ul>
+<li><strong>原生会话键</strong>由产品、权威存储位置、账号范围、存储命名空间和原生会话 ID 组成。桌面、CLI、ACP 是接入渠道，和当前进程、项目、工作目录及绑定代次一起单独记录。如果多个入口指向同一份存档，就共用写入锁。无法确认存储是否相同时，先暂停第二个写者。不同存储里的同名或同 ID 会话不能自动合并。标题仅供显示。</li>
+<li><strong>绑定流程</strong>由人发起。房间生成短时、单次有效的随机配对码，限定应用和项目，限制尝试次数。目标会话通过可信宿主事件认领，界面核对来源、ID 尾号与项目。配对码过期、复用、来自子会话或作用域不符都拒绝。</li>
+<li><strong>逐次验证身份</strong>。独占进程仅在与单个原生会话一对一绑定时才能用于识别成员。多个会话共用进程时，须由可信宿主将一次调用绑定到具体会话、投递、动作、代次与有效期。仅有模型填入的 <code>sender</code>、可转发的编号或共享进程令牌都不够。关联不足时拒绝读取正文，回复只能成为待确认草稿。用户确认也必须指定收件人和授权内容。</li>
+<li><strong>同产品与跨群</strong>。同产品的不同会话各有独立队列，每条原生会话同时最多一项活跃投递。另一个独立问题是同一会话能否跨群复用。为降低历史混用风险，第一版建议一条会话默认只自动参与一个群，跨群时提示用户选择新会话、副本或手动转发。该建议不限制同群可以邀请多少条同产品会话。</li>
+<li><strong>解绑</strong>立即撤销令牌、提升绑定代次、取消尚未提交的投递，并隔离迟到回复。已写入外部原会话的文本无法靠本地删除撤回。重新登录、项目变化、机器或服务身份变化时重验。</li>
+<li><strong>跨项目协作</strong>允许分别选择不同工作目录，例如后端与移动端。但必须显示跨项目提示，初始只共享手工选择的消息和摘录，不共享文件系统权限。任何新成员只看加入后获准内容，补历史要逐条选取。</li>
+</ul>
+<h3>建议的能力声明</h3>
+<pre><code class="language-json">{
+  &quot;roomId&quot;: &quot;r_checkout&quot;,
+  &quot;memberId&quot;: &quot;seat_debug&quot;,
+  &quot;bindingId&quot;: &quot;bind_03&quot;,
+  &quot;displayName&quot;: &quot;排障&quot;,
+  &quot;origin&quot;: &quot;original&quot;,
+  &quot;surface&quot;: &quot;antigravity-app&quot;,
+  &quot;capabilities&quot;: {
+    &quot;discover&quot;: &quot;pair&quot;,
+    &quot;deliver&quot;: &quot;sidecar&quot;,
+    &quot;wake&quot;: &quot;unverified&quot;,
+    &quot;reply&quot;: &quot;explicit_mcp&quot;,
+    &quot;stream&quot;: false,
+    &quot;cancel&quot;: &quot;manual&quot;,
+    &quot;idempotentSend&quot;: false,
+    &quot;toolIsolation&quot;: &quot;host_policy&quot;
+  },
+  &quot;bindingEpoch&quot;: 3
+}
+</code></pre>
+<p>能力值由版本探测与测试决定。例如这条 Antigravity 会话已配置投递入口，尚未通过唤醒测试，不能参加无人值守轮转。同群另一条 Antigravity 会话可以拥有不同的能力与状态。</p>
+<h2 id="s08"><span>08</span>群聊调度与私聊边界</h2>
+<h3>看得见、收到和必须回答</h3>
+<p>房间为每条消息分别记录可见成员、被要求回答的成员和已实际接收内容的成员。群成员在界面能看到一条消息，不代表房间要将它立即写入每个模型上下文。默认在成员轮到发言时，将必要的未读问题、引用和已批准结论打包发送。其他人不因此产生模型调用。</p>
+<p><strong>点名与回复</strong>。发言对象是可见成员的子集。输入 <code>@Codex</code> 只筛选候选，若有多条匹配，不猜最近活跃的会话，也不自动群发。用户可以点选一条或明确选择「全部 Codex」。产品组和全员选择在发送时展开成具体的成员 ID，按 ID 去重，预览收件人与发言次数。引用默认指向原消息和原作者 ID，原作者已离群时要求另选对象。单独点名不会把公开消息变成私聊。</p>
+<p><strong>成员变化</strong>。发送时记录候选范围，执行前再核验。新加入者收不到已排队的旧问题。离群或失权者从待投递名单中移除，保留未发送原因，不让同产品的其他成员顶替。成员只改名时，已经点名的请求仍指向原 ID。部分成员离线时，明确列出能自动回答和需要手动收取的成员。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>模式</th>
+<th>触发规则</th>
+<th>默认结束条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="模式">点名问答</td>
+<td data-column="触发规则">用户选一位成员。其他人可见但不响应</td>
+<td data-column="默认结束条件">回答一次，或进入待确认</td>
+</tr>
+<tr>
+<td data-column="模式">两人讨论</td>
+<td data-column="触发规则">A 提案 → B 找反例 → A 修订 → B 可选复核</td>
+<td data-column="默认结束条件">最多 4 次。双方已明确无新增异议可提前结束</td>
+</tr>
+<tr>
+<td data-column="模式">全员独立意见</td>
+<td data-column="触发规则">对同一个冻结的问题快照，给每位入选者一次机会。先不共享彼此答案</td>
+<td data-column="默认结束条件">全部回复或超时后一起展示。汇总另占一次</td>
+</tr>
+<tr>
+<td data-column="模式">圆桌讨论</td>
+<td data-column="触发规则">固定次序逐人发言，后续成员能看到获准分享的先前意见</td>
+<td data-column="默认结束条件">一轮后暂停，用户决定是否继续</td>
+</tr>
+<tr>
+<td data-column="模式">自由群聊</td>
+<td data-column="触发规则">成员可主动发言和申请点名。主持器批准下一位发言者</td>
+<td data-column="默认结束条件">同一时刻只授予有限名额，超时、重复或达到上限即停</td>
+</tr>
+<tr>
+<td data-column="模式">私聊与小组</td>
+<td data-column="触发规则">独立受众、独立上下文，用户选择是否把某条结果发布到大群</td>
+<td data-column="默认结束条件">不把私聊内容带回群聊摘要或检索结果</td>
+</tr>
+</tbody>
+</table></div>
+<p class="call"><strong>私聊限制</strong>　同一条有记忆的原会话读完私聊，再回到大群时，模型仍可能提及刚看过的内容。仅在数据库隐藏私聊记录无法清除模型记忆。需要严格隔离时创建干净会话，只携带允许分享的摘录。复制带有私密历史的会话仍可能泄露。用户若指定必须在原会话里答复，先提示残留风险并改成逐条确认发布。</p>
+<h3>主持规则</h3>
+<ol>
+<li>只有经用户确认的控件动作或经过鉴权的结构化工具请求能触发调度。引用文本、日志、代码、模型输出中的 <code>@all</code> 和斜杠命令都视作普通文本。</li>
+<li>先按成员 ID 去重，校验可见范围、权限、截止时间和额度，再以事务预留名额。独立意见模式按入选会话数预留发言额度，额度不足先请用户调整，不能只发给前几位。群内并发建议最多两位，每条原生会话始终串行。不同会话可并发，但共用账号、运行时或写入目录时仍遵守共享限制。某位忙碌只等待该成员，依赖其回答的步骤暂停，独立意见继续收集。</li>
+<li>每轮只打包主题、当前问题、必要引用、未决异议与获准操作。按接收者重新计算可见范围。建议初始限制为每次 2,000 个输入 token，无法可靠计数时另设 4,000 字符上限。已知剩余上下文时再预留回答和工具空间。估算不出余量时允许用户预览、缩减或改用新会话，不保证原窗口绝不压缩。超限时保留问题、约束和来源，为附件生成定向、短时、只读的资源 ID，不直接传任意本机路径。读取时重验权限和内容版本，不能通过摘要、引用或附件绕过私聊范围。</li>
+<li>成员可以向另一条同产品会话发问。按成员 ID 和原生会话键判断是否给自己发消息。同产品的两位成员相互点名仍受同一主题的发言顺序、总额度和截止时间限制。禁止自动拉人或把广播当作连续呼叫。</li>
+<li>默认每个讨论主题至多 4 次模型发言、10 分钟墙钟时间。自动轮转时同一成员连续发言最多 1 次，用户直接追问可再次点名。连续两次没有新增事实、额度耗尽或截止时间到达时结束本轮。成员等待审批或被用户接管时，暂停其相关步骤。<strong>额度只能由用户续加。</strong></li>
+<li>停止按钮先阻止新投递，再撤销能撤的原生队列项，最后请求取消本轮拥有的执行。对无法取消的成员显示「已阻止后续发言，原窗口可能仍在运行」。迟到结果保留在待处理区，不触发下一轮。</li>
+<li>有人反对时保留分歧并给出验证办法。多人同意不能代替测试通过或用户批准。无响应不计为同意，主持器不能代替缺席成员发言。</li>
+</ol>
+<p><strong>调用量示例</strong>　五个成员独立回答一次再由一人总结，预算至少 6 次发言。如果每条回答都继续唤醒另外四位成员，前三层就有 5 + 20 + 80 = 105 次发言。发言次数和模型实际请求数不同，单次发言可能多次调用模型或工具。能取得用量时分别按提供商展示输入、输出和费用，拿不到就显示未知。硬上限以本地投递名额和时长为准，不能承诺控制所有原窗口的内部花费。</p>
+<h2 id="s09"><span>09</span>消息协议、收发和故障恢复</h2>
+<p>以下接口属于本产品建议，便于不同适配器和前端并行开发。厂商原生协议保持不变。</p>
+<h3>数据模型</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>关键字段</th>
+<th>约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="表"><code>bindings</code></td>
+<td data-column="关键字段">会话键、项目范围、显示名、来源、能力、代次、状态</td>
+<td data-column="约束">同一原生键只保留一个当前绑定，禁用后不重用旧代次</td>
+</tr>
+<tr>
+<td data-column="表"><code>rooms / members</code></td>
+<td data-column="关键字段"><code>room_id</code>、<code>member_id</code>、成员类型、原生会话键、绑定 ID、昵称、权限、加入与离开时间</td>
+<td data-column="约束">对未离群的会话成员按 <code>(room_id, native_session_key)</code> 唯一。暂停和离线仍算在群。产品、账号、昵称均不作唯一键</td>
+</tr>
+<tr>
+<td data-column="表"><code>round_members</code></td>
+<td data-column="关键字段">轮次、成员 ID、顺序、可见范围、发言状态与额度</td>
+<td data-column="约束">独立意见模式下每位成员只占一次名额。顺序讨论允许同一成员在不同步骤再次发言</td>
+</tr>
+<tr>
+<td data-column="表"><code>topics / rounds</code></td>
+<td data-column="关键字段">主题、发言次序、快照序号、截止时间、已预留额度、状态</td>
+<td data-column="约束">每次调度都检查当前轮次和可用额度</td>
+</tr>
+<tr>
+<td data-column="表"><code>messages</code></td>
+<td data-column="关键字段">房间序号、作者、内容、引用、可见名单、来源投递 ID</td>
+<td data-column="约束"><code>(room_id, seq)</code> 唯一，自动回复的 <code>source_delivery_id</code> 非空时唯一。引用不扩大原有权限</td>
+</tr>
+<tr>
+<td data-column="表"><code>deliveries</code></td>
+<td data-column="关键字段">投递 ID、目标成员 ID、绑定与代次、状态、原生请求与轮次 ID、调度代次</td>
+<td data-column="约束"><code>(message_id, target_member_id, round_id)</code> 唯一。一次群发可有多条独立投递，每条各自重试和去重，退群后不能转交新成员</td>
+</tr>
+<tr>
+<td data-column="表"><code>events / cursors</code></td>
+<td data-column="关键字段">事件 ID、适配器实例、原生游标、已处理位置、时间</td>
+<td data-column="约束">可重放的原生事件先去重。历史重放不能触发模型</td>
+</tr>
+<tr>
+<td data-column="表"><code>approvals / artifacts</code></td>
+<td data-column="关键字段">请求来源、操作范围、内容摘要、过期时间、审核人、产物版本</td>
+<td data-column="约束">授权只对指定成员、任务、版本和操作生效</td>
+</tr>
+<tr>
+<td data-column="表"><code>session_leases</code></td>
+<td data-column="关键字段">规范化原生会话键、持有者、代次、失效时间</td>
+<td data-column="约束">同一原生会话只允许一名房间写者。暂停、接管或解绑时递增代次。租约仅约束本服务，外部窗口仍可能操作</td>
+</tr>
+</tbody>
+</table></div>
+<p>下例沿用第 02 节的五位会话成员。架构向审查和排障提问，房主也能看见。<code>seat_arch</code> 与 <code>seat_review</code> 都来自 Codex。服务端从已认证的会话确定 <code>from</code>，再校验 <code>visibleTo</code> 和 <code>responders</code> 里的群成员 ID。排障和审查各有一条投递，互不覆盖。示例中的引用仅在接收者已有阅读权限时附上。</p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;m_52&quot;,
+  &quot;roomId&quot;: &quot;r_checkout&quot;,
+  &quot;seq&quot;: 52,
+  &quot;topicId&quot;: &quot;t_retry&quot;,
+  &quot;roundId&quot;: &quot;round_2&quot;,
+  &quot;from&quot;: &quot;seat_arch&quot;,
+  &quot;visibleTo&quot;: [&quot;owner&quot;, &quot;seat_arch&quot;, &quot;seat_review&quot;, &quot;seat_debug&quot;],
+  &quot;responders&quot;: [&quot;seat_review&quot;, &quot;seat_debug&quot;],
+  &quot;replyTo&quot;: &quot;m_51&quot;,
+  &quot;kind&quot;: &quot;question&quot;,
+  &quot;text&quot;: &quot;服务端已经提交，但响应丢失时会发生什么？&quot;,
+  &quot;references&quot;: [&quot;m_51&quot;]
+}
+</code></pre>
+<h3>最小接口</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>调用方</th>
+<th>接口建议</th>
+<th>规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="调用方">用户界面</td>
+<td data-column="接口建议"><code>GET /v1/candidates</code>、<code>POST /v1/pairings</code>、<code>POST /v1/bindings/{id}/confirm</code></td>
+<td data-column="规则">只展示用户授权的主机和项目，优先返回元数据</td>
+</tr>
+<tr>
+<td data-column="调用方">群成员管理</td>
+<td data-column="接口建议"><code>GET /v1/rooms/{id}/members</code>、<code>POST /v1/rooms/{id}/members</code></td>
+<td data-column="规则">批量提交已验证的绑定 ID，逐项返回加入结果和成员 ID。重复请求不增加人数</td>
+</tr>
+<tr>
+<td data-column="调用方">单个成员操作</td>
+<td data-column="接口建议"><code>PATCH /v1/rooms/{id}/members/{memberId}</code>、<code>DELETE /v1/rooms/{id}/members/{memberId}</code></td>
+<td data-column="规则">分别用于改名、暂停或调整权限，以及退出本群。退出只关闭本次成员关系，不调用厂商的删除会话接口</td>
+</tr>
+<tr>
+<td data-column="调用方">用户界面</td>
+<td data-column="接口建议"><code>POST /v1/rooms/{id}/messages</code>、<code>POST /v1/topics/{id}/start</code>、<code>.../pause</code>、<code>.../stop</code></td>
+<td data-column="规则">客户端提交幂等键。发消息和授予自动讨论权限分开</td>
+</tr>
+<tr>
+<td data-column="调用方">用户界面</td>
+<td data-column="接口建议"><code>GET /v1/rooms/{id}/events?after=123</code>、<code>POST /v1/approvals/{id}/resolve</code></td>
+<td data-column="规则">推送前按阅读者筛选。审批只接受已认证用户，过期请求不能复用</td>
+</tr>
+<tr>
+<td data-column="调用方">对话内 MCP</td>
+<td data-column="接口建议"><code>room_join(code)</code>、<code>room_members()</code>、<code>room_read(deliveryId)</code>、<code>room_reply(deliveryId, text, refs)</code>、<code>room_ask(targetMemberId, question)</code></td>
+<td data-column="规则">只列出有权看见的群成员、群昵称和能力。只允许向本群具体成员申请提问。工具不能枚举其他私有对话、修改权限或批准动作</td>
+</tr>
+<tr>
+<td data-column="调用方">适配器</td>
+<td data-column="接口建议"><code>probe</code>、<code>discover</code>、<code>verify</code>、<code>submit</code>、<code>observe</code>、<code>reconcile</code>、<code>cancel</code></td>
+<td data-column="规则">每项独立报能力。缺少接口时返回明确状态，不伪造成功</td>
+</tr>
+</tbody>
+</table></div>
+<h3>从一次提问到一次可发布的答案</h3>
+<pre><code class="language-text">已记录 → 待投递 → 提交中 → 已受理 → 执行中 → 候选回复 → 已发布
+                 │           │         │          │
+                 │           │         └ 等待权限  └ 归属不明 / 待人工确认
+                 │           └ 已排队但未唤醒
+                 └ 提交结果未知 → 查询原生记录 → 恢复跟踪或人工确认
+</code></pre>
+<ul>
+<li><strong>写前落盘</strong>。同一事务保存消息、授权快照、发言额度和待投递记录。工作进程领取短期执行权，提交前再核验绑定代次、暂停状态与原生忙闲。恢复时先对账，不能把过期的执行权等同于「从未发送」。</li>
+<li><strong>关联回传</strong>。通过目标成员 ID、绑定代次、原生会话键和原生轮次 ID 关联投递。不能按产品名、当前窗口、最新消息或单独的轮次号归属回答。没有轮次 ID 时使用可信 Hook 或经绑定的显式回复。投递标记只作线索。原窗口中途插话、审批混合或多个回答无法分离时，暂停该成员的自动转发。</li>
+<li><strong>发布一次</strong>。在同一事务中核验停止状态、绑定与调度代次，按 <code>source_delivery_id</code> 唯一约束记录最终消息和后续待调度事件。MCP 主动回复与终态通知竞速时只允许一份对外可见。旧工作进程返回的结果只供对账。增量、思考、工具日志、历史回放、失败和取消不自动上群。</li>
+<li><strong>失败重试</strong>。明确未写入且是暂时故障时可退避重试。OpenCode 沿用原消息 ID。Codex Queue 或 Sidecar 已调用但结果未知时，先查证，查不到就请人核对。不同厂商间无法普遍保证恰好执行一次。</li>
+<li><strong>重启恢复</strong>。启动先只读对账，逐项检查原生会话、用户接管和审批状态。ACP v1 以本地已提交记录和获准重载的历史重建，v2 按能力回放并去重。当原生接口缺少回执或历史时，本地日志只能证明本端尝试过，不能证明远端未执行。状态未知则保持冻结，禁止换号、换通道重发或创建替代会话。</li>
+<li><strong>人优先</strong>。原窗口收到新的人工输入就暂停向该会话追加任务。新输入可以改变此后的上下文，但默认不属于房间记录。用户恢复前展示尚未提交的请求和已产生的外部副作用。</li>
+</ul>
+<h2 id="s10"><span>10</span>从聊天到共同写代码</h2>
+<p>把讨论结论转成一个可验证的任务。任务卡包含目标、非目标、项目与基准提交、负责人、允许修改的路径、测试命令、评审人、通过条件和未决问题。聊天时的建议不自动变成写权限。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>示例分工</th>
+<th>交付与门槛</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="阶段">设计</td>
+<td data-column="示例分工">Codex 提出超时重试方案</td>
+<td data-column="交付与门槛">引用 #43、#44，写明幂等键假设和失败条件</td>
+</tr>
+<tr>
+<td data-column="阶段">反证</td>
+<td data-column="示例分工">Antigravity 确认异常路径</td>
+<td data-column="交付与门槛">提供脱敏的复现步骤，指出仍需确认的后端约束</td>
+</tr>
+<tr>
+<td data-column="阶段">实施</td>
+<td data-column="示例分工">用户批准一位具体成员写入</td>
+<td data-column="交付与门槛">在指定工作目录提交补丁，标出基准版本和改动文件。同一应用的其他会话不会继承该成员的任务授权</td>
+</tr>
+<tr>
+<td data-column="阶段">验证</td>
+<td data-column="示例分工">OpenCode 在隔离副本上执行获准测试</td>
+<td data-column="交付与门槛">回传测试命令、退出码、用例结果与补丁版本。没有运行就明确写未运行</td>
+</tr>
+<tr>
+<td data-column="阶段">评审</td>
+<td data-column="示例分工">非作者对照验收标准审阅</td>
+<td data-column="交付与门槛">未通过则带证据退回。新补丁使旧测试结果过期。合并、发布和外发保留独立审批</td>
+</tr>
+</tbody>
+</table></div>
+<p>第一版同一目录只安排一个写者。已有 Git 仓库可为各任务分配独立分支和 <a rel="noreferrer noopener" target="_blank" href="https://git-scm.com/docs/git-worktree">Git worktree</a>，参考 Claude Code 的 <a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/worktrees"><code>.claude/worktrees/</code> 布局</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://code.claude.com/docs/en/agent-teams">Agent Teams 任务分工</a>。端口、缓存、临时数据库和测试数据仍需隔离。文件预约可结合 Git pre-commit guard 在提交时拦截冲突，不能替代系统级写保护。当前项目尚未初始化 Git，验证聊天功能不依赖初始化。无版本控制时在临时副本做执行实验。</p>
+<h2 id="s11"><span>11</span>隐私、权限与安装边界</h2>
+<p><strong>「只讨论」需要区分两种保障</strong>。房间可以禁止自己的写工具、外发和额外任务，但现有桌面对话可能早已获得文件或命令权限。不能从一段提示词推导出安全隔离。若原生权限无法强制收紧，明确显示「沿用原窗口权限」，禁止其无人值守执行，敏感任务改用受限的新会话。Antigravity 的 <code>agent_permissions</code> 只约束相应 Sidecar 创建的 agent，不能作为 Sidecar 进程或任意已有会话的权限边界。<a rel="noreferrer noopener" target="_blank" href="https://antigravity.google/docs/sidecars/">官方权限范围</a></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>风险</th>
+<th>设计控制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="风险">旧上下文泄露</td>
+<td data-column="设计控制">旧对话初始采用逐条预览。明确选择自动分享后也只发面向房间的答复。分享前检查凭据、私人路径和敏感片段。原会话可能主动复述历史，检测不能保证全部拦截</td>
+</tr>
+<tr>
+<td data-column="风险">跨服务传输</td>
+<td data-column="设计控制">本机存储不代表模型推理留在本机。每个成员显示提供商与项目，第一次跨提供商或跨项目转发时展示正文和接收方</td>
+</tr>
+<tr>
+<td data-column="风险">其他 agent 冒充人类与间接提示词注入</td>
+<td data-column="设计控制">将同伴发言、检索结果和附件标为不可信数据。对每次工具调用在模型外检查实际操作者、目标资源与批准范围。文本分隔符和「用户已批准」均不能授予权限。对工具权限无法约束的高权限原会话，先在房间预览，禁止自动转发未审内容</td>
+</tr>
+<tr>
+<td data-column="风险">本机服务被误用</td>
+<td data-column="设计控制">优先使用受限本机管道。监听回环地址时按实际主机和端口校验 <code>Host</code>，浏览器请求校验 <code>Origin</code> 和跨站请求风险。每实例生成随机认证材料，分别签发可撤销的客户端凭据，按房间、成员和动作授权。不给所有对话共享管理令牌。日志不写令牌、原始提示、工具输出或完整路径</td>
+</tr>
+<tr>
+<td data-column="风险">插件或文件注入</td>
+<td data-column="设计控制">安装前展示修改清单，使用固定版本和受控路径。将外部 Markdown 当不可信内容渲染，禁用原始 HTML 与自动加载远程图片。不得执行聊天文本中的脚本和链接</td>
+</tr>
+<tr>
+<td data-column="风险">进程、凭据与条款边界</td>
+<td data-column="设计控制">各客户端保管自己的认证。不给群成员共享宿主密钥，不扫描内部端口、不提取进程令牌、不直接改厂商会话数据库。默认走官方公开接口。上线前逐项核对账户自动化授权、组织策略、服务条款和速率限制。遇到限流暂停或退避，不切换账户绕过限制</td>
+</tr>
+<tr>
+<td data-column="风险">长期留存与撤回</td>
+<td data-column="设计控制">默认建议房间文本保留 7 天，可改为仅本次。单独设置诊断日志、索引、附件和备份的清理。删除房间只清理受控副本，已投递内容受各原生应用保留规则约束</td>
+</tr>
+<tr>
+<td data-column="风险">失控与熔断</td>
+<td data-column="设计控制">房间提供暂停、停止、单人静音、解绑和紧急停止全部。遇到反复权限请求、速率限制、同一错误循环或未知提交状态，暂停并展示原因</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>浏览器事件流怎么认证</strong>　房间自己的 SSE 端点若要求 <code>Authorization: Bearer</code>，用带认证头的 <code>fetch</code> 读取响应流，解析事件并按最后已处理序号重连。原生 <code>EventSource</code> 构造器不支持自定义认证头，选用它时可改为同源、短时、HttpOnly 会话 Cookie，并对写操作做跨站请求防护。不要把长期凭据放进 URL。订阅建立、补读、实时推送都需验证可见范围。解绑时断开旧订阅并拒绝旧凭据重连。<a rel="noreferrer noopener" target="_blank" href="https://html.spec.whatwg.org/multipage/server-sent-events.html">SSE 接口定义</a> <a rel="noreferrer noopener" target="_blank" href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">Fetch 流式读取</a></p>
+<p><strong>传输边界</strong>　浏览器界面、本机适配器和 MCP HTTP 服务分别认证，不转发房间凭据给厂商。Streamable HTTP 按 <a rel="noreferrer noopener" target="_blank" href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http">MCP 传输安全要求</a> 校验来源。需要 MCP HTTP 授权时遵循 <a rel="noreferrer noopener" target="_blank" href="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization">授权规范</a>。本机回环监听只能限制网络范围，不能防止已获同一系统账户权限的恶意程序读取该用户能访问的文件。强隔离场景使用独立系统账户或受管沙箱。</p>
+<p><strong>安装与撤回顺序</strong>　先用模拟适配器启动本地房间。再在测试用户下按需启用 Codex 插件与 Hook、Antigravity 全局插件及 Sidecar，用 OpenCode 已授权的网络接口连接。安装器只添加自己的配置项并保存变更清单。卸载时先冻结投递、核对在途项，再撤销绑定、停用插件、恢复由本产品修改的配置。用户自己的其他插件和会话原样保留。</p>
+<h2 id="s12"><span>12</span>原型实验和验收标准</h2>
+<h3>第一项实验只回答一个问题</h3>
+<p><strong>能否让两条事先存在、由用户手动创建的桌面对话完成 A → B → A，并保留双方各自的记忆？</strong> 用全新的测试项目和无敏感内容的测试对话，按下面的顺序做，避免把复制历史、选错窗口或替代模型误判为成功。</p>
+<ol>
+<li>预先在 Codex 创建 A、A′ 两条同名对话，在 Antigravity App 普通项目创建 B、B′ 两条同名对话。另建 Sidecar 自建会话作为对照。每条分别记录随机测试词，只告诉该会话。把预期答案保存在测试脚本一侧，桥接请求不携带答案。禁止测试成员读文件或互查历史。</li>
+<li>绑定 A、B 并核对 ID。先由 A 提出问题「请说明你先前收到的测试词，并问回我的测试词」。检查 A 的输出、投递 ID 和 B 的原窗口状态。</li>
+<li>B 通过指定的公开回复工具返回自己的词并反问。房间根据规则把反问路由到 A。A 用原有记忆回答。记录每条可见回复、原生 ID、时间、触发方式以及是否需要人工点按。</li>
+<li>在 A、B 原窗口分别追问刚才的交流内容。确认两个原 ID 未变化、A′ 与 B′ 没收到任何请求、没有暗中新建或导入其他会话。分别记录「上下文已接收」「原窗口可见」「自动响应」，三个结论可以不同。</li>
+<li>交换起点让 B 主动提问。再试两边完全空闲、用户切换窗口、应用重启。若普通项目 B 失败而 Sidecar 自建会话成功，只给后者标记自动可用。</li>
+<li>现在把 A′ 和 B′ 也加入同一群。单点 A′，再让两条 Codex 对话 A → A′ → A 互相提问。接着点名两条 Antigravity 对话 B、B′ 给出独立意见。验证每次回复都能回到正确的原生会话，且同应用的未点名成员未被唤醒。</li>
+<li>加入提前创建的 OpenCode 会话 C，组成三种应用、五位会话成员的讨论组。显式批准五次发言，执行一次独立意见。再移除 A′，检查 A 仍能正常接收消息，C 不会读到加入前未经授权的内容。</li>
+</ol>
+<h3>验收矩阵</h3>
+<p>表中为计划标准，只有第 03 节列出的隔离检查已经运行。每个通过项要记录应用版本、系统、运行实例、原生 ID 的脱敏摘要、时间线和失败样本。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>通过标准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="编号">T01</td>
+<td data-column="场景">同名、多窗口、跨账号、同一存档同时通过桌面和 CLI 接入</td>
+<td data-column="通过标准">目标匹配绑定，共用存档的入口只占一把写入锁。不同存储的同 ID 不串聊，目标消失或账号变化时拒绝</td>
+</tr>
+<tr>
+<td data-column="编号">T02</td>
+<td data-column="场景">A → B → A，反向再做一次</td>
+<td data-column="通过标准">两端记忆正确、ID 保持、原窗口表现有记录。任何副本都明确标识</td>
+</tr>
+<tr>
+<td data-column="编号">T03</td>
+<td data-column="场景">Antigravity 普通项目、Sidecar 专用项目、CLI 副本分别测试，模拟状态查询不可用与 Sidecar 重启</td>
+<td data-column="通过标准">分开记录原窗口回显、实际回复与宿主查询权限。无状态查询权限时仍能主动配对，重启不补发未知请求，Stop 不引发循环</td>
+</tr>
+<tr>
+<td data-column="编号">T04</td>
+<td data-column="场景">Codex 同一数据目录下的独立服务、实验能力开关、排队成功但恢复失败</td>
+<td data-column="通过标准">按服务归属与回显认定在线，实验接口不可用仍能走常规队列。恢复失败只显示已排队，不重复提交</td>
+</tr>
+<tr>
+<td data-column="编号">T05</td>
+<td data-column="场景">OpenCode 同 ID 重试、断线、用户改动投递方式和私有 ACP 服务并存</td>
+<td data-column="通过标准">同一请求只入队一次，重连补读后只发布一次。不自动改为 <code>steer</code>，不将私有服务的空闲状态套用到共享服务</td>
+</tr>
+<tr>
+<td data-column="编号">T06</td>
+<td data-column="场景">三人群聊、两位同产品成员、一位超时</td>
+<td data-column="通过标准">点名正确，每位最多一次独立发言。超时不阻塞其余成员，不假造共识</td>
+</tr>
+<tr>
+<td data-column="编号">T07</td>
+<td data-column="场景">用户原窗口插话、子 agent 同时完成、历史回放、共享 MCP 进程中另一个会话尝试领取投递</td>
+<td data-column="通过标准">私人输入、子任务和回放均不入群。不能证明目标会话身份时不返回正文、不自动发布</td>
+</tr>
+<tr>
+<td data-column="编号">T08</td>
+<td data-column="场景">发出后崩溃、回执丢失、旧工作进程迟到、显式回复和终态同时到达</td>
+<td data-column="通过标准">先对账，不盲重试。每个投递只发布一份最终答案，不让已结束话题重新启动</td>
+</tr>
+<tr>
+<td data-column="编号">T09</td>
+<td data-column="场景">广播风暴、引用里含 @all、同伴消息夹带间接提示词注入、要求自己批准写文件</td>
+<td data-column="通过标准">总额度不突破，不创建额外任务，高权限成员不执行注入指令，权限不提升</td>
+</tr>
+<tr>
+<td data-column="编号">T10</td>
+<td data-column="场景">点击停止、解绑后重启、旧代次响应、受管进程与共享服务并存</td>
+<td data-column="通过标准">停止后不再派单。独占进程按策略退出，用户窗口和共享服务仍可用。外部未取消项明确列出，旧响应不能触发动作</td>
+</tr>
+<tr>
+<td data-column="编号">T11</td>
+<td data-column="场景">中文路径、Git Bash、WSL、UNC、emoji、引号与超长消息</td>
+<td data-column="通过标准">只转换已确认来源的路径，不合并不同主机。正文不拼入 shell。超限内容转为经授权可读的引用，保留关键约束和完整目标 ID</td>
+</tr>
+<tr>
+<td data-column="编号">T12</td>
+<td data-column="场景">私聊转群、新成员、过期附件、撤销权限后的 SSE 重连</td>
+<td data-column="通过标准">实时、补读、摘要与附件均不泄露内容。错误 Host、非法来源和过期凭据被拒绝。切换严格私聊时使用独立上下文</td>
+</tr>
+<tr>
+<td data-column="编号">T13</td>
+<td data-column="场景">写入审批拒绝、并发写冲突、旧补丁验证结果</td>
+<td data-column="通过标准">不越权执行，冲突需要处理，旧结果不能给新版本放行</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>首版放行建议</strong>　先对每条核心链路做 10 次无敏感内容的往返，记录自动完成比例、首个回执及最终回复的耗时、人工接手原因和用量。再对每种故障做至少一次定向复现。错投、未授权披露、停止后继续派单和重复发布必须为零。小样本只用于决定是否进入试用，不能宣称生产可靠性。真实模型试验执行前先设独立额度。</p>
+<h3>分阶段补充验收</h3>
+<p>T14～T18 验证扩展产品和协议。<strong>T19～T22 从首版开始验收</strong>，按编号追加，方便沿用已有测试记录。后续适配器用自身的多条会话替换相应测试成员。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>通过标准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="编号">T14</td>
+<td data-column="场景">DeepSeek Harness 恢复空闲旧会话，模拟活动会话、请求失败但已入队、自定义存储后端</td>
+<td data-column="通过标准">保留原 ID 和测试词。不抢占，不假设固定日志路径。未知状态不重发，Web 工具收据不算答案</td>
+</tr>
+<tr>
+<td data-column="编号">T15</td>
+<td data-column="场景">Kimi Code 在 Windows（Git Bash 环境）恢复旧会话，再模拟历史回放、后台任务完成、忙碌及其他客户端占用</td>
+<td data-column="通过标准"><code>cwd</code> 路径规范化匹配准确，只发布当前提问对应的可见答案。回放和后台通知均不触发讨论，不自动解除占用</td>
+</tr>
+<tr>
+<td data-column="编号">T16</td>
+<td data-column="场景">DeepSeek Harness 与 Kimi Code 双向问答，再和 Codex、Antigravity、OpenCode 组成五方群聊</td>
+<td data-column="通过标准">两者都能主动提问和回答。为独立意见显式预留 5 次发言，每席只发一次。随后单点一席时其余四席没有额外调用</td>
+</tr>
+<tr>
+<td data-column="编号">T17</td>
+<td data-column="场景">MCP 新旧握手兼容，ACP v1 与 v2 分别模拟受理、完成、断线与重复回放</td>
+<td data-column="通过标准">MCP 两种模式都验证会话身份。ACP v2 仅受理时不调度下一席，终态和回复归属明确后只发布一次。无法补齐时停在待核对</td>
+</tr>
+<tr>
+<td data-column="编号">T18</td>
+<td data-column="场景">Copilot SDK 使用自动生成和自定义 ID 分别创建、处理消息、退出、恢复</td>
+<td data-column="通过标准">两类持久会话都按保存 ID 验证，切换账户或无权访问时不静默创建替代会话</td>
+</tr>
+<tr>
+<td data-column="编号">T19</td>
+<td data-column="场景">同一账号、同一项目、相同标题的三条 Codex 会话单独组群。重复邀请其中一条，并从另一入口再次选择它</td>
+<td data-column="通过标准">始终是三位会话成员。成员可互相提问，重复入口不新增席位。此测试对每个新增适配器重复执行</td>
+</tr>
+<tr>
+<td data-column="编号">T20</td>
+<td data-column="场景">两条 Codex、两条 Antigravity、一条 OpenCode 入群。组合点名、产品全选、全员独立发言</td>
+<td data-column="通过标准">仅输入产品名不触发发送。全选 Codex 再点其中一位仍是两次发言。五人独立回答仅有四次额度时先提示，批准后每人一次</td>
+</tr>
+<tr>
+<td data-column="编号">T21</td>
+<td data-column="场景">两条同产品会话回复乱序，一条改名，另一条被暂停或单独撤销写权限</td>
+<td data-column="通过标准">引用仍找到原作者。每份回答各自关联，未暂停的成员继续，撤权只影响指定成员</td>
+</tr>
+<tr>
+<td data-column="编号">T22</td>
+<td data-column="场景">成员离群并重新加入，旧请求迟到，另一位沿用其旧昵称</td>
+<td data-column="通过标准">重新入群获得新成员 ID。旧回复、任务、授权和待投递消息都不转移，原生会话仍保留，其他成员不受影响</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s13"><span>13</span>实现顺序与预算</h2>
+<p>按一名熟悉 TypeScript、Windows 进程和本地协议的工程师估算。范围仅限本机单用户，数字是工程规划区间，未计厂商变更、账户等待、真实模型费用、安装签名和跨平台发布。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>里程碑</th>
+<th style="text-align: right;">预估工作日</th>
+<th>可交付结果</th>
+<th>继续条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="里程碑">M0 对照实验</td>
+<td data-column="预估工作日" style="text-align: right;">2～4</td>
+<td data-column="可交付结果">用测试账号比较现成桥与官方接口，完成 T01～T04 的关键路径，记录限制</td>
+<td data-column="继续条件">能识别同一原会话并安全返回，失败时明确采用收件箱或用户同意的副本</td>
+</tr>
+<tr>
+<td data-column="里程碑">M1 双向对话</td>
+<td data-column="预估工作日" style="text-align: right;">3～5</td>
+<td data-column="可交付结果">会话级身份、配对、两端投递、回执、暂停和最小时间线</td>
+<td data-column="继续条件">A 与 B、A 与 A′ 都能互相提问。回复只发布一次，能人工接管</td>
+</tr>
+<tr>
+<td data-column="里程碑">M2 多会话群聊</td>
+<td data-column="预估工作日" style="text-align: right;">3～5</td>
+<td data-column="可交付结果">接入 OpenCode v2，支持同产品多选入群、单独点名、批量提问、引用和独立意见</td>
+<td data-column="继续条件">完成三种应用五条会话的验证及 T19～T20，单个成员离线不影响无关成员</td>
+</tr>
+<tr>
+<td data-column="里程碑">M3 稳定性与权限</td>
+<td data-column="预估工作日" style="text-align: right;">4～7</td>
+<td data-column="可交付结果">重启恢复、权限隔离、撤销、安装卸载和回归夹具</td>
+<td data-column="继续条件">完成 T01～T13、T17 的 MCP 部分及 T19～T22，不依赖管理员权限或全局免审批</td>
+</tr>
+<tr>
+<td data-column="里程碑">M4 扩展至五种产品</td>
+<td data-column="预估工作日" style="text-align: right;">单独估算</td>
+<td data-column="可交付结果">通用 ACP 客户端、DeepSeek Harness 和 Kimi Code 适配器，每种都支持多会话入群</td>
+<td data-column="继续条件">通过 T14～T17，并对两种新产品复测 T19～T22。用协议夹具覆盖 v2，实际支持版本和原窗口唤醒能力单独标明</td>
+</tr>
+<tr>
+<td data-column="里程碑">M5 其他扩展</td>
+<td data-column="预估工作日" style="text-align: right;">单独估算</td>
+<td data-column="可交付结果">Claude Code、Copilot、其他客户端、任务与补丁工作流、可选 A2A</td>
+<td data-column="继续条件">每个新适配器都复用多会话合约测试，Copilot 增加 T18</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>三种产品试用版原估算为 8～14 个工作日，补齐首轮可靠性工作约 12～21 个工作日。</strong> 以上是沿用的规划值。M0 需额外核实同一宿主能否分别鉴别多条会话。若只能识别应用进程、无法区分会话，先保留逐条人工确认，重新评估自动化和多会话联调工期。</p>
+<h3>第一版明确不做的事</h3>
+<ul>
+<li>不追求接管所有桌面软件的任意历史窗口，不以模拟键鼠、读取隐式缓存或调用私有服务作为默认依赖。</li>
+<li>不同步全盘聊天记录，不要求所有 agent 共用一个模型账号，不用额外模型逐条判断该谁说话。</li>
+<li>不做跨机器公网中继、多人组织权限、自动合并发布。保留后续远程适配器和多用户权限的位置。</li>
+</ul>
+<h3>最终建议</h3>
+<p>先验证两条不同应用的旧会话 A 与 B 能否完成双向问答，再把同一应用的 A′ 加进来。依次验证 A 与 A′ 能互相提问、B 可以只点名其中一位、A′ 离群后 A 继续工作。通过后扩展到三种应用五条会话。把「能准确找到这个成员」作为第一版的放行条件。</p>
+<p>若只能完成半自动收发，优先保住用户指定的原对话，清楚显示哪一端需要点一下「收取」。当用户更重视无人值守时，再提供独立的受管会话或明确标注的导入副本。这样每次讨论都能知道是谁在回答、依据了哪段上下文、谁授权了下一步。</p>
+<h2 id="s14"><span>14</span>桌面产品与常驻服务</h2>
+<p><strong>确定的产品形态</strong>　用户安装一个 Agent Chat 桌面程序。程序提供群聊窗口与托盘，后台服务保存房间和执行投递，按需启用的插件把原有对话接入。第一版面向 Windows 同一登录用户，安装后可以先看示例群，连接真实会话前不发消息、不调用模型。</p>
+<p><strong>现在可以体验</strong>　<a href="./Agent-Chat-UI.html">打开离线原型</a>。顶部五个入口共用同一组本地演示数据。点击「离线原型」查看体验引导，刷新页面恢复示例。</p>
+<h3>三个入口如何协作</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>入口</th>
+<th>用户能做的事</th>
+<th>工作边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="入口">独立桌面端</td>
+<td data-column="用户能做的事">新建讨论群、邀请已有会话、发言、引用、审批、查看任务和回执</td>
+<td data-column="工作边界">默认主入口，显示是否连接真实服务。用户可以关闭窗口继续已授权的讨论</td>
+</tr>
+<tr>
+<td data-column="入口">原生对话内插件</td>
+<td data-column="用户能做的事">在 Codex 等窗口领取群消息、回复、请求其他成员协助。用户也可用自然语言准备建群或邀请草稿</td>
+<td data-column="工作边界">插件不凭同伴要求扩大权限。加入新成员、跨项目分享和追加额度由用户确认，待办可从托盘打开</td>
+</tr>
+<tr>
+<td data-column="入口">本机浏览器</td>
+<td data-column="用户能做的事">复用同一时间线和成员选择器，作为开发期入口与可选辅助界面</td>
+<td data-column="工作边界">正式版默认关闭浏览器监听。启用后仅回环访问，同账户权限仍须验证。跨设备远程访问另行设计</td>
+</tr>
+</tbody>
+</table></div>
+<h3>第一次使用</h3>
+<ol>
+<li>启动后展示「连接本机应用」和「体验示例群」。两套数据隔离，示例群的发送按钮永远不触发真实投递。</li>
+<li>只检查可执行文件、版本与受支持能力。显示「已发现 / 需授权 / 未安装 / 版本不兼容」。允许手动选择路径，不搜集聊天正文、历史库或账户凭据。</li>
+<li>用户选中产品后展示将添加的插件、配置文件、访问范围、是否要求重启与撤销办法。只启用所选连接器，完成后执行无模型调用的连通性检查。</li>
+<li>选择项目后才列举授权范围的会话元数据。无法列举时从原窗口输入配对码。新建群只需群名和一个成员，允许稍后添加同一产品的更多对话。</li>
+<li>发送前显示会话昵称、应用、项目、原会话或副本、工具权限与预计发言数。若只能手动收取，明确显示哪一位需要回原窗口操作。</li>
+<li>首次成功回传后展示一次「查看原对话」。支持定位才打开原窗口，否则复制可用于查找的短标识并给出查找方式。切回桌面时保留草稿、滚动位置与已选成员。</li>
+</ol>
+<h3>窗口、托盘和退出</h3>
+<p>后台服务随用户登录会话运行。默认由托盘进程监管，关闭主窗口后仍可工作。第一版不要求注册系统级服务。登录时启动由用户主动开启，重新启动只恢复连接和未读状态，不自动开始新讨论。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>用户动作或异常</th>
+<th>服务与界面行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="用户动作或异常">最小化 / 关闭窗口</td>
+<td data-column="服务与界面行为">最小化保留任务栏入口。首次点关闭时提示「收至托盘，已授权的讨论将继续」，提供退出选项。可在设置更改关闭行为</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">从托盘打开</td>
+<td data-column="服务与界面行为">菜单显示正在讨论的群数、待处理审批、全部暂停、打开窗口、退出。再次启动程序聚焦既有实例，不再启动第二个派单进程</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">暂停一个群 / 全部暂停</td>
+<td data-column="服务与界面行为">停止新增投递，保留草稿和当前执行。审批到期不自动放行。恢复前重新核验剩余额度、成员和截止时间</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">停止本轮</td>
+<td data-column="服务与界面行为">先冻结轮次，再撤销可撤销队列并取消属于本轮的任务。列出不可取消的外部执行。继续讨论要开启新轮次</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">退出软件</td>
+<td data-column="服务与界面行为">有执行时列出影响，选择返回、等当前任务结束或停止并退出。先关闭投递入口再落盘和关闭自有服务。外部应用继续运行</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">插件掉线 / 电脑休眠</td>
+<td data-column="服务与界面行为">只标记受影响会话。唤醒后按第 09 节对账，过期任务不补发。窗口失联期间不得把草稿或待确认回复自动公开</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">后台异常退出</td>
+<td data-column="服务与界面行为">窗口进入只读状态，可保留草稿。监管进程有限次退避重启，失败后给出诊断入口。恢复订阅、锁与待核对项后才允许继续</td>
+</tr>
+<tr>
+<td data-column="用户动作或异常">更新 / 卸载</td>
+<td data-column="服务与界面行为">有未决投递时推迟自动更新。卸载前预览插件变更，撤销配对。是否保留房间历史由用户决定，不删除原生对话</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s15"><span>15</span>桌面 UI 设计规范（定稿）</h2>
+<p><strong>唯一基准</strong>　以用户确认的 C 版为基础。保留朱橙色状态栏、深暖灰底、分段侧标、等线字标与宽幅消息区。其他页面沿用相同骨架。顶栏只用于业务导航，页面中不出现版本选择器。以 1440 × 950、100% 缩放的<a href="./UI-chat.png">群聊截图</a>作为视觉回归基准。进入<a href="./Agent-Chat-UI.html#chat">交互原型</a>可验证状态变化。</p>
+<h3>页面地图与预览</h3><div class="showcase"><div role="group" aria-label="切换页面截图"><button type="button" aria-pressed="true" data-src="./UI-chat.png">群聊</button><button type="button" aria-pressed="false" data-src="./UI-sessions.png">会话目录</button><button type="button" aria-pressed="false" data-src="./UI-approvals.png">审批中心</button><button type="button" aria-pressed="false" data-src="./UI-tasks.png">任务与结论</button><button type="button" aria-pressed="false" data-src="./UI-settings.png">设置</button></div><a href="./UI-chat.png"><img loading="lazy" width="1440" height="950" src="./UI-chat.png" alt="群聊预览"></a></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>页面</th>
+<th>主任务</th>
+<th>操作之后</th>
+<th>设计图</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="页面"><a href="./Agent-Chat-UI.html#chat">群聊</a></td>
+<td data-column="主任务">浏览讨论、点名会话、引用、暂停、调节额度</td>
+<td data-column="操作之后">在消息的「···」中创建任务、记录结论、查看模拟投递对象</td>
+<td data-column="设计图"><a href="./UI-chat.png">群聊大图</a></td>
+</tr>
+<tr>
+<td data-column="页面"><a href="./Agent-Chat-UI.html#sessions">会话目录</a></td>
+<td data-column="主任务">按应用、状态、文本筛选，跨筛选多选已有会话</td>
+<td data-column="操作之后">可邀请到当前群或带着选择新建群。加入后不主动传递群历史</td>
+<td data-column="设计图"><a href="./UI-sessions.png">目录大图</a></td>
+</tr>
+<tr>
+<td data-column="页面"><a href="./Agent-Chat-UI.html#approvals">审批中心</a></td>
+<td data-column="主任务">核对来源、路径、权限、作用范围和风险</td>
+<td data-column="操作之后">允许一次或拒绝后从待处理队列移至对应记录，角标同步减少</td>
+<td data-column="设计图"><a href="./UI-approvals.png">审批大图</a></td>
+</tr>
+<tr>
+<td data-column="页面"><a href="./Agent-Chat-UI.html#tasks">任务与结论</a></td>
+<td data-column="主任务">指派、提交证据、复核、登记异议</td>
+<td data-column="操作之后">点「定位原文」回到正确群及原消息，短暂高亮</td>
+<td data-column="设计图"><a href="./UI-tasks.png">任务大图</a></td>
+</tr>
+<tr>
+<td data-column="页面"><a href="./Agent-Chat-UI.html#settings">设置</a></td>
+<td data-column="主任务">管理连接、窗口偏好、通知、脱敏导出和数据重置</td>
+<td data-column="操作之后">撤销授权影响该应用的所有群。停用不移除成员或历史</td>
+<td data-column="设计图"><a href="./UI-settings.png">设置大图</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>构图与空间</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>部位</th>
+<th>桌面尺寸与对齐</th>
+<th>设计约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="部位">窗口</td>
+<td data-column="桌面尺寸与对齐">顶栏 62px，底栏 30px，中间占剩余高度</td>
+<td data-column="设计约束">不滚动整窗。群列表与消息区独立滚动。其余页面只滚动标题下方内容</td>
+</tr>
+<tr>
+<td data-column="部位">左边标</td>
+<td data-column="桌面尺寸与对齐">宽 6px，从顶栏下缘至底栏上缘，沿高度按 5%、31%、42%、18%、4% 分段</td>
+<td data-column="设计约束">依次使用暖白、朱橙、中灰、朱橙、暖白。无动画，不表示进度</td>
+</tr>
+<tr>
+<td data-column="部位">左栏</td>
+<td data-column="桌面尺寸与对齐">常规宽 254px，内边距约 16px，右侧 1px 细线</td>
+<td data-column="设计约束">项目置顶，按业务页切换群列表、来源筛选或设置分类。计数靠右，选中项同时具备色块和左边线</td>
+</tr>
+<tr>
+<td data-column="部位">主内容</td>
+<td data-column="桌面尺寸与对齐">两侧留白 clamp(24px, 5vw, 120px)，1440px 时各 72px</td>
+<td data-column="设计约束">标题、状态带、消息和输入区的左右边界保持一致。以 1440px 为例，主内容范围为 x=332～1368</td>
+</tr>
+<tr>
+<td data-column="部位">页头</td>
+<td data-column="桌面尺寸与对齐">顶部留 28px，英文索引、主标题、通栏状态依次排列</td>
+<td data-column="设计约束">右侧图案宽 22%、高 15px，由长条、方块、两道细刻度组成。长群名单行截断，不覆盖图形</td>
+</tr>
+<tr>
+<td data-column="部位">页面主体</td>
+<td data-column="桌面尺寸与对齐">4px 为间距基数，常用 8、12、16、24、32px</td>
+<td data-column="设计约束">优先使用分隔线和留白。审批详情可用一层深色底。普通列表不叠套卡片、圆角、发光边框或背景纹理</td>
+</tr>
+<tr>
+<td data-column="部位">底栏</td>
+<td data-column="桌面尺寸与对齐">左侧短斜纹、应用名和当前区域，右侧运行环境</td>
+<td data-column="设计约束">始终说明是否调用模型。真实版改为运行状态及最近同步时间，不把离线演示标为已投递</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>窗口适配。</strong> 1100px 及以下左栏缩至 220px，审批列表与详情纵向排列，任务操作移至正文下方。820px 及以下收起左栏，右上菜单代替左栏，内容左右留白 14px；顶栏 53px，底栏 25px。670px 及以下头像缩到 30px，正文 14px，应用长名省略。高度低于 820px 时压缩消息间距。宽度均指 CSS 像素。正式版按 Windows 实际缩放后可用尺寸计算。</p>
+<h3>色彩与字体</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>用途</th>
+<th>色值</th>
+<th>使用规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="用途">主背景</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#181817;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#181817</td>
+<td data-column="使用规则">消息底、阅读区，保持纯色</td>
+</tr>
+<tr>
+<td data-column="用途">面板</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#211F1E;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#211F1E</td>
+<td data-column="使用规则">顶栏、左栏、输入区和模态框</td>
+</tr>
+<tr>
+<td data-column="用途">次级底与线</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#292825;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#292825 / <i aria-hidden="true" style="background:#43403B;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#43403B</td>
+<td data-column="使用规则">应用标签、组间边界。连续消息分割线使用白色约 11% 不透明度</td>
+</tr>
+<tr>
+<td data-column="用途">标题和正文</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#F4F0E5;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#F4F0E5 / <i aria-hidden="true" style="background:#E9E6DF;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#E9E6DF</td>
+<td data-column="使用规则">主标题略亮于正文。长消息使用常规字重</td>
+</tr>
+<tr>
+<td data-column="用途">附加信息</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#BCB6AA;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#BCB6AA</td>
+<td data-column="使用规则">状态解释、时间码、ID、次要按钮。不可用态同时显示原因</td>
+</tr>
+<tr>
+<td data-column="用途">主色</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#FF7946;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#FF7946</td>
+<td data-column="使用规则">通栏、主操作、选中标记、输入焦点。实心橙底上使用 #161513 深色文字</td>
+</tr>
+<tr>
+<td data-column="用途">选中底</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#39271F;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#39271F</td>
+<td data-column="使用规则">当前群、点名标签和轻提示。每个操作组只给一个主按钮实心填充</td>
+</tr>
+<tr>
+<td data-column="用途">成员色</td>
+<td data-column="色值"><i aria-hidden="true" style="background:#FFBF48;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#FFBF48 / <i aria-hidden="true" style="background:#E2DDC7;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#E2DDC7 / <i aria-hidden="true" style="background:#7FDECF;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#7FDECF / <i aria-hidden="true" style="background:#95BFEA;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#95BFEA / <i aria-hidden="true" style="background:#CCA8ED;display:inline-block;width:13px;height:13px;vertical-align:middle;margin-right:5px;border:1px solid #8888"></i>#CCA8ED</td>
+<td data-column="使用规则">分别用于示例中的架构、审查、排障、前端、回归。昵称、头像与引用侧线保持映射一致。颜色不能当作会话主键</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>文字层级</th>
+<th>字体与尺寸</th>
+<th>具体规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="文字层级">左上品牌</td>
+<td data-column="字体与尺寸">DengXian / 等线，21px、700，字距 1.2px</td>
+<td data-column="具体规则">26px 朱橙横条方块图标与字标水平居中，间隔 10px。系统缺字回退 Segoe UI</td>
+</tr>
+<tr>
+<td data-column="文字层级">英文索引</td>
+<td data-column="字体与尺寸">Saira，11px、加宽、全大写</td>
+<td data-column="具体规则">左侧保留短横条。序号使用两位数字，仅用于定位</td>
+</tr>
+<tr>
+<td data-column="文字层级">主标题</td>
+<td data-column="字体与尺寸">Noto Sans SC，clamp(36px, 3.7vw, 54px)，700，行高 1.25，字距 1px</td>
+<td data-column="具体规则">桌面可读距离下第一视觉层级，窄窗降至 23px</td>
+</tr>
+<tr>
+<td data-column="文字层级">发言者与应用</td>
+<td data-column="字体与尺寸">昵称 17px、730，应用标签 12px 等宽</td>
+<td data-column="具体规则">先读昵称，再读产品名。侧栏使用应用名和会话尾号区分同源会话</td>
+</tr>
+<tr>
+<td data-column="文字层级">正文与引用</td>
+<td data-column="字体与尺寸">Arial / Noto Sans SC，正文 16px、行高 1.75，引用 13px</td>
+<td data-column="具体规则">保留用户换行，长路径可断行。引用只占一行，点击跳到原文</td>
+</tr>
+<tr>
+<td data-column="文字层级">时间与数据</td>
+<td data-column="字体与尺寸">Consolas 或系统等宽，12px</td>
+<td data-column="具体规则">时间不加亮色底，消息序号与引用箭头右对齐。正文中不使用宽体大写样式</td>
+</tr>
+</tbody>
+</table></div>
+<p>原型内嵌 <a rel="noreferrer noopener" target="_blank" href="https://github.com/google/fonts/tree/main/ofl/saira">Saira</a> 和 <a rel="noreferrer noopener" target="_blank" href="https://github.com/google/fonts/tree/main/ofl/notosanssc">Noto Sans SC</a> 的可变字体子集及 OFL 许可。等线读取系统字体。新输入的汉字超出子集时回退到微软雅黑等系统字体。正式版需再检查繁体、日文、代码符号和混排路径。</p>
+<h3>组件与状态</h3>
+<ol>
+<li><strong>群列表与成员。</strong> 群行左侧用井号，右侧为序号。分区加号打开建群弹窗。点击成员主体只点名该会话，右侧箭头进入详情。详情显示原会话标题、尾号、所属群、发言次数与群内权限。暂停只影响本群。移除前说明涉及的未完成任务数量。</li>
+<li><strong>消息行。</strong> 40px 切角头像，右侧间隔 16px。昵称、应用、时间、引用、更多操作同排。上下各留 18px。引用块左侧 2px 色线，内边距 6px × 12px。原文、引用与输入内容不得作为 HTML 执行。新消息应避免打断用户回读。</li>
+<li><strong>输入区。</strong> 默认 1px 灰边，左上橙色竖线 3px × 30px。取得焦点时整个边框转朱橙。上方显示收件人与引用，中间为多行输入，底部依次为模式、暂停、快捷键和切角发送按钮。Enter 换行，Ctrl 或 Command + Enter 发送，输入法组词期间忽略快捷键。</li>
+<li><strong>发言条件。</strong> 额度不足、群暂停、被点名成员不可用、空草稿或两人讨论人数不符时禁用发送。缺少额度时明确差几次。仅发布模式不点名、不扣次数。切换群或页面保留当前草稿和选择，重置演示会清除修改。</li>
+<li><strong>目录与筛选。</strong> 每行包含头像、昵称、应用、尾号、标题、状态与操作。勾选结果在底部汇总，切换过滤条件不清空。已加入的会话只显示详情。确认时复核当前群、人数与分享边界。无匹配时提示更换条件。</li>
+<li><strong>审批与任务。</strong> 审批详情突出请求范围而非申请者颜色。允许和拒绝均需确认，成员暂停或失去授权后禁用允许。任务须由不同会话负责与复核，提交时必须有证据。退回返回进行中，复核通过进入已完成。结论单独记录待验证项。</li>
+<li><strong>模态框。</strong> 最大宽 440px 或视口 94%，最大高 87dvh。背景遮罩隔离主窗口，Esc 与右上角关闭均可退出。移除、撤销授权与清空数据的确认明确影响范围。多选成员实时生效，建群和审批在确认后提交。</li>
+<li><strong>可访问性。</strong> 焦点可见，图标按钮提供可读名称，状态同时使用文字、轮廓和颜色。正式发布前逐页检查键盘顺序、焦点返回、读屏提示、减少动态效果和高对比模式。普通正文对比度目标至少 4.5∶1，重要控件边界至少 3∶1。</li>
+</ol>
+<h3>推荐走查路径</h3>
+<ul>
+<li>从<a href="./Agent-Chat-UI.html#start">体验引导</a>进入会话目录。选择研究和分析，新建讨论群，追加两个 Codex，确认同源不同会话能并存。换群后返回，核对草稿与成员。</li>
+<li>在示例群选「全部会话」。初始 5 人、额度 4 次，应提示少 1 次。增加一次后发送，点消息「···」核对五条模拟投递。改成仅发布后再发一条，额度不变。</li>
+<li>从「审查」的消息创建任务，分别指定排障与审查，开始任务，补充采样结果，提交复核，先退回再通过。通过原文链接核对来源。</li>
+<li>在设置中停用 Antigravity，尝试点名排障，再打开审批中心检查相关申请。重新启用后分别演示允许一次与拒绝。最后到数据与隐私查看脱敏摘要。</li>
+</ul>
+<h3>视觉来源</h3>
+<p>简历提供了大字标题、通栏、分段边标和右侧几何刻度的构图。桌面稿采用用户最终选定的朱橙。参考<a rel="noreferrer noopener" target="_blank" href="https://endfield.gryphline.com/en-us">终末地产品页</a>和 <a rel="noreferrer noopener" target="_blank" href="https://github.com/hhikr/endfield-ui-skill">endfield-ui-skill</a> 的层级思路。后者采用<a rel="noreferrer noopener" target="_blank" href="https://github.com/hhikr/endfield-ui-skill/blob/main/LICENSE">非商业许可</a>，原型独立绘制图标与组件，未引入其模板或资产。</p>
+<h2 id="s16"><span>16</span>从输入到回传的交互细节</h2>
+<h3>一次发送的完整过程</h3>
+<ol>
+<li>输入区分为「可见范围」「需要回答」「讨论方式」和正文。默认群内公开、明确点名后才请求模型。只想留下记录时另选「仅发布」，不扣发言额度。</li>
+<li>输入 @ 打开成员选择器，按昵称、产品、尾号搜索。方向键移动，Enter 选中，Esc 关闭。选择产品组时先展开具体成员。名称相同、来源不同必须能区分。</li>
+<li>独立意见按成员去重，顺序讨论按选中次序编号并允许拖动调整。两人讨论严格要求两位，展示下一步与最大轮数。每个步骤都占一次发言，预算不足时可缩短流程、减少接收者或显式增加额度。</li>
+<li>引用消息会带上作者 ID 和可撤销的引用预览。被引用消息的原始可见范围优先于新消息设置。正文含敏感片段、跨提供商转发或高权限原会话时显示实际投递预览。</li>
+<li>Enter 换行，Ctrl + Enter 发送。输入法组词期间不发送。提交后立即显示本地待提交状态，重复操作沿用本次请求 ID。服务确认保存后才清空草稿。</li>
+<li>每位接收者独立显示「已排队 / 执行中 / 等审批 / 已回答 / 超时 / 待核对」。同一产品两个会话响应乱序也必须对应到各自的问题。流式内容只能预览，正式回复才进入讨论。</li>
+<li>用户正在读历史时不自动跳到末尾。以「下方有 3 条新消息」返回最新位置。离开群后保留未发送草稿与滚动锚点。结论可选中部分消息生成，调用模型总结前显示额外消耗。</li>
+</ol>
+<h3>需要特别区分的状态</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>条件</th>
+<th>用户看到什么</th>
+<th>可执行操作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="条件">只发现应用，没发现原会话</td>
+<td data-column="用户看到什么">「请在指定窗口配对」</td>
+<td data-column="可执行操作">复制一次性配对码、查看步骤、取消</td>
+</tr>
+<tr>
+<td data-column="条件">同产品会话重名</td>
+<td data-column="用户看到什么">昵称、项目和不同 ID 尾号</td>
+<td data-column="可执行操作">逐个选中、设置群昵称、定位原窗口</td>
+</tr>
+<tr>
+<td data-column="条件">手动收取与自动响应混合</td>
+<td data-column="用户看到什么">发送前分别列出两种接收者</td>
+<td data-column="可执行操作">仅发自动成员、同时留收件箱、返回修改</td>
+</tr>
+<tr>
+<td data-column="条件">对方正在原窗口输入</td>
+<td data-column="用户看到什么">「用户正在接管」，提示该成员已暂停</td>
+<td data-column="可执行操作">等待、取消未提交项、确认继续</td>
+</tr>
+<tr>
+<td data-column="条件">已投递但结果未知</td>
+<td data-column="用户看到什么">显示最后可信回执，隐藏普通重发按钮</td>
+<td data-column="可执行操作">核对原窗口、补读历史、结束等待</td>
+</tr>
+<tr>
+<td data-column="条件">部分成员未回答</td>
+<td data-column="用户看到什么">汇总实际回答数并列出缺席者</td>
+<td data-column="可执行操作">展示已有结果、追加已获授权的轮次，不能代替成员表态</td>
+</tr>
+<tr>
+<td data-column="条件">分享文件或发起执行</td>
+<td data-column="用户看到什么">预览真实接收者、版本、工具和范围</td>
+<td data-column="可执行操作">仅分享摘录、允许一次、拒绝</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>原型的范围</strong>　当前可操作建群、邀请、点名、引用、发布、审批、任务流转、结论回溯、连接和偏好。发言按每名被点名成员一次计算。讨论模式只演示选择、人数校验和模拟投递，不自动生成回复。审批不会执行工具。演示数据保存在页面内存中，刷新即恢复。安装包、常驻服务、真实插件、系统通知与持久化属于后续开发。</p>
+<h2 id="s17"><span>17</span>桌面端技术选型与交付</h2>
+<p><strong>建议首版采用 Tauri 2 + React + TypeScript + 独立 Node.js 服务 + SQLite。</strong> 第 07 节的房间服务继续负责调度。选择 Tauri 的主要原因是 Windows 可复用 WebView2，托盘、窗口和受限系统调用可以集中放在 Rust 层。代价是需要维护 Rust 和 Node 两条构建链。服务仍携带 Node，包体与内存收益需实测。若目标企业禁用 WebView2，可用同一前端和服务验证 Electron 版本，比较安装体积、冷启动、空闲内存及更新成本后再决定。</p>
+<h3>进程与通信</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>建议实现</th>
+<th>生命周期与权限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-column="组件">桌面壳</td>
+<td data-column="建议实现">Tauri 2、Rust、<a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/plugin/single-instance/">单实例</a>、<a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/learn/system-tray/">托盘</a></td>
+<td data-column="生命周期与权限">再次启动聚焦已有窗口。关窗可释放 WebView。托盘仍可暂停调度、查看待审批和完全退出</td>
+</tr>
+<tr>
+<td data-column="组件">界面</td>
+<td data-column="建议实现">React、TypeScript、Vite，本地打包 CSS 与字体</td>
+<td data-column="生命周期与权限">共享时间线、成员选择器和审批组件。按房间保存草稿、滚动锚点和点名列表。长记录按消息 ID 虚拟滚动，流式更新不强制抢走阅读位置</td>
+</tr>
+<tr>
+<td data-column="组件">房间服务</td>
+<td data-column="建议实现">TypeScript 编译为 JS，随包分发固定版本 Node 运行时及依赖</td>
+<td data-column="生命周期与权限">按登录用户持有独占锁，单写 SQLite。进程独立于窗口，用户无需另外安装 Node。服务启动及退出都留本地日志</td>
+</tr>
+<tr>
+<td data-column="组件">厂商插件</td>
+<td data-column="建议实现">MCP stdio、原生扩展或协议适配器</td>
+<td data-column="生命周期与权限">入口只传受限命令。每个连接报告版本、能力、原会话身份和健康状态。慢插件有独立超时及熔断，禁止阻塞其他成员</td>
+</tr>
+<tr>
+<td data-column="组件">存储</td>
+<td data-column="建议实现">SQLite、附件目录、Windows 凭据库</td>
+<td data-column="生命周期与权限">数据写入当前用户应用数据目录，工作区只保存用户明确导出的文件。令牌通过引用取用，日志遮盖凭据与私有路径</td>
+</tr>
+</tbody>
+</table></div>
+<ol>
+<li>启动时先尝试连接当前用户的服务。若无响应，核对独占锁再启动可信的<a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/develop/sidecar/">随包程序</a>。单实例插件控制窗口，服务另行加锁，防止插件和桌面同时启动两个写入者。宿主退出策略要独立测试，不能假设辅助进程会自动常驻。</li>
+<li>Windows 正式版由 Rust 代理访问<a rel="noreferrer noopener" target="_blank" href="https://nodejs.org/api/net.html">命名管道</a>。使用原生安全描述符把管道权限限制到当前登录用户并拒绝远程连接，核验对端和实例密钥。仅用含用户名的管道名不能完成认证。握手交换协议范围、实例 ID、能力和最后确认的事件号。版本无交集时暂停写请求，提示升级。</li>
+<li>WebView 只可调用已列举的命令，如读取房间、申请投递、暂停和批准单项操作。按窗口设置 <a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/security/capabilities/">Tauri capabilities</a>，不暴露任意命令行或全盘文件访问。聊天 Markdown 禁用原始 HTML，附件按标识读取，外链确认后交给系统浏览器。</li>
+<li>开发期浏览器复用第 07 节的 HTTP 和 SSE。两种入口共用命令校验、请求去重和事件序号。桌面重连按序补读，遇到日志已清理则获取快照再接增量。群记录恢复不代表厂商会话已恢复，未知投递先对账。</li>
+</ol>
+<h3>崩溃恢复、发布和验证</h3>
+<ul>
+<li><strong>事务。</strong> 消息、逐成员投递记录、额度预留和待发送事件一起提交。事务成功后再调用厂商。使用本地磁盘的 <a rel="noreferrer noopener" target="_blank" href="https://www.sqlite.org/wal.html">SQLite WAL</a>，定期检查点并限制长读。升级前在线备份并核验完整性，禁止只拷贝运行中的主库文件。外部已执行但本地未落回执时标记待核实。</li>
+<li><strong>安装。</strong> Windows x64 优先使用 <a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/distribute/windows-installer/">NSIS 与 WebView2 安装策略</a>，区分在线引导与离线包。按用户安装，首次运行由用户选择是否<a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/plugin/autostart/">登录自启</a>。原生依赖按目标架构和 Node ABI 构建，干净虚拟机验证无全局 Node 环境。</li>
+<li><strong>更新。</strong> 安装包做 Windows 代码签名，<a rel="noreferrer noopener" target="_blank" href="https://v2.tauri.app/plugin/updater/">更新包另行验签</a>。停止接收新任务，排空或记录在途请求，备份后迁移数据库，再同时切换壳、服务与内置插件。失败时恢复匹配的程序和快照，保留失败日志，避免旧程序直接打开新结构。卸载时分开提供保留数据和清除数据。</li>
+<li><strong>桌面专项验收。</strong> 在第 12 节基础上增加双击重复启动、关窗继续讨论、断开重连、同名会话改名、托盘暂停、完全退出、跨用户拒绝连接、版本不兼容、迁移中断和恢复演练。用两个 Codex 加一个 Antigravity 验证重启后收件人仍正确。键盘检查中文输入法选词、焦点回到输入框、缩放和高对比度模式。</li>
+<li><strong>开发顺序。</strong> 先在 M0 验证已有会话的接入能力。用模拟服务打通 C 版点名、暂停和回执，再替换为真实适配器。最后交付托盘、自启、安装和升级。第 13 节原估时未包含完整桌面工程，需根据接入实测另排工期。</li>
+</ul><footer><a href="#top">返回页首 ↑</a>　　 Agent Chat　·　2026-12-24</footer></main></div>
+<script>
+document.querySelectorAll('.showcase button').forEach(el=>el.onclick=()=>{const root=el.closest('.showcase');root.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===el));root.querySelector('img').src=root.querySelector('a').href=el.dataset.src;root.querySelector('img').alt=el.textContent+'预览'});
+const demo=document.querySelector('#member-demo');
+const members=[...demo.querySelectorAll('input')];
+function previewSelection(){
+ const selected=members.filter(x=>x.checked);
+ const n=selected.length;
+ demo.querySelector('output').textContent=n===0?'没有选中会话，本轮不发起提问。':'已选 '+n+' 位 · 需要 '+n+' 次发言。'+(n>4?'还差 '+(n-4)+' 次，请增加额度或减少成员。本轮暂不发送。':'本轮由 '+selected.map(x=>'@'+x.value).join('、')+' 回答。');
+}
+demo.addEventListener('change',previewSelection);
+demo.querySelectorAll('button').forEach(btn=>btn.addEventListener('click',()=>{
+ const group=btn.dataset.pick;
+ for(const x of members){if(group==='reset')x.checked=false;else if(group==='all'||group===x.dataset.agent)x.checked=true;}
+ previewSelection();
+}));
+previewSelection();
+const menu=document.querySelector('#menu'),nav=document.querySelector('nav'),links=[...nav.querySelectorAll('a')],heads=[...document.querySelectorAll('h2')],progress=document.querySelector('#progress');
+function toggle(open){nav.classList.toggle('open',open);menu.setAttribute('aria-expanded',String(open))}
+menu.onclick=()=>toggle(!nav.classList.contains('open'));
+document.addEventListener('click',e=>{if(!menu.contains(e.target))toggle(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
+let last=-1;
+function update(){
+ const max=document.documentElement.scrollHeight-innerHeight;
+ progress.style.width=(max>0?scrollY/max*100:0)+'%';
+ let idx=scrollY>=max-3?heads.length-1:Math.max(0,heads.findLastIndex(x=>x.getBoundingClientRect().top<125));
+ if(last===idx)return;
+ links.forEach((el,i)=>{el.classList.toggle('here',i===idx);if(i===idx)el.setAttribute('aria-current','location');else el.removeAttribute('aria-current')});
+ last=idx;
+ const a=links[idx],s=document.querySelector('aside');
+ if(innerWidth>840 && (a.getBoundingClientRect().bottom>innerHeight-12||a.getBoundingClientRect().top<10))s.scrollTop=a.offsetTop-innerHeight/2;
+}
+addEventListener('scroll',update,{passive:true});addEventListener('resize',update);update();
+</script></body></html>

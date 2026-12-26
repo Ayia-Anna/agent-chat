@@ -1,0 +1,270 @@
+import {fileURLToPath} from 'node:url';
+import {isSameWorkspacePath,normalizeWorkspacePath} from '@agent-chat/shared';
+import {nativeHint} from '../native-exports.ts';
+import {codexOutputs,discussionPrefix,type NativeItem} from '../outputs.ts';
+import { openDiscovery } from './process.ts';
+import type { SubmitDeliveryInput, SubmitDeliveryResult, ReconcileResult } from './types.ts';
+
+type Json = Record<string, unknown>;
+type Turn = {
+  id: string;
+  status: string;
+  completedAt?: number | null;
+  items: Array<NativeItem & { type:string; clientId?:string; phase?:string; text?:string }>;
+};
+export type CodexThread = {
+  id:string; name?:string; title?:string; preview?:string; cwd?:string;
+  model?:string; reasoningEffort?:string; originator?:string; status?:{type:string}; parentThreadId?:string; ephemeral?:boolean;
+};
+
+class RpcError extends Error {}
+
+export function codexClient(binary:string,keepReadOnly=false) {
+  // A full turn can echo 8 MiB of submitted images encoded as Base64.
+  let completed:{threadId:string;turnId?:string}|undefined;
+  let wake:(()=>void)|undefined;
+  const args=keepReadOnly?[fileURLToPath(new URL('./codex-keeper.mjs',import.meta.url)),binary]:['app-server','--stdio'];
+  const pipe=openDiscovery(keepReadOnly?process.execPath:binary,args,msg=>{
+    if(msg.method!=='turn/completed')return;
+    const params=msg.params as {threadId:string;turn?:{id:string}};
+    completed={threadId:params.threadId,turnId:params.turn?.id};
+    wake?.();
+  },16*1024*1024);
+  function waitForTurn(threadId:string,turnId?:string){
+    return new Promise<void>(resolve=>{
+      const timer=setTimeout(done,1000);
+      function done(){
+        clearTimeout(timer);
+        wake=undefined;
+        resolve();
+      }
+      wake=()=>{
+        if(completed?.threadId===threadId&&(!turnId||completed.turnId===turnId)){
+          completed=undefined;
+          done();
+        }
+      };
+      wake();
+    });
+  }
+  let nextId = 0;
+  async function call<T>(method:string,params:Json):Promise<T> {
+    const id = ++nextId;
+    const response = pipe.wait(id,15000);
+    pipe.send({jsonrpc:'2.0',id,method,params});
+    const msg = await response;
+    if (msg?.error) throw new RpcError(String((msg.error as Json).message));
+    if (!msg?.result) throw Error('Codex 进程断开或响应超时');
+    return msg.result as T;
+  }
+  return {
+    call, waitForTurn, close:pipe.close,
+    async initialize(){
+      await call('initialize',{clientInfo:{name:'agent_chat',version:'0.2.0'},capabilities:{experimentalApi:true}});
+      pipe.send({jsonrpc:'2.0',method:'initialized'});
+    },
+  };
+}
+type Client = ReturnType<typeof codexClient>;
+
+async function accountThreads(client:Pick<Client,'call'>,target?:string){
+  const threads=new Map<string,CodexThread>();
+  const seen=new Set<string>();
+  let cursor:string|undefined;
+  do{
+    const page=await client.call<{data:CodexThread[];nextCursor?:string}>('thread/list',{
+      cursor,limit:100,currentAccountOnly:true,archived:false,modelProviders:[],
+    });
+    for(const t of page.data)if(t.id&&!t.ephemeral&&!t.parentThreadId)threads.set(t.id,t);
+    if(target&&threads.has(target))break;
+    cursor=page.nextCursor;
+    if(!cursor||seen.has(cursor))break;
+    seen.add(cursor);
+  }while(true);
+  return threads;
+}
+
+export async function currentThread(client:Pick<Client,'call'>,threadId:string,projectPath?:string){
+  const thread=(await accountThreads(client,threadId)).get(threadId);
+  return !!thread&&(!projectPath||!!thread.cwd&&isSameWorkspacePath(normalizeWorkspacePath(thread.cwd),normalizeWorkspacePath(projectPath)));
+}
+
+export async function listCodexThreads(binary:string) {
+  const client = codexClient(binary);
+  try {
+    await client.initialize();
+    return Array.from((await accountThreads(client)).values());
+  } finally { await client.close(); }
+}
+
+// An independent reader sees an open desktop rollout as "interrupted" until
+// the owning process persists its end marker, even after the last text item.
+function stillOpen(turn:Turn) {
+  return turn.status==='inProgress' || (turn.status==='interrupted' && turn.completedAt==null);
+}
+
+// Only the exact client message may own this answer. Never publish a transcript tail.
+export function matchCodexTurn(turns:Turn[],clientId:string,expectedTurn?:string):SubmitDeliveryResult {
+  const matches = turns.filter(t=>t.items.some(i=>i.type==='userMessage' && i.clientId===clientId));
+  if (!matches.length) return {state:'running'};
+  const turn = matches[0];
+  if (matches.length!==1 || (expectedTurn && expectedTurn!==turn.id) ||
+      turn.items.filter(i=>i.type==='userMessage').length!==1) {
+    return {state:'ambiguous',errorText:'同轮包含其他输入或轮次不匹配，请核对原对话'};
+  }
+  const nativeTurnId = turn.id;
+  if (stillOpen(turn)) return {state:'running',nativeTurnId};
+  if (turn.status!=='completed') return {state:'failed',nativeTurnId,errorText:'Codex 轮次已中断或失败'};
+  const finals = turn.items.filter(i=>i.type==='agentMessage' && i.phase==='final_answer');
+  const text = finals[0]?.text?.trim();
+  if(!finals.length&&turn.items.some(i=>i.type==='imageGeneration'&&i.status==='completed'))
+    return {state:'candidate',nativeTurnId,immediateReplyText:''};
+  if (finals.length!==1 || !text || text.length>64000) {
+    return {state:'ambiguous',nativeTurnId,errorText:'没有唯一且完整的 Codex 最终回答'};
+  }
+  return {state:'candidate',nativeTurnId,immediateReplyText:text};
+}
+
+async function turns(client:Client,threadId:string,limit:number,itemsView='summary') {
+  const r=await client.call<{data:Turn[]}>('thread/turns/list',{threadId,limit,itemsView,sortDirection:'desc'});
+  return r.data;
+}
+
+async function collect(client:Client,threadId:string,id:string,turnId?:string,nativeOutput=false) {
+  const recent=await turns(client,threadId,5);
+  const result=matchCodexTurn(recent,id,turnId);
+  if (result.state!=='candidate') return result;
+  // Summary text can be truncated. Hydrate only the current matching page.
+  const count=recent.findIndex(t=>t.id===result.nativeTurnId)+1;
+  const full=await turns(client,threadId,count,'full');
+  const exact=matchCodexTurn(full,id,result.nativeTurnId!);
+  if(exact.state!=='candidate')return exact;
+  const item=full.find(t=>t.id===exact.nativeTurnId)!;
+  const {body,uploads}=await codexOutputs(item.items,exact.immediateReplyText??'',async itemId=>{
+    const image=await client.call<{result:string}>('thread/images/read',{threadId,turnId:item.id,itemId,index:0});
+    return image.result;
+  },nativeOutput);
+  return {...exact,immediateReplyText:body,uploads};
+}
+
+export async function recoverCodex(binary:string,threadId:string,id:string,nativeOutput=false):Promise<ReconcileResult> {
+  const client=codexClient(binary);
+  try {
+    await client.initialize();
+    if(!await currentThread(client,threadId))return {state:'unknown_submit'};
+    const result=await collect(client,threadId,id,undefined,nativeOutput);
+    return {state:result.state,replyText:result.immediateReplyText,uploads:result.uploads,errorText:result.errorText,nativeTurnId:result.nativeTurnId};
+  } catch { return {state:'unknown_submit'}; }
+  finally { await client.close(); }
+}
+
+export class CodexRun {
+  private readonly readTimeoutMs?:number;
+  constructor(readTimeoutMs?:number){this.readTimeoutMs=readTimeoutMs;}
+  private stopped=false;
+  private client?:Client;
+  private ownedTurn?:string;
+  private queuedId?:string;
+  private threadId='';
+  private started=false;
+
+  async cancel() {
+    this.stopped=true;
+    const client=this.client;
+    if (!this.started) return {cancelled:true,detail:'已取消未发送的任务'};
+    if (client) {
+      try {
+        if (this.ownedTurn) {
+          await client.call('turn/interrupt',{threadId:this.threadId,turnId:this.ownedTurn});
+          return {cancelled:true,detail:'已请求停止本次轮次'};
+        }
+        if (this.queuedId) {
+          await client.call('thread/queue/delete',{threadId:this.threadId,queuedSubmissionId:this.queuedId});
+          return {cancelled:true,detail:'已撤回队列项'};
+        }
+      } catch { /* Never interrupt a desktop-owned turn. */ }
+    }
+    return {cancelled:false,detail:'原窗口可能仍在运行，群内已停止接收'};
+  }
+
+  async submit(binary:string,input:SubmitDeliveryInput):Promise<SubmitDeliveryResult> {
+    const threadId=this.threadId=input.binding.nativeSessionId;
+    const clientUserMessageId='agent-chat-'+input.deliveryId;
+    const client=this.client=codexClient(binary,!input.outputDir);
+    const call=client.call;
+    let phase='连接';
+    try {
+      await client.initialize();
+      phase='核对原线程';
+      if(!await currentThread(client,threadId,input.binding.projectPath)){
+        return {state:'failed',errorText:'当前账号下找不到对应项目的原始线程，请重新发现，未发送'};
+      }
+      const {thread}=await call<{thread:CodexThread}>('thread/read',{threadId});
+      if (thread.id!==threadId || thread.parentThreadId || thread.ephemeral) throw Error('Thread mismatch');
+      const queue=await call<{data:unknown[]}>('thread/queue/list',{threadId,limit:1});
+      const last=await turns(client,threadId,1,'notLoaded');
+      if (queue.data.length || (last[0] && stillOpen(last[0])) || thread.status?.type==='active') {
+        return {state:'failed',errorText:'原线程已有排队或执行中的任务，本次未发送，请等空闲后再试'};
+      }
+      if (this.stopped) return {state:'cancelled'};
+      phase='恢复';
+      let desktop=false;
+      try {
+        const resumed=await call<{thread:CodexThread;sandbox:{type:string}}>('thread/resume',{
+          threadId,excludeTurns:true,approvalPolicy:'never',sandbox:'read-only',
+          config:{'features.shell_tool':false,'features.multi_agent':false,web_search:'disabled'},
+        });
+        if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || resumed.sandbox?.type!=='readOnly') {
+          return {state:'failed',errorText:'无法确认原线程空闲及只读状态，未发送'};
+        }
+      } catch (e) {
+        if (!(e instanceof RpcError && /already has an active writer/i.test(e.message))) throw e;
+        desktop=true;
+      }
+      if (this.stopped || input.canSubmit?.()===false) return {state:'cancelled'};
+      const text=(input.outputDir?nativeHint(input.outputDir):discussionPrefix('codex',input.allowExports))+input.envelopeText;
+      const images=(input.files??[]).map(f=>({type:'image',url:f.uri}));
+      const params={threadId,clientUserMessageId,input:[{type:'text',text,text_elements:[]},...images]};
+      if(desktop && ((input.model && input.model!==thread.model)||(input.effort && input.effort!==thread.reasoningEffort))){
+        return {state:'failed',errorText:'桌面正持有该对话，无法覆盖模型。请选择跟随原会话或先在 Codex 中切换。'};
+      }
+      phase='提交';
+      this.started=true;
+      if (desktop) {
+        const {queuedSubmission:q}=await call<{queuedSubmission:{id:string;clientUserMessageId:string}}>('thread/queue/add',params);
+        if (!q.id || q.clientUserMessageId!==clientUserMessageId) throw Error('Missing queue receipt');
+        this.queuedId=q.id;
+      } else {
+        const r=await call<{turn:Turn}>('turn/start',{...params,model:input.model,effort:input.effort,approvalPolicy:'never',sandboxPolicy:input.outputDir?
+          {type:'workspaceWrite',writableRoots:[input.outputDir],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}:
+          {type:'readOnly',networkAccess:false}});
+        if (!r.turn.id) throw Error('Missing turn receipt');
+        this.ownedTurn=r.turn.id;
+      }
+      if (this.stopped) { await this.cancel(); return {state:'cancelled'}; }
+      input.onRunning?.(this.ownedTurn);
+      phase='回读';
+      const deadline=Date.now()+(this.readTimeoutMs??(input.outputDir?240000:90000));
+      do {
+        await client.waitForTurn(threadId,this.ownedTurn);
+        if (this.stopped) return {state:'cancelled'};
+        const result=await collect(client,threadId,clientUserMessageId,this.ownedTurn,!!input.outputDir);
+        if (result.state!=='running') return {...result,nativeRequestId:clientUserMessageId};
+      } while(Date.now()<deadline);
+      if(this.queuedId){
+        const queue=await call<{data:{id:string;clientUserMessageId?:string}[]}>('thread/queue/list',{threadId,limit:100});
+        if(queue.data.some(q=>q.id===this.queuedId&&q.clientUserMessageId===clientUserMessageId))
+          return {state:'queued_not_woken',nativeRequestId:clientUserMessageId,errorText:'Codex 已排队，尚未唤醒。等待原会话恢复，不要重复发送'};
+      }
+      throw Error('Timed out');
+    } catch (e) {
+      if (this.stopped) return {state:'cancelled'};
+      if (!this.started || (phase==='提交' && e instanceof RpcError && /no rollout found for thread id/i.test(e.message))) {
+        const missing=e instanceof RpcError && /no rollout found|not found|does not exist/i.test(e.message);
+        return {state:'failed',errorText:missing?'目标 Codex 线程不存在，未发送':'Codex '+phase+'失败，未发送。请检查本机版本和登录状态'};
+      }
+      return {state:'unknown_submit',nativeRequestId:clientUserMessageId,nativeTurnId:this.ownedTurn,
+        errorText:'Codex '+phase+'结果未确认，只对账，不重发'};
+    } finally { await client.close(); }
+  }
+}

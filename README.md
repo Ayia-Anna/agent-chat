@@ -1,0 +1,42 @@
+# Agent Chat
+
+> 0.2 试用版进展见[工作台与 Windows 桌面版使用说明](docs/workbench-0.2.md)。下文中的早期设计和差距表保留作对照。
+
+跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
+
+详细调研与产品设计文档见 [Agent-Chat.md](./Agent-Chat.md) 与 [Agent-Chat.html](./Agent-Chat.html)。
+
+当前安装、凭据、故障排查及实测范围见[第二轮联调记录](./docs/bridge-validation.md)。早期状态见[首期代码复核](./docs/first-release-review.md)。前端、主服务和插件需使用配套版本。
+
+**使用已有 Codex 桌面对话**　打开真实工作区的「成员库」，等待自动发现，按标题搜索带「桌面 · 自动唤醒」标记的会话。选择后邀请到当前群或带着选择建群。在群聊里点名并确认发送。房间服务负责投递及回读，Codex 路径不依赖手动启动 daemon、恢复助手或安装 MCP Hook。需保持 Codex 账户已登录。实测版本及忙闲限制见[桌面自动唤醒验收](./docs/bridge-validation.md#codex-桌面自动唤醒)。
+
+## 目录结构
+
+- `packages/shared`：共享领域类型、Windows / Git Bash / WSL / UNC 路径规范化、间接提示词注入隔离信封与 估算 2,000-token 上下文预算控制。
+- `packages/server`：本地 SQLite WAL 房间服务、多会话群聊调度器、MCP 服务端（兼容 MCP 2026-07-28 无状态调用与传统 stdio 握手）、加固 HTTP + Fetch SSE 接口，以及 Codex / Antigravity / OpenCode / 通用 ACP / Mock 适配器。
+- `packages/probes/m0-probe.mjs`：M0 只读与隔离目录本机探测脚本（输出 `docs/M0-probe-report.md`）。
+- `plugins/antigravity-agent-chat`：Antigravity 全局桥接插件脚手架（`plugin.json`、固定参数通知 Sidecar、`PreToolUse` / 防死循环 `Stop` Hook）。
+- `apps/web`：按第 15 节定稿 C 版视觉规范实现的 React + TypeScript + Vite 桌面工作台（群聊、成员库、审批中心、任务与结论、设置）。
+- `tests/contract.test.ts`：覆盖 T07、T08、T09、T11、T12、T17、T19–T22 核心不变量的自动化合约测试。
+
+## 快速开始
+
+建议使用 Node 24。安装工作区依赖后运行。无头端到端测试额外需要 Python、Playwright 和 Chrome。
+
+```powershell
+# 1. 运行前后端类型检查、合约测试和隔离的无头端到端测试
+npm run typecheck
+npm test
+npm run test:headless
+
+# 2. 运行 M0 本机只读/隔离探测（不读用户聊天、不调模型）
+npm run probe:m0
+
+# 3. 构建前端并启动本地房间服务（http://127.0.0.1:43120）
+npm run build:web
+npm run dev:server
+```
+
+新版群聊的项目分组、右栏邀请、模型设置和附件使用方法见[群聊工作台](docs/chat-layout.md)。
+
+**附件备份**　数据格式 v3 起，SQLite 保存附件索引。请同时保留数据库旁的 `.history` 目录、AI 专属交付目录和原生输出文件。移动或删除文件会影响下载和后续交接。参见[本地附件说明](docs/workbench-0.2.md#本地附件与跨成员交接)和[三端验收](docs/feature-audit.md#t33-本地路径优先与-ai-原文件交接)。

@@ -1,0 +1,12 @@
+{
+  "name": "@agent-chat/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@agent-chat/shared": "*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

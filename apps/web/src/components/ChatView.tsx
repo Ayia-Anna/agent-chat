@@ -1,0 +1,206 @@
+import { useCallback, useMemo, useEffect, useState } from 'react';
+import { type ApprovalRecord, type MessageRecord, type RoomMemberRecord } from '@agent-chat/shared';
+import { api, type RoomWithMembers } from '../api';
+import { MemberPanel, type Anchor } from './MemberPanel';
+import { Projects, People, ModelSettings } from './Rails';
+import { useRoomTimeline } from './useRoomTimeline';
+import { ChatComposer } from './ChatComposer';
+import { MessageActions } from './MessageActions';
+import { MessageTimeline } from './MessageTimeline';
+import { Icon } from './Icon';
+import { RoomSurface } from './RoomSurface';
+import { Budget, RoomDesk } from './RoomDesk';
+import { Operations } from './Operations';
+import { WorkspaceRail } from './WorkspaceRail';
+import { useChatDraft } from './useChatDraft';
+interface ChatViewProps {
+  requests: ApprovalRecord[];
+  rooms: RoomWithMembers[];
+  activeRoomId: string;
+  onSelectRoom: (roomId: string) => void;
+  onOpenInvite: () => void;
+  projects: string[];
+  workspaceMode: 'demo' | 'live';
+  onOpenCreateRoom: (project: string) => void;
+  highlightMessageId: string | null;
+  onClearHighlight: () => void;
+  refreshSignal: number;
+  onMutated: () => void;
+}
+
+export function ChatView(props: ChatViewProps) {
+  const {
+    rooms,
+    activeRoomId,
+    onSelectRoom,
+    onOpenInvite,
+    onOpenCreateRoom,
+    highlightMessageId,
+    onClearHighlight,
+    refreshSignal,
+    onMutated,
+  } = props;
+
+  const timeline = useRoomTimeline(
+    activeRoomId,
+    refreshSignal,
+    highlightMessageId,
+    onClearHighlight,
+    rooms.find((r) => r.id === activeRoomId),
+  );
+  const { room, members } = timeline;
+  const agentMembers = useMemo(() => members.filter((m) => m.memberType === 'agent'), [members]);
+
+  const [drawer, showDrawer] = useState('');
+
+  const state = useChatDraft(activeRoomId, timeline, agentMembers, onMutated);
+  const { drop, quote, insertMention, selectedTargets, setErrorMsg, addingBudget, handleBudgetPlus } = state;
+  const [inspectMember, setInspectMember] = useState<RoomMemberRecord | null>(null);
+  const [anchor, setAnchor] = useState<Anchor>({ x: 0, y: 0 });
+  const inspect = useCallback((m: RoomMemberRecord, pos: Anchor) => {
+    setAnchor(pos);
+    setInspectMember(m);
+    showDrawer('');
+  }, []);
+  const [actionMsg, setActionMsg] = useState<MessageRecord | null>(null);
+  const openMember = useCallback(
+    (id: string, x: number, y: number) => {
+      if (id === '__all__') return;
+      const seat = members.find((m) => m.memberId === id && !m.leftAt);
+      if (seat) inspect(seat, { x, y });
+      else setErrorMsg('该成员已离群');
+    },
+    [members, inspect, setErrorMsg],
+  );
+  useEffect(() => {
+    setActionMsg(null);
+    setInspectMember(null);
+  }, [activeRoomId]);
+  return (
+    <div className={'workspace chat-workspace ' + drawer}>
+      {drawer && <button className="rail-mask" aria-label="关闭侧栏" onClick={() => showDrawer('')} />}
+      <WorkspaceRail projects close={() => showDrawer('')}>
+        <Projects
+          names={props.projects}
+          rooms={rooms}
+          active={activeRoomId}
+          mode={props.workspaceMode}
+          refresh={onMutated}
+          select={(id) => {
+            onSelectRoom(id);
+            showDrawer('');
+          }}
+          create={(p) => {
+            onOpenCreateRoom(p);
+            showDrawer('');
+          }}
+        />
+      </WorkspaceRail>
+      <RoomSurface>
+        <header className="room-overview">
+          {room && room.id === activeRoomId && (
+            <>
+              <div className="room-heading">
+                <div className="room-context">
+                  <Icon name="folder" />
+                  <span title={room.projectName}>{room.projectName}</span>
+                  <Icon name="right" size={14} />
+                  <h1 title={room.name}>{room.name}</h1>
+                  <small data-status={room.status}>
+                    {{ active: '进行中', paused: '已暂停', stopped: '已停止' }[room.status]}
+                  </small>
+                </div>
+              </div>
+              {room.status === 'stopped' && (
+                <button className="btn-outline" onClick={() => api.resumeRoom(room.id).then(onMutated)}>
+                  开启新轮次
+                </button>
+              )}
+              <Budget key={room.id} room={room} busy={addingBudget} add={handleBudgetPlus} />
+            </>
+          )}
+        </header>
+        <section className="content-pane" {...drop}>
+          <nav className="rail-nav">
+            <button onClick={() => showDrawer('show-projects')}>☰ 项目</button>
+            <button onClick={() => showDrawer('show-people')}>群聊成员 ›</button>
+          </nav>
+          {!activeRoomId ? (
+            <div className="empty-chat">
+              <h2>还没有群聊</h2>
+              <button className="btn-primary" onClick={() => onOpenCreateRoom('默认项目')}>
+                ＋ 新建群聊
+              </button>
+            </div>
+          ) : (
+            <>
+              <MessageTimeline
+                timeline={timeline}
+                quote={quote}
+                setActionMsg={setActionMsg}
+                openMember={openMember}
+                onMutated={onMutated}
+                setErrorMsg={setErrorMsg}
+              />
+              <ChatComposer state={state} openMember={openMember} />
+            </>
+          )}
+        </section>
+        <aside className="sidebar people">
+          <People
+            key={activeRoomId}
+            room={activeRoomId}
+            members={agentMembers}
+            targets={selectedTargets}
+            mode={props.workspaceMode}
+            toggle={(id) => insertMention(id)}
+            directory={onOpenInvite}
+            refresh={onMutated}
+            inspect={inspect}
+          >
+            {room && (
+              <Operations key={room.id} room={room.id} refresh={props.refreshSignal} changed={onMutated} />
+            )}
+          </People>
+          {room && room.id === activeRoomId && (
+            <div className="desk" aria-label="本群审批与任务">
+              <RoomDesk
+                key={room.id}
+                room={room}
+                requests={props.requests}
+                refresh={refreshSignal}
+                changed={onMutated}
+              />
+            </div>
+          )}
+        </aside>
+      </RoomSurface>
+
+      {inspectMember && room && (
+        <MemberPanel
+          live={room.mode === 'live'}
+          seat={inspectMember}
+          anchor={anchor}
+          close={() => setInspectMember(null)}
+          refresh={onMutated}
+          modelTab={
+            <ModelSettings seat={inspectMember} done={() => setInspectMember(null)} refresh={onMutated} />
+          }
+        />
+      )}
+
+      {actionMsg && room && (
+        <MessageActions
+          key={actionMsg.id}
+          actionMsg={actionMsg}
+          room={room}
+          rooms={rooms}
+          agentMembers={agentMembers}
+          close={() => setActionMsg(null)}
+          onMutated={onMutated}
+          onSelectRoom={onSelectRoom}
+        />
+      )}
+    </div>
+  );
+}

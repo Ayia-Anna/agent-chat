@@ -1,0 +1,7 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agent-chat-bridge",
+  "displayName": "Agent Chat Bridge",
+  "version": "0.1.0",
+  "description": "将当前 Antigravity 对话以受控、可撤销的方式接入本地 Agent Chat 协作房间（支持 MCP 收发、Hook 身份绑定与 Sidecar 定向通知）。"
+}

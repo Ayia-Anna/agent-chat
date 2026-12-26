@@ -1,0 +1,9 @@
+{
+  "display_name": "Agent Chat Delivery Sidecar",
+  "description": "从本地 Agent Chat 服务领取已授权的单次投递，使用固定参数通知目标 Antigravity 对话调用 room_read 领取正文（不在命令行拼接聊天正文）。",
+  "command": "node",
+  "args": [
+    "bridge-sidecar.mjs"
+  ],
+  "restart_policy": "on-failure"
+}

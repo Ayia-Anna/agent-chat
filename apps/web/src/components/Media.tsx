@@ -1,0 +1,135 @@
+import { useState, useEffect, useRef } from 'react';
+import type { Attachment } from '@agent-chat/shared';
+import { fileBlob } from '../api';
+
+export function encodeFile(file: File) {
+  return new Promise<{ name: string; data: string }>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, data: String(reader.result).split(',')[1] });
+    reader.onerror = () => reject(Error('无法读取 ' + file.name));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Rebuild a geometry-only SVG. Never mount model XML or follow embedded URLs.
+async function geometryPreview(blob: Blob) {
+  const xml = await blob.text();
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error();
+  const ns = 'http://www.w3.org/2000/svg';
+  const doc = new DOMParser().parseFromString(xml, 'image/svg+xml');
+  if (doc.documentElement.localName !== 'svg' || doc.getElementsByTagName('*').length > 1500) throw Error();
+  function copy(el: Element, depth: number): Element {
+    if (
+      depth > 20 ||
+      el.namespaceURI !== ns ||
+      !/^(svg|g|rect|circle|ellipse|path|line|polygon|polyline)$/.test(el.localName)
+    )
+      throw Error();
+    const fresh = document.createElementNS(ns, el.localName);
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name === 'xmlns') continue;
+      if (
+        !/^(viewBox|width|height|fill|fill-rule|stroke|stroke-width|stroke-linejoin|stroke-linecap|opacity|x|y|x1|y1|x2|y2|r|rx|ry|cx|cy|points|d|transform)$/.test(
+          attr.name,
+        ) ||
+        !/^[a-zA-Z0-9., #()+\s-]+$/.test(attr.value) ||
+        /url/i.test(attr.value)
+      )
+        throw Error();
+      fresh.setAttribute(attr.name, attr.value);
+    }
+    for (const child of Array.from(el.children)) fresh.append(copy(child, depth + 1));
+    return fresh;
+  }
+  const root = copy(doc.documentElement, 0);
+  return new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' });
+}
+
+export function Media({ file }: { file: Attachment }) {
+  // Share only an in-flight fetch, never retain a global cache of attachment bodies.
+  const pending = useRef<Promise<Blob> | null>(null);
+  function load() {
+    return (pending.current ??= fileBlob(file.id).finally(() => {
+      pending.current = null;
+    }));
+  }
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState(false);
+  const [copied, setCopied] = useState('');
+  async function copyPath() {
+    if (!file.path) return;
+    try {
+      await navigator.clipboard.writeText(file.path);
+      setCopied('已复制');
+    } catch {
+      setCopied('无法复制');
+    }
+  }
+  const ref = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const svg = file.size <= 512 * 1024 && file.name.toLowerCase().endsWith('.svg');
+  const image = svg || file.mime.startsWith('image/'),
+    video = file.mime.startsWith('video/');
+  useEffect(() => {
+    if (!image && !video) return;
+    let alive = true,
+      src = '';
+    const watcher = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      watcher.disconnect();
+      load()
+        .then((blob) => (svg ? geometryPreview(blob) : blob))
+        .then((blob) => {
+          if (alive) setUrl((src = URL.createObjectURL(blob)));
+        })
+        .catch(() => setError(true));
+    });
+    watcher.observe(ref.current!);
+    return () => {
+      alive = false;
+      watcher.disconnect();
+      if (src) URL.revokeObjectURL(src);
+    };
+  }, [file.id, image, video, svg]);
+  async function download() {
+    try {
+      const a = document.createElement('a');
+      a.href = (!svg && url) || URL.createObjectURL(await load());
+      a.download = file.name;
+      a.click();
+      if (svg || !url) setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch {
+      setError(true);
+    }
+  }
+  return (
+    <div className="media-item" ref={ref}>
+      {(video || image) && !error && (
+        <div className="preview">
+          {url &&
+            (image ? (
+              <button onClick={() => dialog.current?.showModal()}>
+                <img src={url} alt={file.name} onError={() => setError(true)} />
+              </button>
+            ) : (
+              <video src={url} controls preload="metadata" onError={() => setError(true)} />
+            ))}
+        </div>
+      )}
+      <button onClick={download} title={file.path}>
+        ↓ {file.name} · {Math.ceil(file.size / 1024)} KB
+      </button>
+      {file.path && (
+        <button title={file.path} onClick={copyPath} onBlur={() => setCopied('')}>
+          {copied || '复制路径'}
+        </button>
+      )}
+      {error && <small>无法预览，请尝试下载或检查原文件是否已移动或修改</small>}
+      {image && (
+        <dialog ref={dialog} onClick={() => dialog.current?.close()}>
+          {url && <img src={url} alt={file.name} />}
+        </dialog>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,73 @@
+param([string]$SigningThumbprint=$env:AGENT_CHAT_SIGNING_THUMBPRINT,
+  [string]$TimestampUrl=$env:AGENT_CHAT_TIMESTAMP_URL,[switch]$Release)
+$ErrorActionPreference='Stop'
+if($Release -and !$SigningThumbprint){throw 'Release requires a code signing certificate'}
+if($SigningThumbprint){
+  if($SigningThumbprint -notmatch '^[a-f0-9]{40}$' -or $TimestampUrl -notmatch '^https://'){throw 'Provide certificate thumbprint and HTTPS timestamp URL'}
+  $cert=Get-Item "Cert:\CurrentUser\My\$SigningThumbprint"
+  if(!$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)){throw 'Invalid signing certificate'}
+  $signTool=(Get-Command signtool.exe -ErrorAction Stop).Source
+}
+function Set-ReleaseSignature([string]$File){
+  if(!$SigningThumbprint){return}
+  & $signTool sign /sha1 $SigningThumbprint /tr $TimestampUrl /td SHA256 /fd SHA256 $File
+  if($LASTEXITCODE){throw 'Signing failed'}
+  & $signTool verify /pa $File
+  if($LASTEXITCODE){throw 'Signature verification failed'}
+}
+$root=(Resolve-Path "$PSScriptRoot/../..").Path
+Set-Location $root
+$cache="$root\.agent-chat-data\build"
+$out="$root\dist\windows"
+$bin="$cache\stage-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Force $bin,$out,"$bin\packages\server\src","$bin\apps\web" | Out-Null
+function Get-BuildInput($url,$file,$sha){
+  if(!(Test-Path -LiteralPath $file)){Invoke-WebRequest $url -OutFile $file}
+  if((Get-FileHash -LiteralPath $file).Hash -ne $sha){throw "Invalid SHA256 $file"}
+}
+Get-BuildInput 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3351.48/microsoft.web.webview2.1.0.3351.48.nupkg' "$cache\web.zip" 'AD98E9D951361E62B6EDC137273EC1787242C5C28539C1A101F98A1E07D060F9'
+Get-BuildInput 'https://nodejs.org/dist/v24.14.0/win-x64/node.exe' "$cache\node.exe" '63C259C81E5D472B5F11C8D506070130CB04A1ECF84B80377A34ED6EC9048088'
+if(!(Test-Path "$cache\NODE-LICENSE.txt")){Invoke-WebRequest https://raw.githubusercontent.com/nodejs/node/v24.14.0/LICENSE -OutFile "$cache\NODE-LICENSE.txt"}
+Expand-Archive "$cache\web.zip" "$cache\web" -Force
+Copy-Item "$cache\node.exe","$cache\NODE-LICENSE.txt","$cache\web\LICENSE.txt","$cache\web\NOTICE.txt","$cache\web\build\native\x64\WebView2Loader.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.Core.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.WinForms.dll" $bin
+Push-Location apps/web
+try{
+  node ../../node_modules/vite/bin/vite.js build
+  if($LASTEXITCODE){throw 'web build failed'}
+}finally{Pop-Location}
+Copy-Item apps/web/dist "$bin\apps\web" -Recurse
+Copy-Item plugins $bin -Recurse
+Copy-Item packages/server/src/adapters/codex-keeper.mjs "$bin\packages\server\src"
+Copy-Item packages/server/src/credentials.ts "$bin\packages\server\src"
+Set-Content "$bin\packages\server\src\cli.ts" "import './cli.mjs';" -Encoding utf8
+Set-Content "$bin\packages\server\package.json" '{"type":"module"}' -Encoding utf8
+node --input-type=module -e "import {build} from 'esbuild';await build({entryPoints:['packages/server/src/cli.ts'],platform:'node',bundle:true,format:'esm',target:'node24',outfile:process.argv[1]})" "$bin\packages\server\src\cli.mjs"
+if($LASTEXITCODE){throw 'service build failed'}
+$csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$flags=@('/nologo','/utf8output','/target:winexe','/platform:x64','/codepage:65001','/r:Microsoft.CSharp.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll')
+& $csc @flags /r:System.Web.Extensions.dll "/r:$bin\Microsoft.Web.WebView2.Core.dll" "/r:$bin\Microsoft.Web.WebView2.WinForms.dll" "/out:$bin\AgentChat.exe" "$PSScriptRoot\Desktop.cs"
+if($LASTEXITCODE){throw 'desktop build failed'}
+$provider=[System.Security.Cryptography.CspParameters]::new(24)
+$provider.KeyContainerName='AgentChat.LocalRelease.v1'
+$key=[System.Security.Cryptography.RSACryptoServiceProvider]::new(3072,$provider)
+$key.PersistKeyInCsp=$true
+$public=$key.ToXmlString($false)
+Set-Content "$cache\Keys.cs" ('static class Keys {public const string Public="'+$public+'";}') -Encoding utf8
+& $csc @flags "/out:$bin\Maintenance.exe" "$PSScriptRoot\Setup.cs" "$cache\Keys.cs"
+if($LASTEXITCODE){throw 'maintenance build failed'}
+Set-ReleaseSignature "$bin\AgentChat.exe"
+Set-ReleaseSignature "$bin\Maintenance.exe"
+$zip=$bin+'.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($bin,$zip)
+$bytes=[IO.File]::ReadAllBytes($zip)
+$sig=$key.SignData($bytes,'SHA256')
+$key.Dispose()
+$update="$out\AgentChat.acupdate"
+$stream=[IO.File]::Create($update)
+try{$stream.Write($sig,0,$sig.Length);$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
+& $csc @flags "/resource:$update,package" "/out:$out\AgentChat-Setup.exe" "$PSScriptRoot\Setup.cs" "$cache\Keys.cs"
+if($LASTEXITCODE){throw 'installer build failed'}
+Set-ReleaseSignature "$out\AgentChat-Setup.exe"
+Get-FileHash "$out\AgentChat-Setup.exe",$update
+Write-Output $bin
+

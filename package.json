@@ -1,0 +1,29 @@
+{
+  "name": "agent-chat",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Agent Chat — 跨 AI 编程工具的本地对话协作与多会话群聊平台",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "node packages/server/src/cli.ts server",
+    "dev:web": "npm --workspace @agent-chat/web run dev",
+    "build:windows": "pwsh -NoProfile -File apps/desktop/build.ps1",
+    "test:windows": "python -X utf8 tests/desktop-smoke.py",
+    "build:web": "npm --workspace @agent-chat/web run build",
+    "probe:m0": "node packages/probes/m0-probe.mjs",
+    "mcp": "node packages/server/src/cli.ts mcp",
+    "test": "node --import ./tests/isolated-env.mjs --test tests/*.test.ts",
+    "typecheck": "tsc -p tsconfig.base.json --noEmit && tsc -p apps/web --noEmit",
+    "test:headless": "python -X utf8 tests/headless.py"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

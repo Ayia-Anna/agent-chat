@@ -1,0 +1,22 @@
+{
+  "agent-chat-identity": {
+    "PreToolUse": [
+      {
+        "matcher": "^(write_file|call_mcp_tool|.*room_.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/correlate-hook.mjs pre-tool"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/correlate-hook.mjs stop"
+      }
+    ],
+    "enabled": true
+  }
+}
