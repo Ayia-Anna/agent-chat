@@ -75,15 +75,13 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
   const [manager,setManager]=useState(!!seat.isManager);
   const [scope,setScope]=useState(seat.toolScope??'collaborate');
   const [allow,permit]=useState(seat.allowExports!==false);
-  const [grants,setGrants]=useState(seat.autoApprove??[]);
+  const [native,setNative]=useState(seat.allowNativeOutput);
+  const [activeGrants,setGrants]=useState(seat.autoApprove??[]);
   const options=[['task.write','写入隔离工作树','仅限房主提交的任务草案和指定文件']];
-  if(seat.product==='antigravity')options.unshift(['native_output','原会话新建文件并回传','仅本轮专属目录的 write_file。覆盖、命令和其他路径不自动允许。']);
-  if(['codex','opencode'].includes(seat.product))options.unshift(['native_output','原生生图与文件生成','仅在发送时勾选原生产物后生效']);
   if(['kimi-code','deepseek-harness'].includes(seat.product))options.push(
     ['acp.read','读取文件','ACP 标记为读取的工具'],
     ['acp.edit','编辑文件','允许修改原会话可访问的文件'],
     ['acp.execute','执行命令','允许在原会话环境执行命令，有较高风险']);
-  const activeGrants=grants.filter(k=>allow||k!=='native_output');
   const [error,report]=useState('');
   const [busy,setBusy]=useState(false);
   const ref=useRef<HTMLDivElement>(null);
@@ -115,7 +113,9 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
       if(action==='remove')await api.removeMember(seat.roomId,seat.memberId);
       else await api.updateMember(seat.roomId,seat.memberId,action==='pause'?{paused:!seat.paused}:{
         isManager:manager!==!!seat.isManager?manager:undefined,
-        displayName:name.trim(),avatar:avatar!==seat.avatar?avatar:undefined,toolScope:scope,allowExports:allow,autoApprove:seat.memberType==='agent'&&(added.length||activeGrants.length!==(seat.autoApprove?.length??0))
+        displayName:name.trim(),avatar:avatar!==seat.avatar?avatar:undefined,toolScope:scope,allowExports:allow,
+        allowNativeOutput:native!==seat.allowNativeOutput?native:undefined,
+        autoApprove:seat.memberType==='agent'&&(added.length||activeGrants.length!==(seat.autoApprove?.length??0))
           ?activeGrants:undefined
       });
       refresh();close();
@@ -156,16 +156,22 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
           <option value="collaborate">读取群材料并可向其他成员提问</option>
         </select></label>
         <label className="allow-exports"><input type="checkbox" checked={allow} onChange={e=>permit(e.target.checked)}/>允许回传附件</label>
-        {live&&seat.autoApprove?.includes('native_output')&&!activeGrants.includes('native_output')&&
-          <small>保存后会取消本群该成员正在自动执行的原生产物请求。已写入的文件不会删除，原窗口已开始的操作可能继续。</small>}
+        {native!==undefined&&<>
+          <label className="allow-exports"><input type="checkbox" disabled={!allow} checked={allow&&native}
+            onChange={e=>setNative(e.target.checked)}/>允许原生生成文件和图片</label>
+          <small>{!allow?'需先开启附件回传。':seat.product==='antigravity'
+            ?'可按原应用权限修改项目。专属目录中的 write_file 新文件自动回传。'
+            :'点名后可直接新建文件或调用原生生图并回传，可能消耗生图额度。'}</small>
+          {live&&seat.allowExports&&seat.allowNativeOutput&&(!allow||!native)&&
+            <small>保存后将取消该成员正在进行的生成请求。已写入的文件会保留，原应用可能仍在运行。</small>}
+        </>}
         <section className="auto-policy">
           <header><strong>自动允许</strong><button onClick={()=>setGrants([])} disabled={!activeGrants.length}>全部改为手动</button></header>
           {options.map(([key,title,note])=>{
-            const blocked=key==='native_output'&&!allow;
             return <label key={key}>
-              <span>{title}<small>{blocked?'请先开启附件回传':note}</small></span>
-              <input type="checkbox" role="switch" aria-label={title} disabled={blocked} checked={activeGrants.includes(key)}
-                onChange={e=>setGrants(e.target.checked?[...grants,key]:grants.filter(k=>k!==key))}/>
+              <span>{title}<small>{note}</small></span>
+              <input type="checkbox" role="switch" aria-label={title} checked={activeGrants.includes(key)}
+                onChange={e=>setGrants(e.target.checked?[...activeGrants,key]:activeGrants.filter(k=>k!==key))}/>
             </label>
           })}
           <p>仅对本群此会话的新请求生效。关闭时逐次审批，原应用授权保持不变。{!live&&'演示区仅模拟设置。'}</p>

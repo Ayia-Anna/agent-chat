@@ -81,8 +81,7 @@ export async function startCodexSession(client: Client, input: {
     thread: CodexThread; runtimeWorkspaceRoots: string[]; model: string; reasoningEffort?: string;
   }>('thread/start', {
     projectId, cwd, runtimeWorkspaceRoots: roots, model, ephemeral: false,
-    approvalPolicy: 'never', sandbox: 'read-only',
-    config: { model_reasoning_effort: effort, 'features.shell_tool': false, 'features.multi_agent': false, web_search: 'disabled' },
+    config: { model_reasoning_effort: effort },
   });
   const { thread } = result;
   if (!thread?.id || thread.ephemeral || thread.parentThreadId || thread.projectId !== projectId ||

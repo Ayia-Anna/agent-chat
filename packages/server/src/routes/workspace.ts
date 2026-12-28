@@ -272,7 +272,7 @@ export async function workspaceRoute({
     const [, roomId, memberId] = singleMemberMatch.map(decodeURIComponent);
     const body = await readJsonBody(req);
     if (
-      ['muted', 'paused', 'canWrite', 'allowExports', 'isManager'].some(
+      ['muted', 'paused', 'canWrite', 'allowExports', 'allowNativeOutput', 'isManager'].some(
         (key) => key in body && typeof body[key] !== 'boolean',
       )
     ) {
@@ -285,6 +285,7 @@ export async function workspaceRoute({
       avatar: body.avatar as string | undefined,
       toolScope: body.toolScope as string | undefined,
       allowExports: body.allowExports as boolean | undefined,
+      allowNativeOutput: body.allowNativeOutput as boolean | undefined,
       displayName: body.displayName !== undefined ? String(body.displayName) : undefined,
       roleNote: body.roleNote !== undefined ? String(body.roleNote) : undefined,
       muted: body.muted !== undefined ? Boolean(body.muted) : undefined,

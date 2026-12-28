@@ -144,7 +144,8 @@ async function collect(client:Client,threadId:string,id:string,turnId?:string,na
   const exact=matchCodexTurn(full,id,result.nativeTurnId!);
   if(exact.state!=='candidate')return exact;
   const item=full.find(t=>t.id===exact.nativeTurnId)!;
-  const {body,uploads}=await codexOutputs(item.items,exact.immediateReplyText??'',async itemId=>{
+  // Without the native permission, accept only explicit ac-file attachments.
+  const {body,uploads}=await codexOutputs(nativeOutput?item.items:[],exact.immediateReplyText??'',async itemId=>{
     const image=await client.call<{result:string}>('thread/images/read',{threadId,turnId:item.id,itemId,index:0});
     return image.result;
   },nativeOutput);
@@ -223,12 +224,12 @@ export class CodexRun {
       let desktop=false;
       try {
         const resumed=await call<{thread:CodexThread;sandbox:{type:string};runtimeWorkspaceRoots?:string[]}>('thread/resume',{
-          threadId,excludeTurns:true,approvalPolicy:'never',sandbox:'read-only',
-          runtimeWorkspaceRoots: receipt?.roots,
-          config:{'features.shell_tool':false,'features.multi_agent':false,web_search:'disabled'},
+          threadId,excludeTurns:true,runtimeWorkspaceRoots:receipt?.roots,
+          // Owner-authorized work inherits Codex's own sandbox and tool settings.
+          ...(input.outputDir ? {} : {sandbox:'read-only',approvalPolicy:'never'}),
         });
-        if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || resumed.sandbox?.type!=='readOnly') {
-          return {state:'failed',errorText:'无法确认原线程空闲及只读状态，未发送'};
+        if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || (!input.outputDir && resumed.sandbox?.type!=='readOnly')) {
+          return {state:'failed',errorText:'无法确认原线程状态，未发送'};
         }
         if (receipt && (resumed.thread.projectId !== receipt.projectId || !resumed.thread.cwd ||
             folderSetKey([resumed.thread.cwd]) !== folderSetKey([receipt.roots[0]]) ||
@@ -254,9 +255,8 @@ export class CodexRun {
         if (!q.id || q.clientUserMessageId!==clientUserMessageId) throw Error('Missing queue receipt');
         this.queuedId=q.id;
       } else {
-        const r=await call<{turn:Turn}>('turn/start',{...params,model:input.model,effort:input.effort,approvalPolicy:'never',sandboxPolicy:input.outputDir?
-          {type:'workspaceWrite',writableRoots:[input.outputDir],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}:
-          {type:'readOnly',networkAccess:false}});
+        const r=await call<{turn:Turn}>('turn/start',{...params,model:input.model,effort:input.effort,
+          ...(input.outputDir ? {} : {approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false}})});
         if (!r.turn.id) throw Error('Missing turn receipt');
         this.ownedTurn=r.turn.id;
       }

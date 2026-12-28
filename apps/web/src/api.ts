@@ -125,7 +125,7 @@ export const api = {
       idempotencyKey: string;
       inlineFiles?:boolean;
       attachments?:{name:string;data:string}[];
-      confirmedPreview?: boolean;nativeOutput?:boolean;inline?:boolean;mentions?:import('@agent-chat/shared').MentionToken[];
+      inline?:boolean;mentions?:import('@agent-chat/shared').MentionToken[];
     },
   ) =>
     apiFetch<{ ok: boolean; message?: MessageRecord; error?: string; shortfall?: number; warnings?: string[] }>(
@@ -162,7 +162,7 @@ export const api = {
   sessionRules:(seat:RoomMemberRecord,blocked?:boolean)=>apiFetch<{blocked:boolean;external:boolean}>(
     '/v1/rooms/'+seat.roomId+'/members/'+seat.memberId+'/opencode-rules',
     blocked===undefined?undefined:{method:'PATCH',body:JSON.stringify({blocked,confirmed:true})}),
-  updateMember: (roomId: string, memberId: string, patch: { displayName?: string; paused?: boolean; muted?: boolean;avatar?:string;toolScope?:string;isManager?:boolean;allowExports?:boolean;autoApprove?:string[] }) =>
+  updateMember: (roomId: string, memberId: string, patch: { displayName?: string; paused?: boolean; muted?: boolean;avatar?:string;toolScope?:string;isManager?:boolean;allowExports?:boolean;allowNativeOutput?:boolean;autoApprove?:string[] }) =>
     apiFetch(`/v1/rooms/${roomId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   removeMember: (roomId: string, memberId: string) =>
     apiFetch<{ ok: boolean; cancelledDeliveries: number; openTaskCount: number }>(

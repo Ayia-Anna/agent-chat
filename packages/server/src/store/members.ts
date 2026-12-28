@@ -200,6 +200,7 @@ export function updateMember(
     isManager: boolean;
     toolScope: string;
     allowExports: boolean;
+    allowNativeOutput: boolean;
     autoApprove: string[];
     canWrite: boolean;
     onlineState: OnlineState;
@@ -208,10 +209,12 @@ export function updateMember(
   return this.transaction(() => {
     const cur = this.getMember(memberId);
     if (!cur || cur.roomId !== roomId || cur.leftAt) return null;
+    if (patch.allowNativeOutput !== undefined &&
+        (cur.allowNativeOutput === undefined || typeof patch.allowNativeOutput !== 'boolean'))
+      throw new RangeError('该成员不支持原生生成文件和图片');
     if (patch.autoApprove !== undefined) {
       const allowed = ['task.write'];
       if (cur.product === 'antigravity') allowed.push('host_model');
-      if (['codex', 'opencode', 'antigravity'].includes(cur.product)) allowed.push('native_output');
       if (cur.product === 'kimi-code' || cur.product === 'deepseek-harness')
         allowed.push('acp.read', 'acp.edit', 'acp.execute');
       if (
@@ -224,17 +227,6 @@ export function updateMember(
       this.db
         .prepare('UPDATE members SET auto_approve=?,approval_epoch=? WHERE member_id=? AND room_id=?')
         .run(JSON.stringify([...new Set(patch.autoApprove)]), cur.bindingEpoch ?? null, memberId, roomId);
-    }
-    if (
-      !(patch.allowExports ?? cur.allowExports) &&
-      (patch.autoApprove ?? cur.autoApprove)?.includes('native_output')
-    ) {
-      this.db
-        .prepare('UPDATE members SET auto_approve=? WHERE member_id=?')
-        .run(
-          JSON.stringify((patch.autoApprove ?? cur.autoApprove ?? []).filter((k) => k !== 'native_output')),
-          memberId,
-        );
     }
     const scope = patch.toolScope ?? cur.toolScope!;
     if (!['reply', 'read', 'collaborate'].includes(scope)) throw new RangeError('无效工具权限');
@@ -273,13 +265,14 @@ export function updateMember(
     this.db
       .prepare(
         `UPDATE members
-           SET avatar=?, tool_scope=?, allow_exports=?, display_name = ?, role_note = ?, muted = ?, paused = ?, can_write = ?, online_state = ?
+           SET avatar=?, tool_scope=?, allow_exports=?, allow_native_output=?, display_name = ?, role_note = ?, muted = ?, paused = ?, can_write = ?, online_state = ?
            WHERE member_id = ? AND room_id = ?`,
       )
       .run(
         avatar,
         scope,
         (patch.allowExports ?? cur.allowExports) ? 1 : 0,
+        (patch.allowNativeOutput ?? cur.allowNativeOutput) ? 1 : 0,
         patch.displayName ?? cur.displayName,
         patch.roleNote ?? cur.roleNote,
         (patch.muted ?? cur.muted) ? 1 : 0,
@@ -292,27 +285,20 @@ export function updateMember(
     const updated = this.getMember(memberId)!;
     if (cur.autoApprove?.includes('host_model') && !updated.autoApprove?.includes('host_model'))
       this.revokeHosting(memberId, true);
-    const withdrawPolicy =
-      cur.autoApprove?.includes('native_output') && !updated.autoApprove?.includes('native_output');
-    if (withdrawPolicy || (cur.allowExports && !updated.allowExports)) {
-      // Re-enabling a grant later must never resurrect this delivery.
+    if (cur.allowExports && cur.allowNativeOutput && (!updated.allowExports || !updated.allowNativeOutput)) {
+      // Also withdraw reserved seats that have not reached their turn yet.
       const revoked = this.db
         .prepare(
           `SELECT d.id FROM deliveries d
-          JOIN native_requests n ON n.message_id=d.message_id
-          LEFT JOIN delivery_approvals da ON da.delivery_id=d.id
-          LEFT JOIN approvals a ON a.id=da.approval_id
-          WHERE d.target_member_id=? AND d.room_id=? AND (?=0 OR a.resolved_by='policy')
+          JOIN native_targets n ON n.message_id=d.message_id AND n.member_id=d.target_member_id
+          WHERE d.target_member_id=? AND d.room_id=?
           AND d.state IN ('pending','submitting','waiting_approval','queued_not_woken','running','accepted','unknown_submit','candidate','ambiguous')`,
         )
-        .all(memberId, roomId, updated.allowExports ? 1 : 0);
+        .all(memberId, roomId);
+      this.db.prepare(`DELETE FROM native_targets WHERE member_id=? AND message_id IN (
+        SELECT m.id FROM messages m JOIN round_members rm ON rm.round_id=m.round_id
+        WHERE rm.member_id=? AND rm.status='reserved')`).run(memberId,memberId);
       for (const row of revoked) {
-        this.db
-          .prepare(
-            `UPDATE approvals SET status='denied',resolved_at=?,resolution_note='native_permission_revoked'
-            WHERE status='pending' AND id IN (SELECT approval_id FROM delivery_approvals WHERE delivery_id=?)`,
-          )
-          .run(nowIso(), row.id);
         this.updateDeliveryState(String(row.id), { state: 'cancelled', errorText: '原生产物权限已撤销' });
       }
     }
@@ -395,6 +381,8 @@ function mapMember(r: Record<string, unknown>): RoomMemberRecord {
     avatar: String(r.avatar),
     toolScope: r.tool_scope as RoomMemberRecord['toolScope'],
     allowExports: !!r.allow_exports,
+    allowNativeOutput: r.member_type === 'agent' && ['codex', 'opencode', 'antigravity'].includes(String(r.product))
+      ? !!r.allow_native_output : undefined,
     toolPermissionLabel: String(r.tool_permission_label),
     muted: Number(r.muted) === 1,
     paused: Number(r.paused) === 1,

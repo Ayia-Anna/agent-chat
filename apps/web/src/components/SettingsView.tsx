@@ -14,13 +14,18 @@ const STATUS_BADGE: Record<ConnectorStatusRecord['detectedStatus'], { text: stri
   mock_only: { text: '模拟模式', cls: '' },
 };
 
+export type SettingsSection = 'connectors' | 'prefs' | 'privacy' | 'context' | 'updates';
 interface SettingsViewProps {
+  section: SettingsSection;
+  setSection: (section: SettingsSection) => void;
+  updates: import('../useSoftwareUpdate').SoftwareUpdates;
   workspaceMode: 'demo' | 'live';
   onChangeWorkspaceMode: (m: 'demo' | 'live') => void;
   onMutated: () => void;
 }
 
 export function SettingsView({
+  section, setSection, updates,
   workspaceMode,
   onChangeWorkspaceMode,
   onMutated,
@@ -43,7 +48,6 @@ export function SettingsView({
       setStopReport((e as Error).message);
     }
   }
-  const [section, setSection] = useState<'connectors' | 'prefs' | 'privacy' | 'context' | 'updates'>('connectors');
   const [connectors, setConnectors] = useState<ConnectorStatusRecord[]>([]);
   const [probing, setProbing] = useState(true);
   const [exportData, setExportData] = useState<string | null>(null);
@@ -143,7 +147,7 @@ export function SettingsView({
         </div>
 
         <div className="sheet">
-          {section === 'updates' && <UpdateSettings />}
+          {section === 'updates' && <UpdateSettings updates={updates} />}
           {section !== 'updates' && notice && (
             <div className="risk-note" style={{ marginTop: 0 }}>
               {notice}

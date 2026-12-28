@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER = """
 import {openDatabase, RoomStore, AdapterRegistry, RoomScheduler, AgentChatMcpHandler,
         createHttpServer, seedDemoWorkspace} from './packages/server/src/index.ts';
+const fetchLocal = globalThis.fetch;
+globalThis.fetch = (url,...args) => String(url).startsWith('https://api.github.com/')
+  ? Promise.resolve(Response.json({tag_name:'v0.0.0',draft:false,prerelease:false}))
+  : fetchLocal(url,...args);
 const store = new RoomStore(openDatabase(':memory:'));
 seedDemoWorkspace(store);
 store.db.prepare(`INSERT INTO session_invites(request_id,room_id,fingerprint,state,created_at,product,revision)
@@ -160,16 +164,24 @@ def verify(url):
         page.locator(".person").filter(has_text="审查").locator("button").first.click()
         click("权限")
         panel=page.locator(".member-panel")
-        native=panel.get_by_role("switch",name="原生生图与文件生成")
+        native=panel.get_by_role("checkbox",name="允许原生生成文件和图片")
+        exports=panel.get_by_role("checkbox",name="允许回传附件")
+        expect(native).to_be_checked()
+        exports.uncheck()
+        expect(native).to_be_disabled()
         expect(native).not_to_be_checked()
-        native.check()
+        exports.check()
+        expect(native).to_be_checked()
+        native.uncheck()
         click("保存")
         expect(panel).to_have_count(0)
         page.locator(".person").filter(has_text="审查").locator("button").first.click()
         click("权限")
-        expect(native).to_be_checked()
-        click("全部改为手动")
         expect(native).not_to_be_checked()
+        native.check()
+        panel.get_by_role("switch",name="写入隔离工作树").check()
+        click("全部改为手动")
+        expect(native).to_be_checked()
         click("保存")
         expect(desk.locator(".room-requests details")).to_have_count(2)
         desk.locator(".room-requests summary").first.click()
@@ -353,6 +365,9 @@ def verify(url):
         updates=page.locator(".update-settings")
         current=json.loads((ROOT/'package.json').read_text())['version']
         expect(updates).to_contain_text("v"+current)
+        expect(updates).to_contain_text("当前版本高于")
+        notice=page.locator(".title-update")
+        expect(notice).to_have_count(0)
         update_requests=[]
         def update_fixture(route):
             req=route.request
@@ -368,6 +383,10 @@ def verify(url):
         expect(updates.locator('strong').filter(has_text='已验签')).to_be_visible()
         expect(updates.locator('img')).to_have_count(0)
         expect(updates).to_contain_text("v8.10.0")
+        expect(notice).to_be_visible()
+        click("群聊上下文")
+        notice.click()
+        expect(updates).to_be_visible()
         updates.get_by_role("button",name="一键更新并重启").click()
         expect(updates.get_by_role("alert")).to_contain_text("校验失败")
         assert update_requests==[dict(action="check"),dict(action="install",version="8.10.0")]
@@ -497,13 +516,14 @@ def verify(url):
         expect(page.locator(".member-panel header img")).to_be_visible()
         click("权限")
         page.locator(".member-panel select").select_option("reply")
-        page.locator(".member-panel input[type=checkbox]:not([role=switch])").uncheck()
+        exports.uncheck()
         click("保存")
         expect(page.locator(".person .seat-icon img")).to_be_visible()
         person.click()
         click("权限")
         expect(panel.locator("select")).to_have_value("reply")
-        expect(panel.locator("input[type=checkbox]:not([role=switch])")).not_to_be_checked()
+        expect(exports).not_to_be_checked()
+        expect(native).to_be_disabled()
         page.keyboard.press("Escape")
         expect(panel).to_have_count(0)
         # Fixed VP8 sample avoids depending on live canvas capture timing in headless Chrome.
@@ -594,9 +614,11 @@ def verify(url):
         page.set_viewport_size({"width":375,"height":720})
         assert copy_column()<column
         page.set_viewport_size({"width":1440,"height":950})
-        with page.expect_download() as download:
-            page.locator(".media-item button",has_text="示例.txt").click()
-        assert download.value.path().read_bytes()==b"test"
+        page.locator(".media-item button",has_text="示例.txt").click()
+        viewer=page.locator(".attachment-viewer")
+        expect(viewer.locator("code")).to_have_text("test")
+        page.keyboard.press("Escape")
+        expect(viewer).to_have_count(0)
         page.reload()
         enter_demo()
         page.locator(".room-item").filter(has_text="附件测试").click()
@@ -611,6 +633,45 @@ def verify(url):
         chat.press("Control+Enter")
         expect(page.locator('.preview img[alt="safe.svg"]')).to_be_visible()
         expect(page.locator(".media-item").last).to_contain_text("无法预览")
+        import io, zipfile
+        doc=io.BytesIO()
+        with zipfile.ZipFile(doc,'w') as z:
+            z.writestr("word/document.xml",'<w:document xmlns:w="urn:word"><w:p><w:t>Review document</w:t></w:p></w:document>')
+        paper=browser.new_page()
+        paper.set_content("<h1>Sample</h1>")
+        pdf=paper.pdf()
+        paper.close()
+        previews={
+          "方案.md":"# 方案正文\n\n**加粗**".encode(),
+          "字幕.csv":"时间,字幕\n00:01,第一句".encode(),
+          "版面.html":b"<h1>HTML Content</h1><script>document.body.innerHTML='bad'</script>",
+          "文档.docx":doc.getvalue(),"示例.pdf":pdf,"程序.exe":b"MZ"
+        }
+        page.locator(".pick input").set_input_files([{"name":name,"mimeType":"application/octet-stream","buffer":content} for name,content in previews.items()])
+        chat.press("Control+Enter")
+        for name in previews:
+            page.locator(".media-open",has_text=name).click()
+            if name.endswith(".exe"):
+                if page.evaluate("typeof window.chrome?.webview==='undefined'"):
+                    expect(viewer).to_contain_text("本地应用")
+                    page.keyboard.press("Escape")
+                continue
+            expect(viewer).to_be_visible()
+            if name.endswith(".md"):
+                expect(viewer.locator("h1")).to_have_text("方案正文")
+                viewer.get_by_text("源码",exact=True).click()
+                expect(viewer.locator("code")).to_contain_text("**加粗**")
+            if name.endswith(".csv"):
+                expect(viewer.locator("table")).to_contain_text("第一句")
+            if name.endswith(".html"):
+                expect(viewer.frame_locator("iframe").locator("h1")).to_have_text("HTML Content")
+            if name.endswith(".docx"):
+                expect(viewer.locator("article")).to_have_text("Review document")
+            if name.endswith(".pdf"):
+                expect(viewer.locator("canvas")).to_be_visible()
+                page.wait_for_function("document.querySelector('.attachment-viewer canvas')?.width>320")
+            page.keyboard.press("Escape")
+            expect(viewer).to_have_count(0)
         md = "**粗体**\n\n|a|b|\n|---|---|\n|1|2|\n\n```js\nconst x = 1\n```\n\n![pic](https://example.org/img) [x](javascript:alert) <img src=x>"
         chat.fill(md)
         click("Markdown 预览")
@@ -840,6 +901,38 @@ def verify(url):
             if button is not close:
                 page.keyboard.press("Tab")
         assert page.evaluate("commands.slice(-3)") == ["window:minimize","window:toggle","window:close"]
+        page.set_viewport_size({"width":1440,"height":950})
+        # Exercise both live composer actions against the in-memory demo fixture.
+        # Never forward a submission to an actual agent.
+        sent=[]
+        dialogs=[]
+        def live_composer(route):
+            if route.request.method=="POST":
+                sent.append(route.request.post_data_json)
+                route.fulfill(json={"ok":True})
+            else:
+                response=route.fetch()
+                data=response.json()
+                data["room"].update(mode="live",status="active",budgetRemaining=10)
+                route.fulfill(response=response,json=data)
+        page.route("**/v1/rooms/room_demo_render/messages*",live_composer)
+        page.on("dialog",lambda d:(dialogs.append(d.message),d.dismiss()))
+        with page.expect_response(lambda r:"/room_demo_render/messages?" in r.url):
+            page.locator(".room-row .room-item").filter(has_text="渲染管线优化").click()
+        for shortcut in (False,True):
+            chat.fill("")
+            chat.press_sequentially("@")
+            pop.locator("button").filter(has_text="审查").first.click()
+            page.keyboard.insert_text("请生成一张图片")
+            expect(page.locator(".composer")).not_to_contain_text("原生产物")
+            with page.expect_response(lambda r:r.url.endswith("/messages") and r.request.method=="POST"):
+                if shortcut:
+                    chat.press("Control+Enter")
+                else:
+                    page.locator(".composer-right .btn-primary").click()
+            expect(chat).to_have_text("")
+        assert not dialogs and len(sent)==2
+        assert all(r["inline"] and r["mentions"] and "confirmedPreview" not in r and "nativeOutput" not in r for r in sent)
         assert not errors, errors
         browser.close()
 

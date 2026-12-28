@@ -4,6 +4,9 @@ import manifest from '../../../package.json' with { type: 'json' };
 export const currentVersion = manifest.version;
 const releaseAPI = 'https://api.github.com/repos/Ayia-Anna/agent-chat/releases/latest';
 const stable = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+const checkInterval = 3 * 60 * 60_000;
+const retryInterval = 30 * 60_000;
+const installFreshness = 15 * 60_000;
 const busyMessage = '请先等待群聊投递完成并处理待审批请求，再更新。';
 type Asset = { name?: string; size?: number; state?: string; digest?: string; browser_download_url?: string };
 type Release = { tag_name?: string; draft?: boolean; prerelease?: boolean; body?: string; published_at?: string; assets?: Asset[] };
@@ -55,6 +58,7 @@ export class UpdateManager {
   private sha?: string;
   private deadline = 0;
   private checkedAt = 0;
+  private nextCheck = 0;
   private lastPoll = 0;
   private readonly lookup: typeof githubRelease;
   constructor(lookup = githubRelease, current = currentVersion) {
@@ -72,27 +76,46 @@ export class UpdateManager {
     this.state = {...this.state, phase:'failed', error};
   }
 
+  // All windows and the tray share one schedule. Manual checks bypass the cooldown.
+  checkIfDue() {
+    if (Date.now() >= this.nextCheck) return this.check();
+  }
+
   async check() {
     const {current, phase} = this.status();
     if (phase !== 'idle' && phase !== 'failed') return this.status();
-    this.state = {current, desktop:false, phase:'checking'};
+    this.state = {...this.state, phase:'checking', error:undefined};
     this.sha = undefined;
     try {
       const {sha, ...info} = parseRelease(await this.lookup(), current);
       this.checkedAt = Date.now();
+      this.nextCheck = this.checkedAt + checkInterval;
       this.sha = sha;
       this.state = {...this.state, ...info, phase:'idle'};
     } catch(e) {
+      this.nextCheck = Date.now() + retryInterval;
+      this.state = {current, desktop:false, phase:'failed'};
       this.fail(e instanceof Error && !(e instanceof SyntaxError) ? e.message : '无法读取 GitHub 版本信息。');
     }
     return this.status();
+  }
+
+  // A title-bar notice can stay visible for hours. Revalidate the same target
+  // before the route checks the current workload and queues an installation.
+  async refreshForInstall(version: unknown) {
+    const s = this.status();
+    if (s.desktop && s.relation === 'newer' && s.latest === version && this.sha &&
+        Date.now()-this.checkedAt > installFreshness) {
+      const refreshed = await this.check();
+      if (refreshed.error) throw new RangeError(refreshed.error);
+    }
   }
 
   install(version: unknown, busy: boolean) {
     const s = this.status();
     if (!s.desktop) throw new RangeError('请从开始菜单启动 Agent Chat 桌面版。');
     if (s.phase !== 'idle' && s.phase !== 'failed') throw new RangeError('更新正在进行。');
-    if (s.relation !== 'newer' || !this.sha || s.latest !== version || Date.now()-this.checkedAt > 15*60000)
+    if (s.relation !== 'newer' || !this.sha || s.latest !== version || Date.now()-this.checkedAt > installFreshness)
       throw new RangeError('请重新检查更新并确认版本。');
     if (busy) throw new RangeError(busyMessage);
     this.state = {...this.state, phase:'queued', error:undefined};

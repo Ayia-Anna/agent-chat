@@ -1,3 +1,5 @@
+import {useSoftwareUpdate} from './useSoftwareUpdate';
+import type {SettingsSection} from './components/SettingsView';
 import {TitleTools} from './components/TitleTools';
 import {WindowControls} from './components/WindowControls';
 import type { ApprovalRecord } from '@agent-chat/shared';
@@ -12,6 +14,8 @@ const SettingsView=lazy(()=>import('./components/SettingsView').then(m=>({defaul
 import {NavigationContext,type TabKey} from './components/WorkspaceRail';
 
 export function App() {
+  const updates = useSoftwareUpdate();
+  const [section, setSection] = useState<SettingsSection>('connectors');
   type Place={tab:TabKey;room:string};
   const [past,setPast]=useState<Place[]>([]);
   const [future,setFuture]=useState<Place[]>([]);
@@ -61,6 +65,7 @@ export function App() {
     setFuture(step<0?[...future,current]:step>0?future.slice(0,-1):[]);
     setHighlightMessageId(null);
     setActiveRoomId(room);
+    if (next === 'settings') setSection('connectors');
     setTab(next);
   }
   function move(step:-1|1){
@@ -180,6 +185,8 @@ export function App() {
           <span>AGENT CHAT</span>
         </div>
         <TitleTools back={past.length?()=>move(-1):undefined} forward={future.length?()=>move(1):undefined}
+          updateVersion={updates.state?.relation==='newer' ? updates.state.latest : undefined}
+          onUpdate={()=>{visit('settings');setSection('updates');}}
           tab={tab} connection={connection} live={workspaceMode==='live'}/>
         <WindowControls/>
       </header>
@@ -245,7 +252,7 @@ export function App() {
       )}
 
       {tab === 'settings' && (
-        <SettingsView key={workspaceMode}
+        <SettingsView key={workspaceMode} section={section} setSection={setSection} updates={updates}
           workspaceMode={workspaceMode}
           onChangeWorkspaceMode={switchWorkspace}
           onMutated={triggerRefresh}

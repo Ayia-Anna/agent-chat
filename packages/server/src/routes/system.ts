@@ -1,3 +1,4 @@
+import { fileBytes } from '../file-store.ts';
 import { settingsRoute } from '../settings-route.ts';
 import { seedDemoWorkspace } from '../seed.ts';
 import type { ProductId } from '@agent-chat/shared';
@@ -30,7 +31,11 @@ export async function systemRoute({
   if (pathname === '/v1/updates' && method === 'POST') {
     const b = await readJsonBody(req);
     if (b.action === 'check') sendJson(res, 200, await updates.check());
-    else if (b.action === 'install') {
+    else if (b.action === 'auto-check') {
+      void updates.checkIfDue();
+      sendJson(res, 200, updates.status());
+    } else if (b.action === 'install') {
+      await updates.refreshForInstall(b.version);
       const {active, approvals} = workload();
       sendJson(res, 202, updates.install(b.version, !!active || !!approvals));
     } else throw new RangeError('未知的更新操作');
@@ -38,6 +43,17 @@ export async function systemRoute({
   }
   if (pathname === '/v1/desktop' && method === 'POST') {
     const b = await readJsonBody(req);
+    if (b.action === 'attachment') {
+      if (!desktopOwner) {
+        sendJson(res,403,{error:'仅限当前桌面进程'});
+        return;
+      }
+      const id=String(b.outcome??'');
+      const file=store.db.prepare('SELECT path FROM message_files WHERE id=?').get(id);
+      if (!file || !fileBytes(store.db,id)) throw new RangeError('原附件已移动、修改或无法读取');
+      sendJson(res,200,{path:file.path});
+      return;
+    }
     if (b.action === 'stop') {
       if (b.confirmed !== true || !['live', 'demo'].includes(String(b.mode)))
         throw new RangeError('需要确认停止的工作区');
@@ -59,8 +75,10 @@ export async function systemRoute({
       sendJson(res, 403, {error:'仅限当前桌面进程'});
       return;
     }
-    if (b.action === 'desktop-poll') sendJson(res, 200, {...state, update: updates.poll(busy)});
-    else if (b.action === 'desktop-report') sendJson(res, 200, {allowed: updates.report(b.outcome, busy)});
+    if (b.action === 'desktop-poll') {
+      void updates.checkIfDue();
+      sendJson(res, 200, {...state, update: updates.poll(busy)});
+    } else if (b.action === 'desktop-report') sendJson(res, 200, {allowed: updates.report(b.outcome, busy)});
     else sendJson(res, 200, state);
     return;
   }

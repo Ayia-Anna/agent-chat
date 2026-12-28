@@ -192,7 +192,7 @@ export function discussionPrefix(product: string | undefined, allowExports?: boo
   if (product !== 'codex' && product !== 'opencode') return '';
   return (
     (product === 'codex'
-      ? '这是 Agent Chat 群聊的一轮讨论。回答当前问题，最终回答将直接发回群。本轮禁止写入、联网或执行其他任务。如提供群聊本地索引且需要回看，可用只读工具按索引查询群聊及对应成员的原生会话；否则不调用工具。\n'
-      : '') + (allowExports === false ? '' : outputHint + '\n')
+      ? '这是 Agent Chat 群聊的一轮讨论。回答当前问题，最终回答将直接发回群。本轮未开启原生生成。可查阅已授权的群附件，或按提供的群聊索引回看可见材料和对应成员的原生会话。\n'
+      : '本轮仅讨论，不使用原生生图或文件写入工具。\n') + (allowExports === false ? '' : outputHint + '\n')
   );
 }

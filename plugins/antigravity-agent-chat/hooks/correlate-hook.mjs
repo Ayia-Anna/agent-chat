@@ -34,11 +34,14 @@ try {
     if(p.toolCall?.name==='write_file'){
       const a=unpack(p.toolCall.args);
       const file=unpack(a?.Path);
-      // Only guard Agent Chat delivery paths. Silence would defer to the host,
-      // which may already allow writes to the workspace without asking.
+      // Delegate intentional edits to existing documents to the host. Only
+      // the first creation of a delivery file gets Agent Chat auto-approval.
       if(typeof file==='string'&&/(?:^|[\\/])AgentChat-del_[a-f0-9]{12}[\\/]/i.test(file)){
-        decision={decision:'deny',reason:'本次交付没有有效写入授权。请停止写入，不要换路径或工具。'};
-        if(p.conversationId&&(!p.rootConversationId||p.rootConversationId===p.conversationId)&&
+        decision={decision:'deny',reason:'本次交付没有有效的新建文件授权。'};
+        if((unpack(a.Overwrite)===true||unpack(a.Append)===true)&&
+            !/^(?:\\\\|\/\/)/.test(file)&&fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()){
+          decision={};
+        }else if(p.conversationId&&(!p.rootConversationId||p.rootConversationId===p.conversationId)&&
             [a.Overwrite,a.Append].every(v=>v===undefined||unpack(v)===false)&&a.ArtifactMetadata==null){
           const response=await localCall('hook','/v1/internal/hooks/antigravity',{
             conversationId:p.conversationId,rootConversationId:p.rootConversationId,toolName:'write_file',file

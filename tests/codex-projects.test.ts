@@ -108,9 +108,8 @@ test('Codex follows all cursors and matches only the full folder set regardless 
   assert.equal(session.effort, input.effort);
   assert.deepEqual(client.sent('thread/start'), [{
     projectId: 'exact', cwd: input.folders[0], runtimeWorkspaceRoots: input.folders,
-    model: input.model, ephemeral: false, approvalPolicy: 'never', sandbox: 'read-only',
-    config: { model_reasoning_effort: input.effort, 'features.shell_tool': false,
-      'features.multi_agent': false, web_search: 'disabled' },
+    model: input.model, ephemeral: false,
+    config: { model_reasoning_effort: input.effort },
   }]);
 });
 

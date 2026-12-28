@@ -97,6 +97,7 @@ export interface RoomMemberRecord {
   isManager?:boolean;
   toolScope?:'reply'|'read'|'collaborate';
   allowExports?:boolean;
+  allowNativeOutput?:boolean;
   autoApprove?:string[];
   toolPermissionLabel: string;
   muted: boolean;

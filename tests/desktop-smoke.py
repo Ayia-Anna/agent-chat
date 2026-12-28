@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as folder:
         inputs=[]
         for unit in [src,*more]:
             text=(root/'apps/desktop'/unit).read_text(encoding='utf8')
-            for name in ['LocalApplicationData','Programs','Startup']:
+            for name in ['LocalApplicationData','Programs','Startup','Windows']:
                 folder=tmp/name
                 folder.mkdir(exist_ok=True)
                 text=text.replace('Environment.GetFolderPath(Environment.SpecialFolder.'+name+')','@"'+str(folder)+'"')
@@ -294,8 +294,10 @@ with tempfile.TemporaryDirectory() as folder:
                 {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
             return json.load(urllib.request.urlopen(req,timeout=5))
         for _ in range(60):
-            if update_action()['desktop']: break
+            status=update_action()
+            if status['desktop'] and status.get('latest')==version: break
             time.sleep(.1)
+        assert status['desktop'] and status.get('relation')=='newer' and status['phase']=='idle',status
         if os.environ.get('AC_TEST_HEADLESS_UPDATES')=='1':
             from playwright.sync_api import sync_playwright,expect
             with sync_playwright() as pw:
@@ -303,11 +305,9 @@ with tempfile.TemporaryDirectory() as folder:
                 page=browser.new_page(viewport={"width":1280,"height":850})
                 page.route('**/v1/connectors?*',lambda route:route.fulfill(json=dict(connectors=[])))
                 page.goto(url)
-                page.locator(".rail-links button:visible").filter(has_text="设置").click()
-                page.locator('.room-item:visible').filter(has_text="检查更新").click()
+                page.get_by_role('button',name='查看新版本 v'+version).click()
                 pane=page.locator('.update-settings')
                 expect(pane).to_contain_text('v0.1.0')
-                pane.get_by_role('button',name="检查更新").click()
                 expect(pane).to_contain_text("Trial update")
                 expect(pane).to_contain_text('v'+version)
                 with page.expect_response(lambda r:r.url.endswith('/v1/updates') and r.request.method=='POST') as result:
@@ -315,7 +315,6 @@ with tempfile.TemporaryDirectory() as folder:
                 assert result.value.status==202
                 browser.close()
         else:
-            status=update_action(dict(action='check'))
             assert status['desktop'] and status['relation']=='newer' and status['latest']==version,status
             assert update_action(dict(action='install',version=version))['phase']=='queued'
         assert proc.wait(timeout=30)==0

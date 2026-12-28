@@ -24,7 +24,6 @@ export function ChatComposer({
     hiddenTarget,
     eligible,
     agentMembers,
-    native,
     resolvedTargetMembers,
     replyTo,
     setDraft,
@@ -46,8 +45,6 @@ export function ChatComposer({
     setComposing,
     errorMsg,
     shortfall,
-    canUseNative,
-    setNative,
     room,
     handlePauseToggle,
     handleStop,
@@ -76,7 +73,7 @@ export function ChatComposer({
       )}
       <div className="composer-targets">
         <DraftFiles files={files} setFiles={setFiles} sending={sending} />
-        {files.length > 0 && room?.mode === 'live' && !native && (
+        {files.length > 0 && room?.mode === 'live' && (
           <label
             className="native-toggle"
             title="默认按本地路径读取。如原会话无法访问，可勾选后随本条消息传入内容。Codex 支持图片，其他格式视宿主能力而定。"
@@ -94,8 +91,7 @@ export function ChatComposer({
           <small className="limited">点名对象超出引用范围</small>
         ) : eligible.length < agentMembers.length ? (
           <small className="scope-note">引用范围内 · {eligible.length} 位可见</small>
-        ) : !native &&
-          resolvedTargetMembers.some((m) => m.isManager && !selectedTargets.includes(m.memberId)) ? (
+        ) : resolvedTargetMembers.some((m) => m.isManager && !selectedTargets.includes(m.memberId)) ? (
           <small className="scope-note">管理员可主动参与</small>
         ) : null}
         {replyTo && (
@@ -202,17 +198,6 @@ export function ChatComposer({
 
       <div className="composer-footer">
         <div className="composer-tools">
-          {canUseNative && (
-            <label className="native-toggle" title="仅本轮，授权生图和新建文件，自动收取产物">
-              <input
-                type="checkbox"
-                checked={native}
-                disabled={sending}
-                onChange={(e) => setNative(e.target.checked)}
-              />
-              原生产物
-            </label>
-          )}
           {room?.status !== 'stopped' && (
             <>
               <button

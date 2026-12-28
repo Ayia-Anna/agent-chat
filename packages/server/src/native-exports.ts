@@ -6,9 +6,12 @@ import { Outputs } from './outputs.ts';
 import { MAX_BYTES, MAX_FILES, toolPath, type Upload } from './attachments.ts';
 import type { BindingRecord } from '@agent-chat/shared';
 
-// Only owner-confirmed output deliveries get a new, non-reusable drop folder.
+// Each permitted owner invitation gets a fresh, non-reusable output folder.
+export function dropRoot(binding: Pick<BindingRecord, 'product' | 'projectPath'>) {
+  return binding.product === 'opencode' || !binding.projectPath ? os.homedir() : binding.projectPath;
+}
 export function newDrop(binding: BindingRecord, delivery: string) {
-  const root = ['codex', 'antigravity'].includes(binding.product) ? binding.projectPath : os.homedir();
+  const root = dropRoot(binding);
   if (!path.isAbsolute(root) || root.startsWith('\\\\') || !/^del_[\da-f]{12}$/.test(delivery))
     throw Error('无效产物位置');
   const parent = path.join(fs.realpathSync.native(root), '.agent-chat-drops');
@@ -40,12 +43,25 @@ export function isDropFolder(root: string, id: string, folder: string) {
   );
 }
 
+// A conversation may finish without producing a file. Only remove an empty
+// delivery directory, never a file or the shared parent.
+export function removeEmptyDrop(binding: BindingRecord, id: string, folder: string) {
+  try {
+    if (!isDropFolder(fs.realpathSync.native(dropRoot(binding)), id, folder)) return false;
+    if (fs.readdirSync(folder).length) return false;
+    fs.rmdirSync(folder);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The desktop may already own the turn. Revoke creation rights on this one
 // disposable directory only. Never recurse, follow links, or edit project ACLs.
 export function sealDrop(binding: BindingRecord, id: string, folder: string) {
   try {
     if (!/^del_[a-f0-9]{12}$/.test(id) || !['codex', 'antigravity'].includes(binding.product)) return false;
-    const root = fs.realpathSync.native(binding.projectPath);
+    const root = fs.realpathSync.native(dropRoot(binding));
     if (!isDropFolder(root, id, folder)) return false;
     const stat = fs.lstatSync(folder);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
@@ -64,11 +80,7 @@ export function sealDrop(binding: BindingRecord, id: string, folder: string) {
 }
 
 export function nativeHint(folder: string) {
-  return (
-    'Agent Chat 房主本轮授权按当前问题使用原生生图及新建文件工具。原生生图只用内置生图工具，不用代码、SVG 或外部服务代替。若无工具请说明。新建文件只写入此专属目录的顶层：' +
-    folder +
-    ' 。目录不可写时立即停止，不要重试、换路径、修改权限或重建目录。不读取或改写已有文件，不执行其他任务，不使用 ac-file。在最终答复说明成果或失败原因。目录中的文件会自动发回本群，需要其他成员接手时可给出完整文件路径。\n'
-  );
+  return '这是 Agent Chat 群聊，请按房主要求和原会话权限完成任务。可查阅获准的材料，按要求在项目中创建或修改文件。需要自动回传时可将成果放在以下目录顶层：'+folder+'。其他位置的成果请给出完整路径。\n';
 }
 
 export function collectDrop(folder: string, base: Upload[] = [], registered?: ReadonlySet<string>) {
@@ -184,22 +196,22 @@ export function antigravityWrite(store: import('./store.ts').RoomStore, conversa
       seat.leftAt ||
       seat.paused ||
       !seat.allowExports ||
+      !seat.allowNativeOutput ||
       store.getRoom(del.roomId)?.status !== 'active' ||
       store.getConnectorConfig('antigravity', false)?.enabled === false
     )
       return false;
     const grant = store.db
       .prepare(
-        `SELECT a.resolved_by FROM native_folders f
+        `SELECT 1 FROM native_folders f
       JOIN reply_challenges c ON c.delivery_id=f.delivery_id
-      JOIN delivery_approvals da ON da.delivery_id=f.delivery_id JOIN approvals a ON a.id=da.approval_id
       JOIN deliveries d ON d.id=f.delivery_id JOIN rounds r ON r.id=d.round_id JOIN topics t ON t.id=r.topic_id
-      WHERE f.delivery_id=? AND f.folder=? AND a.status='allowed' AND a.tool_name='native_output'
+      JOIN native_targets n ON n.message_id=d.message_id AND n.member_id=d.target_member_id
+      WHERE f.delivery_id=? AND f.folder=?
       AND t.schedule_epoch=d.schedule_epoch AND (t.deadline_at IS NULL OR t.deadline_at>?)`,
       )
       .get(id, folder, new Date().toISOString());
-    if (!grant || (grant.resolved_by === 'policy' && !seat.autoApprove?.includes('native_output')))
-      return false;
+    if (!grant) return false;
     try {
       if (
         fs.realpathSync.native(folder) !== folder ||

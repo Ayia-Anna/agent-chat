@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import type { Attachment } from '@agent-chat/shared';
 import { fileBlob } from '../api';
 import { Icon } from './Icon';
+import { AttachmentViewer, attachmentKind, localBridge, openOriginal } from './AttachmentViewer';
 
 export function encodeFile(file: File) {
   return new Promise<{ name: string; data: string }>((resolve, reject) => {
@@ -67,10 +68,16 @@ export function Media({ file }: { file: Attachment }) {
     }
   }
   const ref = useRef<HTMLDivElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [viewing,view]=useState(false);
+  const kind=attachmentKind(file);
   const svg = file.size <= 512 * 1024 && file.name.toLowerCase().endsWith('.svg');
-  const image = svg || file.mime.startsWith('image/'),
-    video = file.mime.startsWith('video/');
+  const image = kind==='image', video = kind==='video';
+  const isSvg=file.name.toLowerCase().endsWith('.svg') || file.mime==='image/svg+xml';
+  async function preview(){
+    const blob=await load();
+    if (isSvg && !svg) throw Error();
+    return svg ? geometryPreview(blob) : blob;
+  }
   useEffect(() => {
     if (!image && !video) return;
     let alive = true,
@@ -78,8 +85,7 @@ export function Media({ file }: { file: Attachment }) {
     const watcher = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       watcher.disconnect();
-      load()
-        .then((blob) => (svg ? geometryPreview(blob) : blob))
+      preview()
         .then((blob) => {
           if (alive) setUrl((src = URL.createObjectURL(blob)));
         })
@@ -92,16 +98,9 @@ export function Media({ file }: { file: Attachment }) {
       if (src) URL.revokeObjectURL(src);
     };
   }, [file.id, image, video, svg]);
-  async function download() {
-    try {
-      const a = document.createElement('a');
-      a.href = (!svg && url) || URL.createObjectURL(await load());
-      a.download = file.name;
-      a.click();
-      if (svg || !url) setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-    } catch {
-      setError(true);
-    }
+  function open(){
+    if ((kind==='local'||error)&&localBridge()) openOriginal(file);
+    else view(true);
   }
   return (
     <div className="media-item" ref={ref}>
@@ -109,16 +108,16 @@ export function Media({ file }: { file: Attachment }) {
         <div className="preview">
           {url &&
             (image ? (
-              <button onClick={() => dialog.current?.showModal()}>
+              <button onClick={open}>
                 <img src={url} alt={file.name} onError={() => setError(true)} />
               </button>
             ) : (
-              <video src={url} controls preload="metadata" onError={() => setError(true)} />
+              <video src={url} controls controlsList="nodownload" preload="metadata" onError={() => setError(true)} />
             ))}
         </div>
       )}
-      <button className="media-download" onClick={download} title={file.path}>
-        <Icon name="download" size={15} />
+      <button className="media-open" onClick={open} title={(kind==='local'?'本地查看':'预览')+' · '+(file.path||file.name)}>
+        <Icon name={kind==='local'?'folder':kind==='audio'||video?'play':'document'} size={15} />
         <span>{file.name}</span>
         <small>{Math.ceil(file.size / 1024)} KB</small>
       </button>
@@ -127,12 +126,8 @@ export function Media({ file }: { file: Attachment }) {
           {copied || '复制路径'}
         </button>
       )}
-      {error && <small>无法预览，请尝试下载或检查原文件是否已移动或修改</small>}
-      {image && (
-        <dialog ref={dialog} onClick={() => dialog.current?.close()}>
-          {url && <img src={url} alt={file.name} />}
-        </dialog>
-      )}
+      {error && <small>无法预览，请在本地查看或检查原文件是否已移动或修改</small>}
+      {viewing && <AttachmentViewer file={file} kind={kind} load={preview} close={()=>view(false)}/>}
     </div>
   );
 }

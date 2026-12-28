@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {codexOutputs,openOutputs,Outputs} from '../packages/server/src/outputs.ts';
 import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase,seedDemoWorkspace} from '../packages/server/src/index.ts';
-import {matchAnswer} from '../packages/server/src/adapters/opencode.ts';
+import {matchAnswer,OpenCodeAdapter} from '../packages/server/src/adapters/opencode.ts';
 
 const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 test('Codex images and added file bodies, no edits, incomplete items or arbitrary local paths',async()=>{
@@ -33,6 +33,25 @@ test('OpenCode bounded media and completed writes, excluding tool reads, links a
   assert.deepEqual(result.uploads,[{name:'file.txt',data:'YWJj'},{name:'real.png',data:png}]);
   assert.equal(matchAnswer([{type:'user',id:'different'},{type:'user',id:'wanted'}],'wanted').state,'ambiguous');
 });
+test('OpenCode respects the native switch for host media and never publishes write arguments',async t=>{
+  const adapter=new OpenCodeAdapter({baseUrl:'http://localhost'});
+  const binding={nativeSessionId:'fixture'} as import('@agent-chat/shared').BindingRecord;
+  const entries=[
+    {type:'idle',outcome:'succeeded'},
+    {type:'assistant',finish:'stop',time:{completed:1},content:[
+      {type:'tool',name:'write',state:{status:'completed',input:{path:'secret.txt',content:'private'}}},
+      {type:'tool',name:'generate_image',state:{status:'completed',content:[
+        {type:'file',uri:'data:image/png;base64,'+png,name:'cover.png'}]}},
+      {type:'text',text:'done'}]},
+    {type:'user',id:'msg_one'}];
+  t.mock.method(globalThis,'fetch',async (url:string)=>Response.json({data:url.endsWith('/inbox')?[]:entries}));
+  const on=await adapter.reconcile(binding,'one','msg_one',true);
+  assert.deepEqual(on.uploads,[{name:'cover.png',data:png}]);
+  const off=await adapter.reconcile(binding,'one','msg_one',false);
+  assert.equal(off.replyText,'done');
+  assert.deepEqual(off.uploads,[]);
+});
+
 test('output envelope never consumes an unsafe file name and omits base64 in the room',()=>{
   const pack=new Outputs();
   const {body,uploads}=pack.finish('result\n<ac-file name="pic.png" encoding="base64">\n'+png+'\n</ac-file>\n<ac-file name="../secret" encoding="utf8">\nx\n</ac-file>');

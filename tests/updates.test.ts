@@ -63,3 +63,47 @@ test('updates: failed checks clear the previously offered update',async()=>{
   assert.equal((await u.check()).error,'offline');
   assert.throws(()=>u.install('0.2.10',false));
 });
+
+test('updates: startup, shared three-hour schedule, offline retry and manual override', async t=>{
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
+  let calls=0;
+  const u=new UpdateManager(async()=>{
+    if (++calls===2) throw Error('offline');
+    return release;
+  },'0.2.9');
+  const start=u.checkIfDue();
+  await u.checkIfDue();
+  await start;
+  assert.equal(calls,1);
+  const minute=60000;
+  t.mock.timers.tick(179*minute);
+  await u.checkIfDue();
+  assert.equal(calls,1);
+  t.mock.timers.tick(minute);
+  await u.checkIfDue();
+  assert.equal(u.status().error,'offline');
+  t.mock.timers.tick(29*minute);
+  await u.checkIfDue();
+  assert.equal(calls,2);
+  t.mock.timers.tick(minute);
+  await u.checkIfDue();
+  assert.equal(u.status().relation,'newer');
+  await u.check();
+  assert.equal(calls,4);
+});
+
+test('updates: a stale notice refreshes the selected version without accepting a different release',async t=>{
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
+  for (const changed of [true,false]) {
+    let calls=0;
+    const u=new UpdateManager(async()=>++calls>1 && changed ? {...release,tag_name:'v0.2.11'} : release,'0.2.9');
+    await u.checkIfDue();
+    t.mock.timers.tick(16*60000);
+    u.poll(false);
+    assert.throws(()=>u.install('0.2.10',false));
+    await u.refreshForInstall('0.2.10');
+    if (changed) assert.throws(()=>u.install('0.2.10',false));
+    else assert.equal(u.install('0.2.10',false).phase,'queued');
+    assert.equal(calls,2);
+  }
+});

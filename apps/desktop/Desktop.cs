@@ -111,6 +111,12 @@ class Desktop:Form {
         if(!IsWorkbench(Url,args.Source) || closing)return;
         string cmd;
         try{cmd=args.TryGetWebMessageAsString();}catch(ArgumentException){return;}
+        if(cmd.StartsWith("attachment:",StringComparison.Ordinal)){
+            Guid id;
+            if(Guid.TryParseExact(cmd.Substring(11),"D",out id))
+                BeginInvoke(new Action(()=>OpenAttachment(id.ToString("D"))));
+            return;
+        }
         if(cmd=="folders:probe"){
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:available"}));
             return;
@@ -356,6 +362,26 @@ class Desktop:Form {
         }catch{}
         return true;
     }
+    async void OpenAttachment(string id){
+        try {
+            var result=await Request("attachment",id);
+            string file=(string)result["path"];
+            if(!File.Exists(file)||file.StartsWith(@"\\")||file.Contains("\"")||!Path.IsPathRooted(file))
+                throw new IOException();
+            // Active content and unknown formats are selected, never executed.
+            string[] viewable={"pdf","doc","docx","xls","xlsx","ppt","pptx","odt","ods","odp","rtf","epub",
+                "txt","md","csv","tsv","png","jpg","jpeg","gif","webp","bmp","heic","heif","tif","tiff","avif",
+                "wav","mp3","flac","ogg","m4a","aac","mp4","avi","mkv","mov","webm","wmv","m4v","mpg","mpeg"};
+            if(viewable.Contains(Path.GetExtension(file).TrimStart('.').ToLowerInvariant())){
+                try {
+                    Process.Start(new ProcessStartInfo(file){UseShellExecute=true,Verb="open"});
+                    return;
+                } catch(System.ComponentModel.Win32Exception){}
+            }
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),
+                "/select,\""+file+"\""){UseShellExecute=false});
+        } catch(Exception){Notice("无法打开附件，请检查原文件是否已移动或修改");}
+    }
     async Task<dynamic> Request(string action,string outcome=null){
         using(var wc=new WebClient{Proxy=null}){
             if(token==null){
@@ -363,7 +389,8 @@ class Desktop:Form {
                 token=(string)data["token"];
             }
             wc.Headers["Authorization"]="Bearer "+token;
-            if(action=="desktop-poll"||action=="desktop-report")wc.Headers["X-AgentChat-Desktop"]=updateKey;
+            wc.Encoding=System.Text.Encoding.UTF8;
+            if(action=="desktop-poll"||action=="desktop-report"||action=="attachment")wc.Headers["X-AgentChat-Desktop"]=updateKey;
             wc.Headers["Content-Type"]="application/json";
             return json.DeserializeObject(await wc.UploadStringTaskAsync(Url+"/v1/desktop",json.Serialize(new{action=action,outcome=outcome})));
         }

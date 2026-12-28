@@ -318,7 +318,7 @@ export class AgentChatMcpHandler {
         ...(binding.product === 'antigravity'
           ? roomFiles(this.store.db, member, {
               messageId: del.messageId,
-              pathsOnly: !folder && this.scheduler.journal?.preferPaths(member, del.messageId),
+              pathsOnly: this.scheduler.journal?.preferPaths(member, del.messageId),
             })
           : {}),
         ...(live && binding.product === 'antigravity'
@@ -332,11 +332,11 @@ export class AgentChatMcpHandler {
         deliveryId: del.id,
         roomId: del.roomId,
         state: del.state,
-        envelopeText: (folder ? '' : (this.scheduler.journal?.hint(member) ?? '')) + (del.envelopeText ?? ''),
-        ...(binding.product === 'antigravity' && member.allowExports && folder
+        envelopeText: (this.scheduler.journal?.hint(member) ?? '') + (del.envelopeText ?? ''),
+        ...(binding.product === 'antigravity' && member.allowExports && member.allowNativeOutput && folder
           ? {
               fileInstruction:
-                '本轮已批准新建文件。请用原生 write_file 在以下目录顶层新建文件，禁止覆盖、追加、执行命令或操作其他路径。写完再调用 room_reply 返回文字，目录内文件自动回传，可说明成果路径，无需重复上传。目录：' +
+                '按房主要求和原会话权限工作。可直接修改项目文件。需要自动回传时，在以下目录顶层用 write_file 写入成果，再用 room_reply 回复。其他位置的成果请给出完整路径。目录：' +
                 folder,
             }
           : {}),
@@ -383,7 +383,7 @@ export class AgentChatMcpHandler {
           return { ok: false, error: '缺少单次回复凭证或宿主证据', duplicate: false, message: undefined };
         }
         const drop =
-          binding.product === 'antigravity' && !member.paused && member.allowExports
+          binding.product === 'antigravity' && !member.paused && member.allowExports && member.allowNativeOutput
             ? this.store.nativeFolder(deliveryId)
             : null;
         const registered = drop
@@ -397,7 +397,6 @@ export class AgentChatMcpHandler {
         const outputs = drop ? collectDrop(drop, [], registered) : null;
         let text = String(args.text ?? '');
         if (outputs?.skipped) text += '\n[部分产物无效或超过限制，请在原会话核对]';
-        if (outputs && !outputs.files.length) text += '\n[本轮专属目录未收到可回传文件]';
         const result = this.store.publishDeliveryReply(
           deliveryId,
           text,

@@ -98,6 +98,22 @@ export function initSchema(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS context_deliveries ON deliveries(target_member_id,binding_epoch,state);
       CREATE TABLE IF NOT EXISTS model_windows(
         product TEXT, model TEXT, tokens INTEGER NOT NULL, PRIMARY KEY(product,model));`);
+    if(!db.prepare("SELECT 1 FROM pragma_table_info('members') WHERE name='allow_native_output'").get())db.exec(`
+      CREATE TABLE IF NOT EXISTS native_targets(
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
+        PRIMARY KEY(message_id,member_id)
+      );
+      ALTER TABLE members ADD COLUMN allow_native_output INTEGER NOT NULL DEFAULT 1;
+      UPDATE members SET auto_approve=(
+        SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value<>'native_output'
+      ) WHERE auto_approve LIKE '%native_output%';
+      -- Expire old questions, never turn a pending approval into a submission on upgrade.
+      UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE tool_name='native_output' AND status='pending';
+      INSERT OR IGNORE INTO native_targets SELECT n.message_id,d.target_member_id FROM native_requests n
+        JOIN deliveries d ON d.message_id=n.message_id JOIN native_folders f ON f.delivery_id=d.id;
+    `);
     db.exec('COMMIT');
     finishFiles(db,true);
   }catch(error){

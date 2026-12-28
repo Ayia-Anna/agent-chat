@@ -25,7 +25,6 @@ export function useChatDraft(
   const mentionAt = useRef(-1);
   const [selectedIndex, highlight] = useState(0);
   const [inlineFiles, setInlineFiles] = useState(false);
-  const [native, setNative] = useState(false);
   const [showMentionPop, setShowMentionPop] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shortfall, setShortfall] = useState<number | null>(null);
@@ -85,7 +84,6 @@ export function useChatDraft(
   const draft = value.text;
   useEffect(() => {
     currentRoom.current = activeRoomId;
-    setNative(false);
     setErrorMsg(null);
     setShowMentionPop(false);
     setShortfall(null);
@@ -141,7 +139,6 @@ export function useChatDraft(
   const selectedTargets = explicit.map((m) => m.memberId);
   const targetKey = selectedTargets.join(',');
   useEffect(() => {
-    setNative(false);
     setInlineFiles(false);
   }, [activeRoomId, targetKey]);
 
@@ -149,20 +146,13 @@ export function useChatDraft(
     draft,
     members,
     visibleIds,
-    !native && room?.status === 'active',
+    room?.status === 'active',
     tokens,
   );
   const mode: DiscussionMode = resolvedTargetMembers.length ? 'mention' : 'post_only';
   const requiredSlots = resolvedTargetMembers.length;
   const hiddenTarget = resolvedTargetMembers.some((m) => !eligible.includes(m));
   const missing = room && mode !== 'post_only' ? Math.max(0, requiredSlots - room.budgetRemaining) : 0;
-  const canUseNative =
-    room?.mode === 'live' &&
-    explicit.length > 0 &&
-    explicit.every((m) => m.allowExports && ['codex', 'opencode', 'antigravity'].includes(m.product));
-  useEffect(() => {
-    if (!canUseNative) setNative(false);
-  }, [canUseNative]);
   const canSend =
     !!room &&
     room.id === activeRoomId &&
@@ -179,56 +169,6 @@ export function useChatDraft(
     setErrorMsg(null);
     setShortfall(null);
 
-    const live = room.mode === 'live' && mode !== 'post_only';
-    if (live) {
-      const recipients = resolvedTargetMembers.map(
-        (m) =>
-          m.displayName +
-          ' / ' +
-          m.product +
-          ' / ' +
-          m.sessionTail +
-          (m.modelOverride ? ' · ' + m.modelOverride + ' / ' + (m.effortOverride || '默认') : '') +
-          (m.allowExports === false ? ' · 禁止附件' : ' · 允许附件'),
-      );
-      if (
-        !window.confirm(
-          [
-            '确认向真实会话发送？',
-            room.name,
-            '可见 · ' + eligible.map((m) => m.displayName + ' / ' + m.sessionTail).join('、'),
-            '预计发言 · ' + requiredSlots + ' 次',
-            ...recipients,
-            ...(native ? ['已预授权的成员将直接生成并回传产物，其余成员需逐次审批。'] : []),
-            ...(native && canUseNative
-              ? ['本轮允许在专属目录新建并回传文件。Codex 和 OpenCode 还可使用原生生图，可能消耗生图额度。']
-              : []),
-            ...(!native
-              ? [
-                  '管理员可在成员回复后主动参与，成员可反复点名，直至停止或额度用尽。每次调用均消耗额度，包括选择不发言。',
-                ]
-              : []),
-            ...(resolvedTargetMembers.some((m) => m.allowExports !== false)
-              ? ['已启用附件回传的成员可向本轮受众分享本轮生成的图片和文件。']
-              : []),
-            ...(files.length
-              ? [
-                  '附件 ' + files.map((f) => f.name).join('、'),
-                  inlineFiles
-                    ? '本次也将附件内容传给可读材料的成员，受各宿主格式与大小限制。'
-                    : '附件保存在本机，可读材料的成员可按聊天记录中的路径打开。Antigravity 可通过 MCP 补读。能否解读取决于模型。',
-                ]
-              : []),
-            ...(resolvedTargetMembers.some((m) => m.product === 'antigravity' && m.modelOverride)
-              ? ['Antigravity 将以用户身份投递指定模型的通知。']
-              : []),
-            '将共享本条问题和允许引用的上下文，原窗口可能调用工具。',
-            draft,
-          ].join('\n'),
-        )
-      )
-        return;
-    }
     setSending(true);
     try {
       const res = await api.sendMessage(room.id, {
@@ -239,8 +179,6 @@ export function useChatDraft(
         responderMemberIds: resolvedTargetMembers.map((member) => member.memberId),
         inline: true,
         mentions: tokens,
-        confirmedPreview: live,
-        nativeOutput: !!canUseNative && native,
         replyToMessageId: replyTo?.id ?? null,
         idempotencyKey: crypto.randomUUID(),
       });
@@ -256,7 +194,6 @@ export function useChatDraft(
         setQuotes((prev) => (prev[activeRoomId] === replyTo ? { ...prev, [activeRoomId]: null } : prev));
         if (currentRoom.current === activeRoomId) {
           setInlineFiles(false);
-          setNative(false);
           setPreview(false);
           setShowMentionPop(false);
           followSend();
@@ -339,7 +276,6 @@ export function useChatDraft(
     hiddenTarget,
     eligible,
     agentMembers,
-    native,
     resolvedTargetMembers,
     replyTo,
     setDraft,
@@ -362,10 +298,8 @@ export function useChatDraft(
     setComposing,
     errorMsg,
     shortfall,
-    canUseNative,
     inlineFiles,
     setInlineFiles,
-    setNative,
     room,
     handlePauseToggle,
     handleStop,

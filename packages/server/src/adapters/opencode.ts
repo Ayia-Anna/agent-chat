@@ -375,10 +375,12 @@ export class OpenCodeAdapter implements AgentAdapter {
       const tools:ToolPart[]=[];
       const result=matchAnswer(entries,nativeRequestId,tools);
       if(result.state!=='candidate')return result;
-      // Native jobs write to the per-delivery directory. Never re-export arbitrary write inputs.
-      if(nativeOutput)return {...result,replyText:result.replyText||'原生工具已结束'};
-      const {body,uploads}=await openOutputs(tools,result.replyText??'',hash=>
+      // Files come from the dedicated folder. A generated image may exist
+      // only as host media. Never treat a write tool's arguments as a file.
+      const images=nativeOutput ? tools.filter(t=>['image_generation','generate_image','imagegen'].includes(t.name??'')) : [];
+      const {body,uploads}=await openOutputs(images,result.replyText??'',hash=>
         fetch(this.baseUrl+'/api/experimental/media/'+hash,{headers:this.headers(),redirect:'error',signal:AbortSignal.timeout(6000)}));
+      if(nativeOutput)return {...result,replyText:body||'原生工具已结束',uploads};
       return body?{...result,replyText:body,uploads}:{state:'ambiguous'};
     } catch (err) {
       return { state: 'unknown_submit', errorText: `对账失败：${String(err)}` };

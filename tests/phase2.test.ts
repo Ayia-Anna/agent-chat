@@ -110,7 +110,6 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   }));
   one.store.addMembersBatch(roomId,bindings.map(b=>({bindingId:b.id})));
   const ids=one.store.listMembers(roomId,false).filter(m=>m.bindingId).map(m=>m.memberId);
-  for(const id of ids)one.store.updateMember(roomId,id,{autoApprove:['native_output']});
   const msg=one.scheduler.sendMessage({roomId,mode:'debate',nativeOutput:true,text:'test',responderMemberIds:ids,confirmedPreview:true});
   assert.ok(msg.ok,msg.error);
   await one.scheduler.drain();
@@ -186,6 +185,8 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   const actual=path.join(folder,String(registered.name));
   assert.equal(await writeHook(filePath),'deny');
   fs.writeFileSync(actual,'bridge-receipt');
+  assert.equal(await writeHook(actual,{Overwrite:true}),undefined);
+  assert.equal(await writeHook(actual,{Append:true}),undefined);
   assert.equal(await writeHook(filePath),'deny');
   assert.equal(await writeHook(path.join(folder,'sub','nested.txt')),'deny');
   assert.equal(await writeHook(path.join(folder,'RECEIPT.txt')),'deny');
@@ -210,8 +211,8 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   await scheduler.drain();
   const second=store.claimSidecar()!;
   assert.notEqual(second.conversationId,claim.conversationId);
-  store.updateMember(roomId,ids[1],{autoApprove:[]});
-  store.updateMember(roomId,ids[1],{autoApprove:['native_output']});
+  store.updateMember(roomId,ids[1],{allowNativeOutput:false});
+  store.updateMember(roomId,ids[1],{allowNativeOutput:true});
   assert.equal(store.getDelivery(second.deliveryId)?.state,'cancelled');
   const sealed=String(db.prepare('SELECT folder FROM native_folders WHERE delivery_id=?').get(second.deliveryId)!.folder);
   if(process.platform==='win32'||process.getuid?.()!==0)
@@ -339,7 +340,6 @@ test('sidecar crash after claim before ack never redispatches or charges twice',
   }));
   one.store.addMembersBatch(roomId,bindings.map(b=>({bindingId:b.id})));
   const ids=one.store.listMembers(roomId,false).filter(m=>m.bindingId).map(m=>m.memberId);
-  for(const id of ids)one.store.updateMember(roomId,id,{autoApprove:['native_output']});
   const msg=one.scheduler.sendMessage({roomId,mode:'debate',nativeOutput:true,text:'test',responderMemberIds:ids,confirmedPreview:true});
   assert.ok(msg.ok,msg.error);
   await one.scheduler.drain();

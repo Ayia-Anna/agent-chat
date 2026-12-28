@@ -1,4 +1,5 @@
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
+import { linkCodexSidebar } from './codex-sidebar.ts';
 import { codexClient, CodexRun, listCodexThreads, recoverCodex } from './codex-rpc.ts';
 import { verifyCreatedThread, codexAccountKey, codexModels, startCodexSession } from './codex-projects.ts';
 import { runTool } from './process.ts';
@@ -65,19 +66,23 @@ export class CodexAdapter implements AgentAdapter {
     });
   }
 
-  async verifyCreated(session:DiscoveredSession,binary?:string|null) {
-    return this.withClient(binary,client=>verifyCreatedThread(client,session));
+  async verifyCreated(session:DiscoveredSession,binary?:string|null,projectName?:string) {
+    const ok=await this.withClient(binary,client=>verifyCreatedThread(client,session));
+    if (ok && session.codexProject && projectName)
+      linkCodexSidebar(session.codexProject,session.nativeSessionId,projectName);
+    return ok;
   }
 
   createSession(input: Parameters<typeof startCodexSession>[1] & {
     onCreated?:(id:string,receipt:DiscoveredSession)=>void
   }, binary?: string | null): Promise<DiscoveredSession> {
-    return this.withClient(binary, async client => ({
-      ...await startCodexSession(client, {...input,onStarted:receipt=>input.onCreated?.(receipt.nativeSessionId,{
+    return this.withClient(binary, async client => {
+      const session=await startCodexSession(client, {...input,onStarted:receipt=>input.onCreated?.(receipt.nativeSessionId,{
         ...receipt,surface:'codex-app-server',onlineState:'auto_reply',capabilities:CODEX_CAP,
-      })}),
-      surface: 'codex-app-server', onlineState: 'auto_reply' as const, capabilities: CODEX_CAP,
-    }));
+      })});
+      linkCodexSidebar(session.codexProject,session.nativeSessionId,input.projectName);
+      return {...session,surface:'codex-app-server',onlineState:'auto_reply' as const,capabilities:CODEX_CAP};
+    });
   }
 
   async probe(customBinaryPath?: string | null) {

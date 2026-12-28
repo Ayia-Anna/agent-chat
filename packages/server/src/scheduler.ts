@@ -2,11 +2,10 @@ import { assignmentOpen } from './dispatch.ts';
 import {timer} from './diagnostics.ts';
 import type { RoomJournal } from './journal.ts';
 import { RoomRouter } from './router.ts';
-import { newDrop, collectDrop, sealDrop } from './native-exports.ts';
+import { newDrop, collectDrop, sealDrop, removeEmptyDrop } from './native-exports.ts';
 import { forAdapter } from './attachments.ts';
 import { expandTargets } from '@agent-chat/shared/targets';
 import {
-  containsPotentialInjection,
   type DeliveryRecord,
   type DiscussionMode,
   type MessageRecord,
@@ -74,6 +73,12 @@ export class RoomScheduler {
         const d = event.payload.delivery as DeliveryRecord;
         const settledSilently =
           d?.state === 'cancelled' && ['选择不发言', '人工结束等待'].includes(d.errorText ?? '');
+        if (d?.state === 'published' || settledSilently) {
+          const folder = this.store.nativeFolder(d.id);
+          const binding = folder && this.store.getBinding(d.bindingId);
+          if (binding && folder && removeEmptyDrop(binding, d.id, folder))
+            this.store.db.prepare('DELETE FROM native_folders WHERE delivery_id=?').run(d.id);
+        }
         if (d?.state === 'failed' || settledSilently) {
           this.router.advanceRound(d.id);
           this.router.finishManagerBatch(d);
@@ -356,46 +361,12 @@ export class RoomScheduler {
       this.store.updateDeliveryState(deliveryId, { state: 'cancelled', errorText: 'topic_expired' });
       return;
     }
-    const db = this.store.db;
-    if (!isDemo && db.prepare('SELECT 1 FROM native_requests WHERE message_id=?').get(origMessage.id)) {
-      const grant = db
-        .prepare(
-          'SELECT p.status FROM delivery_approvals a JOIN approvals p ON a.approval_id=p.id WHERE delivery_id=?',
-        )
-        .get(deliveryId);
-      if (!grant) {
-        const approved = this.store.transaction(() => {
-          const approval = this.store.createApproval({
-            roomId: room.id,
-            memberId: member.memberId,
-            title: '原生产物 · ' + member.displayName,
-            toolName: 'native_output',
-            relativePath: '独立目录 / ' + deliveryId,
-            scopeSummary:
-              (member.product === 'antigravity'
-                ? '允许本轮在专属目录中新建文件并回传，不自动允许覆盖、命令或其他路径。'
-                : '允许本次原生生图、生成文件和回传。宿主另行控制系统权限。') +
-              '\n' +
-              del.envelopeText,
-            riskLevel: 'high',
-          });
-          db.prepare('INSERT INTO delivery_approvals VALUES (?,?)').run(deliveryId, approval.id);
-          if (
-            !containsPotentialInjection(origMessage.text) &&
-            !(
-              origMessage.replyToMessageId &&
-              containsPotentialInjection(this.store.getMessage(origMessage.replyToMessageId)?.text ?? '')
-            ) &&
-            member.allowExports &&
-            member.autoApprove?.includes('native_output') &&
-            this.store.resolveApproval(approval.id, 'allowed', 'policy', '成员预授权 · 原生产物').ok
-          )
-            return true;
-          this.store.updateDeliveryState(deliveryId, { state: 'waiting_approval' });
-          return false;
-        });
-        if (!approved) return;
-      } else if (grant.status !== 'allowed') return;
+    const nativeOutput = !isDemo && !!this.store.db
+      .prepare('SELECT 1 FROM native_targets WHERE message_id=? AND member_id=?')
+      .get(origMessage.id, member.memberId);
+    if (nativeOutput && (!member.allowExports || !member.allowNativeOutput)) {
+      this.store.updateDeliveryState(deliveryId, { state: 'cancelled', errorText: '原生产物权限已撤销' });
+      return;
     }
 
     // Acquire exclusive per-native-session write lease (Section 07 & T01)
@@ -408,9 +379,6 @@ export class RoomScheduler {
       return;
     }
 
-    const nativeOutput = !!this.store.db
-      .prepare('SELECT 1 FROM native_requests WHERE message_id=?')
-      .get(origMessage.id);
     // A read-only thread probe may take seconds. Its marker is replaced before
     // the first RPC capable of submitting the prompt, never after the receipt.
     const preflight = !isDemo && binding.product === 'codex' && !nativeOutput;
@@ -431,16 +399,22 @@ export class RoomScheduler {
       let outputDir: string | undefined;
       if (nativeOutput) {
         try {
-          if (!member.allowExports) throw Error();
           outputDir = newDrop(binding, deliveryId);
           this.store.db.prepare('INSERT INTO native_folders VALUES (?,?)').run(deliveryId, outputDir);
         } catch {
-          this.store.refundBudget(del.roomId);
-          this.store.updateDeliveryState(deliveryId, {
-            state: 'failed',
-            errorText: '产物目录不可用或权限已撤销，未发送',
-          });
-          return;
+          // A missing or read-only project must not break ordinary group chat.
+          if (!this.store.roundPolicy(del.roundId)?.inline ||
+              this.store.db.prepare('SELECT 1 FROM native_requests WHERE message_id=?').get(origMessage.id)) {
+            this.store.refundBudget(del.roomId);
+            this.store.updateDeliveryState(deliveryId, {
+              state: 'failed',
+              errorText: '产物目录不可用，未发送',
+            });
+            return;
+          }
+          outputDir = undefined;
+          this.store.db.prepare('DELETE FROM native_targets WHERE message_id=? AND member_id=?')
+            .run(origMessage.id, member.memberId);
         }
       }
       const created = binding.product === 'codex' && !binding.isDemo
@@ -465,14 +439,15 @@ export class RoomScheduler {
         roomId: del.roomId,
         binding,
         envelopeText:
-          (outputDir ? '' : (this.journal?.hint(member) ?? '')) + (del.envelopeText ?? origMessage.text),
+          (nativeOutput && !outputDir ? '本轮专属目录不可用，仅讨论，禁止生成文件或图片。\n' : '') +
+          (this.journal?.hint(member) ?? '') + (del.envelopeText ?? origMessage.text),
         promptText: origMessage.text,
         allowExports: member.allowExports,
         files:
           !isDemo &&
           member.toolScope !== 'reply' &&
           origMessage.attachments?.length &&
-          (outputDir || !this.journal?.preferPaths(member, origMessage.id))
+          !this.journal?.preferPaths(member, origMessage.id)
             ? forAdapter(this.store.db, origMessage.id, binding.product)
             : [],
         model: member.modelOverride,
@@ -493,6 +468,7 @@ export class RoomScheduler {
             !!seat &&
             !seat.leftAt &&
             !seat.paused &&
+            (!nativeOutput || (seat.allowExports === true && seat.allowNativeOutput === true)) &&
             this.store.getConnectorConfig(binding.product, binding.isDemo)?.enabled !== false;
           if (valid && preflight) {
             const advanced = this.store.db
@@ -848,7 +824,7 @@ export class RoomScheduler {
           `SELECT d.id,d.round_id,d.target_member_id FROM deliveries d
         JOIN bindings b ON b.id=d.binding_id WHERE b.product='codex' AND d.state='submitting'
         AND d.attempt_count=1 AND d.native_request_id='preflight-'||d.id AND d.native_turn_id IS NULL
-        AND NOT EXISTS(SELECT 1 FROM native_requests n WHERE n.message_id=d.message_id)`,
+        AND NOT EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id)`,
         )
         .all();
       for (const d of probes) {

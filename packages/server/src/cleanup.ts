@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { isDropFolder } from './native-exports.ts';
+import { dropRoot, isDropFolder } from './native-exports.ts';
 import { finishedTree } from './task-tree.ts';
 import type { RoomStore } from './store.ts';
 
@@ -22,7 +21,7 @@ async function publishedFolder(store: RoomStore, id: string, remove: boolean) {
   const entry = store.db.prepare('SELECT folder FROM native_folders WHERE delivery_id=?').get(id);
   if (!binding || !entry) return;
   const folder = String(entry.folder);
-  const root = await fs.realpath(binding.product === 'opencode' ? os.homedir() : binding.projectPath);
+  const root = await fs.realpath(dropRoot(binding));
   if (!isDropFolder(root, id, folder)) return;
   const names = await fs.readdir(folder);
   if (names.length > 7) return;
