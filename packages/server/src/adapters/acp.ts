@@ -1,4 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { access, constants, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { prepareAcpSession, type PrepareAcpInput } from './acp-session.ts';
 import { runTool, openDiscovery } from './process.ts';
 import { normalizeWorkspacePath, type BindingRecord, type CapabilityDeclaration, type ProductId } from '@agent-chat/shared';
 import type { AgentAdapter, DiscoveredSession, ReconcileResult, SubmitDeliveryInput, SubmitDeliveryResult } from './types.ts';
@@ -13,6 +16,19 @@ const ACP_CAP: CapabilityDeclaration = {
   idempotentSend: false,
   toolIsolation: 'host_policy',
 };
+
+// Only classify explicit host rejections before any output or tool activity.
+// Never forward an upstream error body, which might contain credentials.
+function promptRefusal(error: unknown) {
+  const {code, message, data} = error as {code?:number; message?:string; data?:{details?:string}};
+  if (code === -32000) {
+    if (typeof message === 'string' && /subscription.*access to Kimi Code/i.test(message))
+      return '当前订阅没有 Kimi Code 推理权限，请核对账号或改用已配置的模型，未自动重试';
+    return 'ACP 要求授权，请在 Agent 中核对登录和模型访问权限，未自动重试';
+  }
+  if ([message, data?.details].some(s => typeof s === 'string' && /^Model not set[.]?$/i.test(s)))
+    return 'Agent 尚未设置模型，请先配置可用模型，未自动重试';
+}
 
 export interface AcpAdapterOptions {
   product: ProductId;
@@ -34,14 +50,65 @@ export class AcpAdapter implements AgentAdapter {
     this.opts = opts;
   }
 
-  private async resolveBinary(): Promise<string | null> {
-    if (this.customBinaryPath) return this.customBinaryPath;
+  // npm installs dsh as a cmd shim. Invoke its published Node entry point
+  // directly, without a shell or interpolation of paths into command text.
+  private command(binary:string,args:string[]=this.opts.args) {
+    if(this.opts.product==='deepseek-harness' && /[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(binary))
+      return {file:process.execPath,args:[binary,...args]};
+    return {file:binary,args};
+  }
+
+  private async resolveBinary(customPath = this.customBinaryPath): Promise<string | null> {
+    if (customPath) return this.resolveShim(customPath);
     if (this.opts.command === process.execPath) return process.execPath;
     const w = await runTool(process.platform === 'win32' ? 'where.exe' : 'which', [this.opts.command], 4000);
     if (w.status === 0 && w.stdout) {
-      return w.stdout.split(/\r?\n/)[0].trim();
+      const files=w.stdout.split(/\r?\n/).map(x=>x.trim());
+      return this.resolveShim(files.find(f=>/\.(exe|cmd|com)$/i.test(f))??files[0]);
     }
     return null;
+  }
+
+  private async resolveShim(file:string) {
+    if(this.product!=='deepseek-harness'||process.platform!=='win32'||!/[\\/]dsh\.cmd$/i.test(file))return file;
+    const dir=path.dirname(file);
+    for(const parent of [path.join(dir,'node_modules'),path.resolve(dir,'..')]){
+      const entry=path.join(parent,'@deepseek-ai','dsh','lib','bin.js');
+      if(await stat(entry).then(s=>s.isFile(),()=>false))return entry;
+    }
+    return null;
+  }
+
+  private async creationBinary(customPath?: string | null) {
+    const binary = await this.resolveBinary(customPath);
+    if (!binary || !path.isAbsolute(binary) ||
+        (process.platform === 'win32' && !/\.(exe|com)$/i.test(binary) && this.command(binary).file===binary)) return null;
+    try {
+      await access(binary, constants.X_OK);
+      return (await stat(binary)).isFile() ? binary : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async canCreate(customBinaryPath?: string | null): Promise<boolean> {
+    return !!await this.creationBinary(customBinaryPath);
+  }
+
+  async prepareSession(input: PrepareAcpInput) {
+    const binary = await this.creationBinary(input.customBinaryPath);
+    if (!binary) throw new RangeError('找不到可执行的 ' + this.displayName + ' ACP 程序');
+    const cmd=this.command(binary);
+    const result = await prepareAcpSession(cmd.file, cmd.args, input);
+    return {
+      ...result,
+      session: {
+        ...result.session,
+        surface: this.product + '-acp',
+        onlineState: 'manual_collect' as const,
+        capabilities: ACP_CAP,
+      } satisfies DiscoveredSession,
+    };
   }
 
   async probe(customBinaryPath?: string | null) {
@@ -62,7 +129,8 @@ export class AcpAdapter implements AgentAdapter {
       };
     }
 
-    const ver = await runTool(bin, ['--version'], 5000);
+    const cmd=this.command(bin,['--version']);
+    const ver = await runTool(cmd.file,cmd.args, 5000);
     return {
       product: this.product,
       name: this.displayName,
@@ -74,15 +142,16 @@ export class AcpAdapter implements AgentAdapter {
     };
   }
 
-  async discover(projectPath?: string): Promise<DiscoveredSession[]> {
-    const bin = await this.resolveBinary();
+  async discover(projectPath?: string, binary?:string|null, requireCwd=false): Promise<DiscoveredSession[]> {
+    const bin = await this.resolveBinary(binary);
     if (!bin) return [];
 
     const normCwd = projectPath
       ? normalizeWorkspacePath(projectPath, this.opts.requiresGitBashOnWindows ? 'git_bash' : 'windows').canonical
       : process.cwd();
 
-    const { send, wait, close } = openDiscovery(bin, this.opts.args);
+    const cmd=this.command(bin);
+    const { send, wait, close } = openDiscovery(cmd.file, cmd.args);
     try {
       send({
         jsonrpc: '2.0',
@@ -96,7 +165,7 @@ export class AcpAdapter implements AgentAdapter {
       send({ jsonrpc: '2.0', id: 2, method: 'session/list', params: { cwd: normCwd } });
       const list = await wait(2);
       const sessions = ((list?.result as Record<string, unknown> | undefined)?.sessions ?? []) as Array<Record<string, unknown>>;
-      return sessions.filter(s => s.sessionId || s.id).map((s) => ({
+      return sessions.filter(s => (s.sessionId || s.id) && (!requireCwd || !!s.cwd)).map((s) => ({
         nativeSessionId: String(s.sessionId ?? s.id),
         nativeTitle: String(s.title ?? `${this.displayName} ${String(s.sessionId ?? s.id).slice(-4)}`).slice(0, 80),
         projectPath: normalizeWorkspacePath(String(s.cwd || normCwd), this.opts.requiresGitBashOnWindows ? 'git_bash' : 'windows').canonical,
@@ -121,7 +190,8 @@ export class AcpAdapter implements AgentAdapter {
     const sessionId = input.binding.nativeSessionId;
     const cwd = input.binding.projectPath;
     let cancelled = false, collecting = false, sent = false, mixed = false;
-    let lastUpdate = 0;
+    let lastUpdate = 0, activity = false;
+    let refusal: string | undefined;
     let text = '', messageId: string | undefined;
     let client: ReturnType<typeof openDiscovery> | undefined;
     let interrupt!:()=>void;
@@ -139,10 +209,11 @@ export class AcpAdapter implements AgentAdapter {
       });
     }});
     try {
-      const bin = await this.resolveBinary();
+      const bin = await this.resolveBinary(input.customBinaryPath);
       if (!bin || !cwd || !sessionId) return {state:'failed',errorText:'缺少 ACP 程序、工作目录或会话 ID'};
       const requests=new Set<string>();
-      client = openDiscovery(bin,this.opts.args,msg=>{
+      const cmd=this.command(bin);
+      client = openDiscovery(cmd.file,cmd.args,msg=>{
         if (!msg.method && msg.id===3) collecting = false;
         if (msg.method === 'session/update') lastUpdate = Date.now();
         if (!collecting || cancelled || msg.method !== 'session/update') return;
@@ -150,6 +221,8 @@ export class AcpAdapter implements AgentAdapter {
           sessionUpdate:string; messageId?:string; content?:{type:string;text:string};_meta?:{background?:boolean}
         }};
         const u = p?.update;
+        if (p?.sessionId === sessionId && ['tool_call','tool_call_update','agent_thought_chunk'].includes(u?.sessionUpdate))
+          activity = true;
         if (p?.sessionId !== sessionId || p._meta?.background || u?._meta?.background ||
             u?.sessionUpdate !== 'agent_message_chunk' || u.content?.type !== 'text' || typeof u.content.text !== 'string') return;
         if (u.messageId && messageId && u.messageId !== messageId) mixed = true;
@@ -182,6 +255,8 @@ export class AcpAdapter implements AgentAdapter {
         const result = client!.wait(id,timeout);
         client!.send({jsonrpc:'2.0',id,method,params});
         const response = await result;
+        if (method === 'session/prompt' && response?.error && !text && !activity && !requests.size && !cancelled)
+          refusal = promptRefusal(response.error);
         if (!response || response.error || response.result == null) throw Error(method);
         return response.result;
       };
@@ -209,6 +284,7 @@ export class AcpAdapter implements AgentAdapter {
       if (mixed || result.stopReason!=='end_turn' || !text.trim()) return {state:'ambiguous',errorText:'无法确认单一完整的 ACP 回答'};
       return {state:'candidate',immediateReplyText:text.trim()};
     } catch {
+      if (refusal) return {state:'failed',errorText:refusal};
       return {state:sent?'unknown_submit':'failed',errorText:sent?'ACP 提交后中断，未重发':'ACP 原会话恢复失败，未发送'};
     } finally {
       collecting=false;

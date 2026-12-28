@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState,useEffect } from 'react';
 import { type MessageRecord, type RoomMemberRecord, type RoomRecord } from '@agent-chat/shared';
 import { api, type RoomWithMembers } from '../api';
 import { DELIVERY_STATE_LABELS, PRODUCT_LABELS } from './chatLabels';
@@ -21,6 +21,14 @@ export function MessageActions({
 }) {
   const activeRoomId = room.id;
   const [error, setErrorMsg] = useState('');
+  const [tasks,loadTasks]=useState<import('@agent-chat/shared').TaskRecord[]>([]);
+  const [dependencies,depend]=useState<string[]>([]);
+  const [dispatchGate,gate]=useState(false);
+  useEffect(()=>{
+    let alive=true;
+    api.listTasks(room.mode,room.id).then(r=>{if(alive)loadTasks(r.tasks)}).catch(e=>{if(alive)setErrorMsg(e.message)});
+    return ()=>{alive=false};
+  },[room.id]);
   const [taskTitle, setTaskTitle] = useState(
     '跟进 #' + String(actionMsg.seq).padStart(2, '0') + '：' + actionMsg.text.slice(0, 18),
   );
@@ -33,7 +41,7 @@ export function MessageActions({
         roomId: room.id,
         sourceMessageId: actionMsg.id,
         sourceSeq: actionMsg.seq,
-        title: taskTitle.trim(),
+        title: taskTitle.trim(),dependencies,dispatchGate,
         goal: `源自 #${String(actionMsg.seq).padStart(2, '0')} (${actionMsg.fromDisplayName})：${actionMsg.text.slice(0, 80)}`,
         assigneeMemberId: taskAssignee,
         reviewerMemberId: taskReviewer,
@@ -156,6 +164,16 @@ export function MessageActions({
           </select>
         </label>
 
+        <details className="task-dependencies">
+          <summary>管理员派单与前置任务 · 已选 {dependencies.length}</summary>
+          <label><input type="checkbox" checked={dispatchGate} onChange={e=>gate(e.target.checked)}/>
+            关联负责人派单，任务开始前和复核时暂停接单</label>
+          {tasks.map(task=><label key={task.id}>
+            <input type="checkbox" checked={dependencies.includes(task.id)} onChange={e=>
+              depend(e.target.checked?[...dependencies,task.id]:dependencies.filter(id=>id!==task.id))}/>
+            {task.title} · {task.status==='done'?'已完成':'待完成'}
+          </label>)}
+        </details>
         {error && (
           <div role="alert" className="error-banner">
             {error}

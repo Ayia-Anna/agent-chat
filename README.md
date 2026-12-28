@@ -1,8 +1,10 @@
 # Agent Chat
 
-> 0.2 试用版进展见[工作台与 Windows 桌面版使用说明](docs/workbench-0.2.md)。下文中的早期设计和差距表保留作对照。
+> 0.3 试用版进展见[工作台与 Windows 桌面版使用说明](docs/workbench-0.2.md)。下文中的早期设计和差距表保留作对照。
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
+
+**v0.3.0 新增**　创建项目时可选择一个或多个源文件夹，在项目「… → 编辑文件夹」修改。群聊右栏「邀请成员 → 新建对话」可选择 Agent、模型和推理强度。Codex 支持按全部文件夹匹配或新建原生项目。详见[操作截图、各 Agent 支持范围、实现和架构改进](docs/project-session-orchestration.md)。
 
 **[下载 Windows x64 版](https://github.com/Ayia-Anna/agent-chat/releases/latest)**　首次安装请选择 `AgentChat-Setup.exe`。需要 .NET Framework 4.8 和 WebView2 运行时。试用版安装器未做 Windows 代码签名，系统可能提示未知发布者。
 

@@ -92,3 +92,32 @@ test('reassignment revokes outstanding requests and no agent can enable native o
   store.updateMember(roomId,b.memberId,{toolScope:'reply'});
   assert.equal(store.getMember(b.memberId)?.isManager,false);
 });
+
+test('manager dispatch enforces per-product reservations and task dependencies, normal owner messages remain independent',async t=>{
+  const {setDispatchPolicy,dispatchPolicy}=await import('../packages/server/src/dispatch.ts');
+  const {db,store,scheduler,roomId,seats,adapters}=harness();
+  t.after(()=>db.close());
+  const [manager,worker,reviewer]=seats;
+  store.updateMember(roomId,manager.memberId,{isManager:true});
+  adapters.mock.submit=async()=>({state:'candidate',immediateReplyText:'OK'});
+  const send=()=>scheduler.sendMessage({roomId,fromMemberId:manager.memberId,text:'请审查',
+    responderMemberIds:[worker.memberId],mode:'independent',managerOrder:true});
+  const params={roomId,title:'前置',assigneeMemberId:worker.memberId,reviewerMemberId:reviewer.memberId};
+  const first=store.createTask(params).task!;
+  assert.equal(store.createTask({...params,dependencies:['nonexistent']}).ok,false);
+  const second=store.createTask({...params,title:'执行',dispatchGate:true,dependencies:[first.id]}).task!;
+  assert.equal(store.updateTask(second.id,{status:'in_progress'}).ok,false);
+  assert.match(send().error!,/关联任务/);
+  for(const status of ['in_progress','in_review','done'] as const)
+    assert.ok(store.updateTask(first.id,{status,evidence:'tested'}).ok);
+  assert.ok(store.updateTask(second.id,{status:'in_progress'}).ok);
+  setDispatchPolicy(store,roomId,worker.product,1);
+  assert.ok(send().ok);
+  await scheduler.drain();
+  assert.equal(store.getTask(second.id)?.dispatches?.[0].state,'published');
+  assert.match(send().error!,/额度不足/);
+  assert.equal(dispatchPolicy(store,roomId).find(r=>r.product===worker.product)?.used,1);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,3);
+  assert.ok(scheduler.sendMessage({roomId,text:'直接邀请',mode:'mention',responderMemberIds:[worker.memberId]}).ok);
+  await scheduler.drain();
+});

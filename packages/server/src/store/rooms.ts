@@ -1,6 +1,7 @@
 import type { RoomStore } from '../store.ts';
 import { type RoomRecord } from '@agent-chat/shared';
 import { uid, nowIso } from './shared.ts';
+import { projectFolders } from '../project-folders.ts';
 // ==================== Rooms & Members ====================
 
 type Mode = RoomRecord['mode'];
@@ -23,13 +24,15 @@ export function workspaceIndex(this: RoomStore, mode?: Mode) {
     if (row.mode === projectMode && row.message_count && !rank.has(String(row.project_name)))
       rank.set(String(row.project_name), rank.size);
   }
-  const projects = this.db.prepare('SELECT name,pin_order FROM projects WHERE mode=? ORDER BY rowid')
+  const projects = this.db.prepare('SELECT name,pin_order,folders_json,project_id,revision FROM projects WHERE mode=? ORDER BY rowid')
     .all(projectMode).sort((a,b) => Number(b.pin_order)-Number(a.pin_order) ||
       (rank.get(String(a.name)) ?? rank.size) - (rank.get(String(b.name)) ?? rank.size));
   // Apply room pins only after ranking projects. Pinning a quiet group must
   // never make its parent look more recent.
   return {
     projects: projects.map(p => String(p.name)),
+    projectVersions: Object.fromEntries(projects.map(p=>[String(p.name),version(p)])),
+    projectFolders: Object.fromEntries(projects.map(p => [String(p.name), JSON.parse(String(p.folders_json)) as string[]])),
     pinnedProjects: projects.filter(p => p.pin_order).map(p => String(p.name)),
     rooms: rows.sort((a,b) => Number(b.pin_order)-Number(a.pin_order)).map(row => ({
       ...mapRoom(row), pinned: Boolean(row.pin_order), messageCount: Number(row.message_count ?? 0),
@@ -48,12 +51,29 @@ function validName(value: unknown, project: boolean) {
   return name;
 }
 
-export function createProject(this: RoomStore, mode: string, name: string) {
+export function createProject(this: RoomStore, mode: string, name: string, folders?: unknown) {
   if (!['demo', 'live'].includes(mode)) throw new RangeError('无效工作区');
   name = validName(name, true);
-  return (
-    this.db.prepare('INSERT OR IGNORE INTO projects(mode,name) VALUES (?,?)').run(mode, name).changes === 1
-  );
+  if (name === defaultProject) throw new RangeError('默认项目由系统管理');
+  const roots = projectFolders(folders, mode === 'demo');
+  return this.db.prepare('INSERT OR IGNORE INTO projects(mode,name,folders_json,project_id) VALUES (?,?,?,lower(hex(randomblob(16))))')
+    .run(mode, name, JSON.stringify(roots)).changes === 1;
+}
+
+function version(row: Record<string,unknown>) {
+  return {projectId:String(row.project_id),revision:Number(row.revision)};
+}
+
+export function projectVersion(store: RoomStore, mode: Mode, name: string) {
+  const row = store.db.prepare('SELECT project_id,revision FROM projects WHERE mode=? AND name=?').get(mode,name);
+  if (!row) throw new RangeError('项目不存在，请刷新后重试');
+  return version(row);
+}
+
+export function getProjectFolders(this: RoomStore, mode: Mode, name: string): string[] {
+  const row = this.db.prepare('SELECT folders_json FROM projects WHERE mode=? AND name=?').get(mode, name);
+  if (!row) throw new RangeError('项目不存在，请刷新后重试');
+  return JSON.parse(String(row.folders_json));
 }
 
 function projectName(store:RoomStore, mode:Mode, value:unknown) {
@@ -78,7 +98,15 @@ export function editProject(this: RoomStore, mode: Mode, value: unknown, patch: 
   return this.transaction(() => {
     const name=projectName(this,mode,value);
     let movedRoomIds: string[] = [];
-    if ('pinned' in patch) {
+    if ('folders' in patch) {
+      if (name===defaultProject) throw new RangeError('默认项目由系统管理');
+      const roots = projectFolders(patch.folders, mode === 'demo');
+      const expected = projectVersion(this, mode, name);
+      if (patch.projectId !== expected.projectId || patch.revision !== expected.revision)
+        throw new RangeError('项目版本冲突，请关闭编辑窗口，刷新后重新确认文件夹');
+      this.db.prepare('UPDATE projects SET folders_json=?,revision=revision+1 WHERE project_id=?')
+        .run(JSON.stringify(roots),expected.projectId);
+    } else if ('pinned' in patch) {
       this.db.prepare('UPDATE projects SET pin_order=? WHERE mode=? AND name=?')
         .run(pinOrder(this,'projects',mode,patch.pinned),mode,name);
     } else {
@@ -86,7 +114,7 @@ export function editProject(this: RoomStore, mode: Mode, value: unknown, patch: 
       const next=validName(patch.newName,true);
       const conflict=this.db.prepare('SELECT name FROM projects WHERE mode=? AND name=?').get(mode,next);
       if (conflict && conflict.name!==name) throw new RangeError('同名项目已存在');
-      this.db.prepare('UPDATE projects SET name=? WHERE mode=? AND name=?').run(next,mode,name);
+      this.db.prepare('UPDATE projects SET name=?,revision=revision+1 WHERE mode=? AND name=?').run(next,mode,name);
       movedRoomIds = moveProjectRooms(this, mode, name, next);
     }
     this.emitEvent(null,'project.updated',{mode,name,movedRoomIds});
@@ -167,11 +195,7 @@ export function createRoom(
   const budget = input.budgetTotal ?? 4;
   return this.transaction(() => {
     const mode = input.mode ?? 'live';
-    const project = input.projectName.trim() || '默认项目';
-    this.createProject(mode, project);
-    const canonical = this.db
-      .prepare('SELECT name FROM projects WHERE mode=? AND name=?')
-      .get(mode, project)!;
+    const project = projectName(this, mode, input.projectName.trim() || defaultProject);
     this.db
       .prepare(
         `INSERT INTO rooms (id, project_name, name, description, mode, status, budget_total, budget_remaining, created_at, updated_at)
@@ -179,7 +203,7 @@ export function createRoom(
       )
       .run(
         id,
-        canonical.name,
+        project,
         validName(input.name,false),
         input.description ?? '',
         input.mode ?? 'live',

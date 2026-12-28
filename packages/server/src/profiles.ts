@@ -1,3 +1,4 @@
+import { codexModels } from './adapters/codex-projects.ts';
 import type { ModelOption } from '../../shared/src/types.ts';
 import type { RoomStore } from './store.ts';
 import type { AdapterRegistry } from './adapters/registry.ts';
@@ -8,6 +9,38 @@ export function cacheProfile(store: RoomStore, id: string, model?: string | null
   store.db
     .prepare('INSERT OR REPLACE INTO session_models(binding_id,model,effort) VALUES (?,?,?)')
     .run(id, model ?? null, effort ?? null);
+}
+
+export function demoModels() {
+  return ['模拟 · 标准', '模拟 · 快速'].map((id) => ({ id, efforts: ['low', 'medium', 'high'] }));
+}
+
+export function antigravityModels(store: RoomStore) {
+  const options: ModelOption[] = ['flash_lite', 'flash', 'pro'].map((id) => ({ id, efforts: [] }));
+  const presets = [
+    'gemini-4-neon',
+    'gemini-4-hydrogen-tiered',
+    'gemini-helium',
+    'gemini-3.6-flash',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+  ];
+  const observed = store.db
+    .prepare(
+      `SELECT DISTINCT s.model FROM session_models s JOIN bindings b
+    ON s.binding_id=b.id WHERE b.product='antigravity' AND b.is_demo=0 AND b.status='active'`,
+    )
+    .all();
+  const custom = (process.env.AGENT_CHAT_ANTIGRAVITY_MODELS ?? '').split(',').map((id) => id.trim());
+  for (const id of new Set([...presets, ...custom, ...observed.map((row) => String(row.model ?? ''))])) {
+    if (!/^[a-z0-9_.-]{2,80}$/i.test(id) || options.some((option) => option.id === id)) continue;
+    const efforts = ['low', 'medium', 'high'];
+    if (id.startsWith('claude')) efforts.push('max');
+    if (id === 'gemini-4-neon' || id === 'gemini-helium' || id === 'gemini-4-hydrogen-tiered')
+      efforts.push('xhigh');
+    options.push({ id, efforts });
+  }
+  return options;
 }
 
 export async function memberProfile(
@@ -35,32 +68,9 @@ export async function memberProfile(
   let options: ModelOption[] = [];
   const endpoint = adapters.opencode.access.endpoint;
   if (kind === 'demo') {
-    options = ['模拟 · 标准', '模拟 · 快速'].map((id) => ({ id, efforts: ['low', 'medium', 'high'] }));
+    options = demoModels();
   } else if (kind === 'antigravity') {
-    options = ['flash_lite', 'flash', 'pro'].map((id) => ({ id, efforts: [] }));
-    const presets = [
-      'gemini-4-neon',
-      'gemini-4-hydrogen-tiered',
-      'gemini-helium',
-      'gemini-3.6-flash',
-      'claude-opus-5-5',
-      'claude-sonnet-5-5',
-    ];
-    const observed = store.db
-      .prepare(
-        `SELECT DISTINCT s.model FROM session_models s JOIN bindings b
-      ON s.binding_id=b.id WHERE b.product='antigravity' AND b.is_demo=0 AND b.status='active'`,
-      )
-      .all();
-    const custom = (process.env.AGENT_CHAT_ANTIGRAVITY_MODELS ?? '').split(',').map((id) => id.trim());
-    for (const id of new Set([...presets, ...custom, ...observed.map((row) => String(row.model ?? ''))])) {
-      if (!/^[a-z0-9_.-]{2,80}$/i.test(id) || options.some((option) => option.id === id)) continue;
-      const efforts = ['low', 'medium', 'high'];
-      if (id.startsWith('claude')) efforts.push('max');
-      if (id === 'gemini-4-neon' || id === 'gemini-helium' || id === 'gemini-4-hydrogen-tiered')
-        efforts.push('xhigh');
-      options.push({ id, efforts });
-    }
+    options = antigravityModels(store);
   } else if (kind === 'codex' && !(body && body.model === '')) {
     const bin = await locateCodexBinary(store.getConnectorConfig('codex')?.customBinaryPath);
     if (!bin) throw new RangeError('未找到 Codex');
@@ -71,22 +81,9 @@ export async function memberProfile(
         threadId: b.nativeSessionId,
       });
       cacheProfile(store, b.id, thread.model, thread.reasoningEffort);
-      type Entry = {
-        model: string;
-        contextWindow?: number;
-        context_window?: number;
-        hidden: boolean;
-        supportedReasoningEfforts: { reasoningEffort: string }[];
-      };
-      const list = await client.call<{ data: Entry[] }>('model/list', { limit: 100 });
-      cacheWindows(
-        store,
-        'codex',
-        list.data.map((m) => ({ id: m.model, contextWindow: m.contextWindow ?? m.context_window })),
-      );
-      options = list.data
-        .filter((m) => !m.hidden)
-        .map((m) => ({ id: m.model, efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort) }));
+      const models = await codexModels(client);
+      cacheWindows(store, 'codex', models);
+      options = models;
     } finally {
       await client.close();
     }
@@ -197,7 +194,7 @@ export async function nativeRules(
   return { blocked: body.blocked, external: false };
 }
 
-function cacheWindows(store: RoomStore, product: string, options: { id: string; contextWindow?: number }[]) {
+export function cacheWindows(store: RoomStore, product: string, options: { id: string; contextWindow?: number }[]) {
   store.transaction(() => {
     const save = store.db.prepare('INSERT OR REPLACE INTO model_windows VALUES (?,?,?)');
     const remove = store.db.prepare('DELETE FROM model_windows WHERE product=? AND model=?');

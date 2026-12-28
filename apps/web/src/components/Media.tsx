@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Attachment } from '@agent-chat/shared';
 import { fileBlob } from '../api';
+import { Icon } from './Icon';
 
 export function encodeFile(file: File) {
   return new Promise<{ name: string; data: string }>((resolve, reject) => {
@@ -116,11 +117,13 @@ export function Media({ file }: { file: Attachment }) {
             ))}
         </div>
       )}
-      <button onClick={download} title={file.path}>
-        ↓ {file.name} · {Math.ceil(file.size / 1024)} KB
+      <button className="media-download" onClick={download} title={file.path}>
+        <Icon name="download" size={15} />
+        <span>{file.name}</span>
+        <small>{Math.ceil(file.size / 1024)} KB</small>
       </button>
       {file.path && (
-        <button title={file.path} onClick={copyPath} onBlur={() => setCopied('')}>
+        <button className="media-copy" title={file.path} onClick={copyPath} onBlur={() => setCopied('')}>
           {copied || '复制路径'}
         </button>
       )}

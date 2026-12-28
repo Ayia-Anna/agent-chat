@@ -7,13 +7,13 @@ import {memberProfile} from '../packages/server/src/profiles.ts';
 test('projects preserve empty groups, canonical names and mode boundaries',t=>{
   const db=openDatabase(':memory:'), store=new RoomStore(db);
   t.after(()=>db.close());
-  assert.equal(store.createProject('demo','First'),true);
-  assert.equal(store.createProject('demo','first'),false);
+  assert.equal(store.createProject('demo','First',['E:/test']),true);
+  assert.equal(store.createProject('demo','first',['E:/other']),false);
   assert.deepEqual(store.listProjects('demo'),['默认项目','First']);
   assert.deepEqual(store.listProjects('live'),['默认项目']);
   assert.equal(store.createRoom({mode:'demo',name:'one',projectName:'FIRST'}).projectName,'First');
   assert.equal(store.createRoom({mode:'live',name:'two',projectName:''}).projectName,'默认项目');
-  assert.throws(()=>store.createProject('live','a'.repeat(49)));
+  assert.throws(()=>store.createProject('live','a'.repeat(49),[process.cwd()]));
 });
 
 test('attachment metadata, authorization, retries and provider boundaries',async t=>{

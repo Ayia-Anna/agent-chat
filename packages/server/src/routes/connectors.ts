@@ -1,3 +1,4 @@
+import { measure } from '../diagnostics.ts';
 import { cacheProfile } from '../profiles.ts';
 import type { ProductId } from '@agent-chat/shared';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
@@ -91,7 +92,7 @@ export async function connectorsRoute({
     }
     const projectPath = body.projectPath ? String(body.projectPath) : undefined;
     const adapter = adapters.get(product, false);
-    const found = await adapter.discover(projectPath);
+    const found = await measure(store,'discovery',product,()=>adapter.discover(projectPath));
     const bindings = store.transaction(() =>
       found.map((s) => {
         if (product === 'antigravity' && !s.projectPath) {

@@ -5,7 +5,7 @@ import { Avatar } from './MemberPanel';
 import { Media } from './Media';
 import { DELIVERY_STATE_LABELS, PRODUCT_LABELS } from './chatLabels';
 import { type Timeline } from './useRoomTimeline';
-import { Markdown } from './Markdown';
+import { Markdown } from './DeferredMarkdown';
 export function MessageTimeline({
   timeline,
   quote,

@@ -28,8 +28,8 @@ export class AdapterRegistry {
 
   private readonly adapters: Map<ProductId, AgentAdapter>;
 
-  constructor(service: {address:string;csrf:string}|null=null) {
-    this.antigravity = new AntigravityAdapter(service);
+  constructor(service: {address:string;csrf:string}|null=null, desktop=false) {
+    this.antigravity = new AntigravityAdapter(service,desktop);
     this.adapters = new Map<ProductId, AgentAdapter>([
       ['mock', this.mock],
       ['codex', this.codex],

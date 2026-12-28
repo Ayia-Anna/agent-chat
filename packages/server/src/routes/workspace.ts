@@ -1,5 +1,11 @@
 import {fileBytes} from '../file-store.ts';
 import { memberProfile, nativeRules } from '../profiles.ts';
+import type { ProductId } from '@agent-chat/shared';
+import { projectVersion } from '../store/rooms.ts';
+import { roles, saveRole, planSeats } from '../role-templates.ts';
+import { dispatchPolicy,setDispatchPolicy } from '../dispatch.ts';
+import { diagnostics } from '../diagnostics.ts';
+import { inviteNewSession, pendingInvites, resolveInvite, newSessionOptions } from '../session-invites.ts';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
 export async function workspaceRoute({
   req,
@@ -10,6 +16,14 @@ export async function workspaceRoute({
   store,
   adapters,
 }: RequestContext): Promise<void | false> {
+  if(pathname==='/v1/roles' && ['GET','POST','DELETE'].includes(method)){
+    const mode=url.searchParams.get('mode');
+    if(mode!=='demo'&&mode!=='live')throw new RangeError('无效工作区');
+    if(method==='POST')saveRole(store,adapters,mode,await readJsonBody(req));
+    if(method==='DELETE')store.db.prepare('DELETE FROM role_templates WHERE mode=? AND id=?').run(mode,url.searchParams.get('id'));
+    sendJson(res,200,{roles:roles(store,mode)});
+    return;
+  }
   const roomEntry = /^\/v1\/rooms\/([^/]+)$/.exec(pathname);
   if ((roomEntry || pathname === '/v1/projects') && (method === 'PATCH' || method === 'DELETE')) {
     const body = await readJsonBody(req);
@@ -20,6 +34,11 @@ export async function workspaceRoute({
       if (method === 'DELETE') store.deleteRoom(id, mode);
       else store.editRoom(id, mode, body);
     } else {
+      const current=projectVersion(store,mode,String(body.name));
+      if(body.projectId!==current.projectId || body.revision!==current.revision){
+        sendJson(res,409,{error:'项目版本冲突，请关闭窗口，刷新后重新确认'});
+        return;
+      }
       if (method === 'DELETE') store.deleteProject(mode, body.name, body.deleteRoomIds);
       else store.editProject(mode, body.name, body);
     }
@@ -28,14 +47,15 @@ export async function workspaceRoute({
   }
   if (pathname === '/v1/projects' && method === 'POST') {
     const body = await readJsonBody(req);
-    const name = String(body.name ?? '').trim();
-    const mode = String(body.mode);
-    if (!store.createProject(mode, name)) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const mode = body.mode;
+    if (mode !== 'demo' && mode !== 'live') throw new RangeError('无效工作区');
+    if (!store.createProject(mode, name, body.folders)) {
       sendJson(res, 409, { error: '同名项目已存在' });
       return;
     }
     store.emitEvent(null, 'project.created', { name, mode });
-    sendJson(res, 201, { name });
+    sendJson(res, 201, { name,...projectVersion(store,mode,name), folders: store.getProjectFolders(mode, name) });
     return;
   }
 
@@ -110,7 +130,7 @@ export async function workspaceRoute({
       sendJson(res, 400, { error: '无效额度或成员与工作区不匹配' });
       return;
     }
-    const { room, joinResults } = store.transaction(() => {
+    const { room, joinResults, inviteSeats } = store.transaction(() => {
       const room = store.createRoom({
         projectName: String(body.projectName ?? '默认项目'),
         name,
@@ -142,12 +162,51 @@ export async function workspaceRoute({
         store.db
           .prepare('INSERT INTO private_sessions VALUES (?,?)')
           .run(store.getBinding(ids[0])!.nativeSessionKey, room.id);
-      return { room, joinResults };
+      return { room, joinResults, inviteSeats:planSeats(store,room,body) };
     });
+    const seats=await inviteSeats?.(adapters)??[];
     sendJson(res, 201, {
+      seats,
       room: { ...room, members: store.listMembers(room.id, false), messageCount: 0, pinned:false },
       joinResults,
     });
+    return;
+  }
+
+  if (pathname==='/v1/diagnostics' && method==='GET') {
+    sendJson(res,200,{measurements:diagnostics(store)});
+    return;
+  }
+  const limits=/^\/v1\/rooms\/([^/]+)\/dispatch$/.exec(pathname);
+  if(limits && (method==='GET'||method==='PATCH')){
+    const id=decodeURIComponent(limits[1]);
+    if(method==='PATCH'){
+      const body=await readJsonBody(req);
+      setDispatchPolicy(store,id,body.product,body.ceiling);
+    }
+    sendJson(res,200,{limits:dispatchPolicy(store,id)});
+    return;
+  }
+  const pending=/^\/v1\/rooms\/([^/]+)\/invites$/.exec(pathname);
+  if(pending && (method==='GET'||method==='POST')){
+    const id=decodeURIComponent(pending[1]);
+    if(method==='POST'){
+      const body=await readJsonBody(req);
+      await resolveInvite(store,adapters,id,String(body.id),body.action);
+    }
+    sendJson(res,200,{items:pendingInvites(store,id)});
+    return;
+  }
+
+  const invitation = /^\/v1\/rooms\/([^/]+)\/new-session$/.exec(pathname);
+  if (invitation && (method === 'GET' || method === 'POST')) {
+    const roomId = decodeURIComponent(invitation[1]);
+    if (method === 'GET') {
+      const product = url.searchParams.get('product') as ProductId;
+      sendJson(res, 200, await newSessionOptions(store, adapters, roomId, product));
+    } else {
+      sendJson(res, 201, await inviteNewSession(store, adapters, roomId, await readJsonBody(req)));
+    }
     return;
   }
 

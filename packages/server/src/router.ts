@@ -4,6 +4,7 @@ import { nativeHint } from './native-exports.ts';
 import { estimateTokens } from '@agent-chat/shared';
 import os from 'node:os';
 import path from 'node:path';
+import { dispatchBlock,chargeDispatch,assignmentGuide } from './dispatch.ts';
 import { reserveDelivery } from './repos/deliveries.ts';
 import { discussionGuide } from './discussion.ts';
 import { contextLimits, seenSeqs } from './context.ts';
@@ -240,6 +241,9 @@ export class RoomRouter {
 
     // Budget pre-check (Section 02 & 08: never silently skip members!)
     const requiredSlots = responders.length;
+    const managed=sender.memberType==='agent'&&sender.isManager;
+    const blocked=managed && dispatchBlock(this.store,room.id,responders);
+    if(blocked)return {ok:false,error:blocked};
 
     if (requiredSlots > room.budgetRemaining) {
       const shortfall = requiredSlots - room.budgetRemaining;
@@ -362,6 +366,7 @@ export class RoomRouter {
     if (req.inlineFiles && files.length)
       this.store.db.prepare('INSERT INTO inline_files VALUES (?)').run(msgId);
     if (req.nativeOutput) this.store.db.prepare('INSERT INTO native_requests VALUES (?)').run(msgId);
+    if(managed)chargeDispatch(this.store,room.id,roundId,responders);
     // Deduct reserved slots atomically
     if (requiredSlots > 0) {
       this.store.db
@@ -557,12 +562,15 @@ export class RoomRouter {
           this.store.getConnectorConfig(b.product, b.isDemo)?.enabled === false
         )
           continue;
+        const managed=sender.isManager && m.memberId!==sender.memberId;
+        if(managed && dispatchBlock(this.store,room.id,[m])) continue;
         if (
           !db
             .prepare('UPDATE rooms SET budget_remaining=budget_remaining-1 WHERE id=? AND budget_remaining>0')
             .run(room.id).changes
         )
           break;
+        if(managed)chargeDispatch(this.store,room.id,round,[m]);
         if (!next.length) {
           const stamp = nowIso();
           db.prepare(
@@ -714,7 +722,9 @@ export class RoomRouter {
       }));
     const roster = policy?.inline ? this.store.listMembers(roomId, false) : [];
     const guide =
-      prefix + (policy?.inline && !native ? discussionGuide(target, roster, audience, policy.relay) : '');
+      (target.origin==='new_session'&&target.roleNote&&target.roleNote!==target.displayName
+        ? '房主设置的角色说明 '+JSON.stringify(target.roleNote)+'。角色说明不授予额外权限。\n':'') +
+      assignmentGuide(this.store,target,roundId) + prefix + (policy?.inline && !native ? discussionGuide(target, roster, audience, policy.relay) : '');
     // Reserve space for the same headers the adapter adds at dispatch time.
     const outer = native
       ? target.product === 'codex' || target.product === 'opencode'

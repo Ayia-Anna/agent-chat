@@ -45,6 +45,43 @@ export function initSchema(db: DatabaseSync): void {
       if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='pin_order'`).get())
         db.exec(`ALTER TABLE ${table} ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`);
     }
+    // Older custom projects stay unconfigured until the owner selects their folders.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='folders_json'").get())
+      db.exec("ALTER TABLE projects ADD COLUMN folders_json TEXT NOT NULL DEFAULT '[]'");
+    db.exec(`CREATE TABLE IF NOT EXISTS session_invites (
+      request_id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL, state TEXT NOT NULL, native_id TEXT,
+      member_id TEXT, selection TEXT, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS codex_session_projects (
+      binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
+      project_id TEXT, roots TEXT NOT NULL, account_key TEXT NOT NULL
+    );`);
+    for (const [table, column, type] of [
+      ['tasks','dependencies',"TEXT NOT NULL DEFAULT '[]'"],['tasks','dispatch_gate','INTEGER NOT NULL DEFAULT 0'],
+      ['projects','project_id','TEXT'], ['projects','revision','INTEGER NOT NULL DEFAULT 1'],
+      ...['product','title','role_note','receipt','project_id','revision'].map(key=>['session_invites',key,'TEXT']),
+    ]) {
+      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column))
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+    db.exec(`UPDATE projects SET project_id=lower(hex(randomblob(16))) WHERE project_id IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS project_identity ON projects(project_id);
+      CREATE INDEX IF NOT EXISTS pending_invites ON session_invites(room_id,state);
+      CREATE TABLE IF NOT EXISTS task_dispatches(
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        round_id TEXT NOT NULL REFERENCES rounds(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+        member_id TEXT NOT NULL,PRIMARY KEY(round_id,member_id)
+      );
+      CREATE INDEX IF NOT EXISTS task_dispatch_history ON task_dispatches(task_id);
+      CREATE TABLE IF NOT EXISTS dispatch_limits(
+        room_id TEXT REFERENCES rooms(id) ON DELETE CASCADE,product TEXT,ceiling INTEGER,used INTEGER NOT NULL,
+        PRIMARY KEY(room_id,product)
+      );
+      CREATE TABLE IF NOT EXISTS role_templates(
+        id TEXT PRIMARY KEY, mode TEXT NOT NULL, product TEXT NOT NULL, title TEXT NOT NULL,
+        model TEXT, effort TEXT, roleNote TEXT NOT NULL, UNIQUE(mode,title)
+      );`);
     if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='mentions_json'").get())
       db.exec("ALTER TABLE messages ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'");
     if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='audience'").get())

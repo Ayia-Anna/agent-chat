@@ -889,7 +889,7 @@ textarea:focus-visible {
 .rail-head>*{margin-left:auto;color:var(--accent);font-family:var(--mono)}
 .folder{padding:6px 0 10px;border-bottom:1px solid var(--divider)}
 .folder>div button:first-child{flex:1;min-width:0;justify-content:flex-start;font-size:14px;padding:9px 3px}
-.folder>div .ui-icon,.folder button:hover,.person button[aria-pressed=true],.member-tabs [aria-pressed=true],.media-item>button,.pick{color:var(--accent)}
+.folder>div .ui-icon,.folder button:hover,.person button[aria-pressed=true],.member-tabs [aria-pressed=true],.pick{color:var(--accent)}
 .folder strong,.room-item>span,.person strong,.person small{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .folder small,.person small,.rail-form small,.empty-group,.round-tip,.settings-form p{font-size:12px;color:var(--dim)}
 .folder small{font-family:var(--mono)}
@@ -910,14 +910,16 @@ textarea:focus-visible {
 .settings-form p{line-height:1.7;font-size:14px;overflow-wrap:anywhere}
 .settings-form button{margin:6px 8px 0 0}
 .empty-chat{margin:auto;text-align:center}
-.media-item{display:grid;grid-template-columns:minmax(0,max-content) auto;align-items:center;justify-items:start;gap:5px;margin-top:10px}
-.media-item>button{background:var(--muted-bg);white-space:normal;overflow-wrap:anywhere;font-size:13px}
-.preview{width:min(320px,100%);height:180px;background:#111;display:grid;place-items:center}
+.media-item{display:grid;width:min(320px,100%);grid-template-columns:minmax(0,1fr) max-content;gap:5px;margin-top:10px}
+.media-download{min-width:0;background:var(--muted-bg);color:var(--accent);font-size:13px;text-align:left;padding-inline:10px}
+.media-download span{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.media-download small{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.media-copy{min-width:6em;font-size:12px;color:var(--dim)}
+.media-copy:hover{color:var(--accent)}
+.preview{grid-template-columns:minmax(0,1fr);height:180px;background:#111;display:grid;place-items:center}
 .preview button{padding:0;width:100%;height:180px}
 .preview img,.preview video{max-width:100%;max-height:180px}
 .media-item>.preview,.media-item>small{grid-column:1/-1}
-.media-item>button+button{background:transparent;color:var(--muted);font-size:12px}
-.media-item>button+button:hover{color:var(--accent)}
 .media-item dialog{background:var(--panel);border:1px solid var(--line);cursor:zoom-out}
 .media-item dialog::backdrop{background:#000b}
 .media-item dialog img{max-width:83vw;max-height:80vh}
@@ -1248,7 +1250,11 @@ details[open]>summary:before{transform:rotate(135deg)}
 .window-controls{display:flex;color:var(--dim)}
 .window-controls button{width:46px;padding:0;justify-content:center}
 .window-controls button:hover{background:#ffffff0e;color:var(--title)}
+.window-controls button:focus-visible{outline:none;background:#6b6862;color:white}
 .window-controls button:last-child:hover{background:#bf3833;color:white}
+@media (forced-colors:active){
+  .window-controls button:focus-visible{outline:2px solid Highlight;outline-offset:-3px}
+}
 
 .workspace .workspace-rail{padding-top:32px}
 @media(min-width:991px){.workspace .workspace-rail{padding-top:21px}}
@@ -1295,3 +1301,25 @@ details[open]>summary:before{transform:rotate(135deg)}
 .journal-files summary{cursor:pointer;color:var(--fg)}
 .journal-files input{width:100%;font:12px var(--mono);background:var(--panel);color:var(--title);padding:6px;border:1px solid var(--line);margin-top:4px}
 .journal-files small{color:var(--dim)}
+
+.role-templates {
+  max-height: 28vh; overflow: auto; border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px; font-size: 13px; margin-top: 12px;
+}
+.role-templates > div, .role-templates label { display: flex; align-items: center; gap: 10px; }
+.role-templates > div { justify-content: space-between; padding-block: 6px; }
+.role-templates button { flex-shrink: 0; color: var(--dim); }
+.role-templates small { display: block; color: var(--dim); overflow-wrap: anywhere; }
+.pending-invites { padding: 8px 0; font-size: 12px; }
+.pending-invites > div { padding-block: 7px; border-bottom: 1px solid var(--line); }
+.pending-invites small { display: block; color: var(--dim); margin-bottom: 6px; }
+.pending-invites button + button { margin-left: 10px; }
+.pending-invites [role=alert] { color: var(--danger); }
+
+.dispatch-limits summary, .task-dependencies summary { cursor: pointer; padding: 7px 0; }
+.dispatch-limits form { margin-block: 7px; display: flex; align-items: center; }
+.dispatch-limits span { flex: 1; }
+.dispatch-limits input { background: var(--panel); color: var(--title); width: 58px; padding: 5px; }
+.task-dependencies { font-size: 13px; max-height: 22vh; overflow: auto; }
+.task-dependencies label { display: block; padding: 5px; line-height: 1.5; }
+.modal-box:has(.task-dependencies,.role-templates) { max-height: 90vh; overflow: auto; }

@@ -1,13 +1,13 @@
 import {TitleTools} from './components/TitleTools';
 import {WindowControls} from './components/WindowControls';
 import type { ApprovalRecord } from '@agent-chat/shared';
-import { useCallback, useEffect, useState } from 'react';
-import { api, subscribeRoomEvents, type RoomWithMembers } from './api';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { api, apiFetch, type RoleTemplate, subscribeRoomEvents, type RoomWithMembers } from './api';
 import { ChatView } from './components/ChatView';
-import { SessionsView } from './components/SessionsView';
-import { ApprovalsView } from './components/ApprovalsView';
-import { TasksView } from './components/TasksView';
-import { SettingsView } from './components/SettingsView';
+const SessionsView=lazy(()=>import('./components/SessionsView').then(m=>({default:m.SessionsView})));
+const ApprovalsView=lazy(()=>import('./components/ApprovalsView').then(m=>({default:m.ApprovalsView})));
+const TasksView=lazy(()=>import('./components/TasksView').then(m=>({default:m.TasksView})));
+const SettingsView=lazy(()=>import('./components/SettingsView').then(m=>({default:m.SettingsView})));
 
 import {NavigationContext,type TabKey} from './components/WorkspaceRail';
 
@@ -20,6 +20,8 @@ export function App() {
   const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'live'>('live');
   const [projects,setProjects]=useState(['默认项目']);
   const [pinnedProjects,setPinnedProjects]=useState<string[]>([]);
+  const [versions,setVersions]=useState(new Map<string,import("./api").ProjectVersion>());
+  const [projectFolders,setProjectFolders]=useState(new Map<string,string[]>());
   const [project,setProject]=useState('默认项目');
   const [rooms, setRooms] = useState<RoomWithMembers[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>('');
@@ -30,6 +32,19 @@ export function App() {
   const [showNewRoomModal, setShowNewRoomModal] = useState(false);
   const [isolateHosts,setIsolateHosts]=useState(false);
   const [exclusive,setExclusive]=useState(false);
+  const [templates,setTemplates]=useState<RoleTemplate[]>([]);
+  const [roles,selectRoles]=useState<string[]>([]);
+  const [creating,lock]=useState(false);
+  const [seatResults,showResults]=useState<{title:string;error?:string}[]>([]);
+  const roleUrl='/v1/roles?mode='+workspaceMode;
+  useEffect(()=>{
+    if(!showNewRoomModal)return;
+    let alive=true;
+    selectRoles([]);setTemplates([]);
+    apiFetch<{roles:RoleTemplate[]}>(roleUrl).then(r=>{if(alive)setTemplates(r.roles)})
+      .catch(e=>{if(alive)setCreationError(e.message)});
+    return ()=>{alive=false};
+  },[roleUrl,showNewRoomModal]);
   const [creationError,setCreationError]=useState('');
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomBindings, setNewRoomBindings] = useState<string[]>([]);
@@ -58,6 +73,7 @@ export function App() {
     setTab('chat');
     setPast([]);setFuture([]);
     setRooms([]);setProjects(['默认项目']);setPinnedProjects([]);setProject('默认项目');
+    setVersions(new Map());setProjectFolders(new Map());
     setActiveRoomId('');
     setNewRoomBindings([]);
     setNewRoomName('');
@@ -80,6 +96,8 @@ export function App() {
         if (signal.aborted) return;
         setRooms(res.rooms);setProjects(res.projects);
         setPinnedProjects(res.pinnedProjects ?? []);
+        setVersions(new Map(Object.entries(res.projectVersions)));
+        setProjectFolders(new Map(Object.entries(res.projectFolders ?? {})));
         const validIds=new Set(res.rooms.map(r=>r.id));
         const available=(place:Place)=>!place.room||validIds.has(place.room);
         setPast(history=>history.every(available)?history:history.filter(available));
@@ -110,10 +128,14 @@ export function App() {
   const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? rooms[0] ?? null;
 
   const handleCreateRoom = async () => {
-    if (!newRoomName.trim()) return;
+    if (!newRoomName.trim()||creating) return;
+    const confirmUserNotification=workspaceMode==='live'&&!exclusive&&!isolateHosts&&
+      templates.some(t=>roles.includes(t.id)&&t.product==='antigravity');
+    if(confirmUserNotification&&!confirm('房主点名 Antigravity 角色时，允许以用户身份发送桥接通知？'))return;
+    lock(true);setCreationError('');
     try{
     const res = await api.createRoom({
-      exclusive,isolateHosts,
+      exclusive,isolateHosts,confirmUserNotification,roles:exclusive||isolateHosts?[]:roles,version:versions.get(project),
       name: (exclusive?'私聊 · ':isolateHosts?'隔离群 · ':'')+newRoomName.trim(),
       projectName: project,
       mode: workspaceMode,
@@ -123,9 +145,10 @@ export function App() {
     setShowNewRoomModal(false);
     setNewRoomName('');
     setNewRoomBindings([]);
+    showResults(res.seats);
     visit('chat',res.room.id);
     triggerRefresh();
-    }catch(e){setCreationError((e as Error).message)}
+    }catch(e){setCreationError((e as Error).message)}finally{lock(false)}
   };
 
   return (
@@ -167,6 +190,7 @@ export function App() {
           onSelectRoom={id=>visit('chat',id)}
           onOpenInvite={() => visit('sessions')}
           projects={projects} pinnedProjects={pinnedProjects} workspaceMode={workspaceMode}
+          versions={versions} projectFolders={projectFolders}
           onOpenCreateRoom={(name) => {
             setProject(name);
             setNewRoomBindings([]);
@@ -179,6 +203,7 @@ export function App() {
         />
       </div>
 
+      <Suspense fallback={<p role="status">正在载入…</p>}>
       {tab === 'sessions' && (
         <SessionsView key={workspaceMode}
           workspaceMode={workspaceMode}
@@ -227,8 +252,17 @@ export function App() {
         />
       )}
 
+      </Suspense>
+      {seatResults.length>0&&<div className="modal-backdrop">
+        <div className="modal-box" role="dialog" aria-label="角色入群结果">
+          <h2>角色入群结果</h2>
+          {seatResults.map(s=><p key={s.title}>{s.title} · {s.error||'已加入'}</p>)}
+          {seatResults.some(s=>s.error)&&<p>若已创建原生对话，请到「讨论与恢复」核对邀请。</p>}
+          <button className="btn-primary" onClick={()=>showResults([])}>完成</button>
+        </div>
+      </div>}
       {showNewRoomModal && (
-        <div className="modal-backdrop" onClick={() => setShowNewRoomModal(false)}>
+        <div className="modal-backdrop" onClick={() => !creating&&setShowNewRoomModal(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <h2>新建讨论群</h2>
             {creationError&&<p role="alert" style={{color:'var(--danger)'}}>{creationError}</p>}
@@ -248,12 +282,28 @@ export function App() {
               workspaceMode==='live'&&newRoomBindings.length>1?<label><input type="checkbox" checked={isolateHosts} onChange={e=>setIsolateHosts(e.target.checked)}/> 隔离群 · {newRoomBindings.length} 位成员。仅接受从未入群的对话，离群后也不能用于其他群。请选空白对话，原生历史和共享记忆仍保留。</label>:
               <>初始携带已选会话：{newRoomBindings.length} 位（创建后随时可邀请同一产品的更多会话）</>}
             </p>
+            {!isolateHosts&&!exclusive&&templates.length>0&&<fieldset className="role-templates" disabled={creating}>
+              <legend>按角色新建对话 · 已选 {roles.length}</legend>
+              {templates.map(r=><div key={r.id}>
+                <label><input type="checkbox" checked={roles.includes(r.id)} onChange={e=>
+                  selectRoles(e.target.checked?[...roles,r.id]:roles.filter(x=>x!==r.id))}/>
+                  <span>{r.title} · {r.product}<small>{[r.model||'默认模型',r.effort,r.roleNote].filter(Boolean).join(' · ')}</small></span>
+                </label>
+                <button type="button" onClick={async()=>{
+                  if(!confirm('删除角色模板「'+r.title+'」？已有成员不受影响。'))return;
+                  try{
+                    const res=await apiFetch<{roles:RoleTemplate[]}>(roleUrl+'&id='+r.id,{method:'DELETE'});
+                    setTemplates(res.roles);selectRoles(roles.filter(x=>x!==r.id));
+                  }catch(e){setCreationError((e as Error).message)}
+                }}>删除</button>
+              </div>)}
+            </fieldset>}
             <div className="modal-actions">
-              <button className="btn-outline" onClick={() => setShowNewRoomModal(false)}>
+              <button className="btn-outline" onClick={() => !creating&&setShowNewRoomModal(false)}>
                 取消
               </button>
-              <button className="btn-primary" disabled={!newRoomName.trim()} onClick={handleCreateRoom}>
-                创建讨论群
+              <button className="btn-primary" disabled={creating||!newRoomName.trim()} onClick={handleCreateRoom}>
+                {creating?'正在创建…':'创建讨论群'}
               </button>
             </div>
           </div>

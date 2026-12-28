@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { SoftwareUpdate } from '@agent-chat/shared';
 import { apiFetch } from '../api';
-import { Markdown } from './Markdown';
+import { Markdown } from './DeferredMarkdown';
 
 const steps = {
   checking:'正在检查 GitHub…', queued:'等待桌面端接收…',

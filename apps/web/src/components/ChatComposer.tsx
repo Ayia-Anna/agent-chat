@@ -1,6 +1,6 @@
 import { MentionEditor } from './MentionEditor';
 import { Icon } from './Icon';
-import { Markdown } from './Markdown';
+import { Markdown } from './DeferredMarkdown';
 import { DraftFiles } from './DraftFiles';
 import type { useChatDraft } from './useChatDraft';
 export function ChatComposer({

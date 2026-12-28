@@ -1,0 +1,115 @@
+{
+  "scope": "Agent Chat process restart, new room per product, group history disabled",
+  "native": [
+    {
+      "product": "codex",
+      "version": "0.180.0-alpha.5.1",
+      "roots": 2,
+      "model": "gpt-6.3-astra",
+      "session": {
+        "model": "gpt-6.3-astra",
+        "effort": "high"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "turnToReplyMs": [
+        13030,
+        6116
+      ]
+    },
+    {
+      "product": "opencode",
+      "version": "2.5.1",
+      "roots": 1,
+      "model": "volcengine-agent-plan/ark-code-latest",
+      "session": {
+        "model": "volcengine-agent-plan/ark-code-latest",
+        "effort": "default"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "turnToReplyMs": [
+        53720,
+        7342
+      ]
+    },
+    {
+      "product": "deepseek-harness",
+      "version": "0.4.0-rc.1",
+      "roots": 1,
+      "model": "ark-code-latest",
+      "session": {
+        "model": "ark / ark-code-latest",
+        "effort": null
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "turnToReplyMs": [
+        11814,
+        5711
+      ]
+    },
+    {
+      "product": "kimi-code",
+      "version": "2.11.1",
+      "roots": 1,
+      "model": "ark-code-latest",
+      "session": {
+        "model": "ark-code-latest",
+        "effort": null
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "turnToReplyMs": [
+        7689,
+        4047
+      ]
+    },
+    {
+      "product": "antigravity",
+      "version": "2.43.1",
+      "roots": 0,
+      "model": "flash",
+      "session": {
+        "model": "gemini-4-hydrogen-tiered",
+        "effort": "high"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "turnToReplyMs": [
+        12585,
+        9658
+      ]
+    }
+  ],
+  "additional": [
+    {
+      "product": "kimi-code",
+      "version": "2.11.1",
+      "provider": "managed:kimi-code",
+      "empty": "pass",
+      "firstRealTurn": "access denied (HTTP 403)",
+      "multiTurnResume": "not run"
+    }
+  ]
+}

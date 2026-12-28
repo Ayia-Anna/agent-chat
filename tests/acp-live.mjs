@@ -54,7 +54,7 @@ for(const verdict of ['cancelled','denied','expired']){
     nativeSessionId=(await rpc(2,'session/new',{cwd,mcpServers:[]})).sessionId;
   }finally{await client.close()}
   const b=store.upsertBinding({product:'kimi-code',surface:'test',nativeSessionId,projectPath:cwd,nativeTitle:'test',displayName:'OpenCode ACP test',origin:'original',onlineState:'auto_reply',isDemo:false,capabilities});
-  const roomId=store.createRoom({projectName:'test',name:'ACP',mode:'live',budgetTotal:2}).id;
+  const roomId=store.createRoom({projectName:'',name:'ACP',mode:'live',budgetTotal:2}).id;
   store.addMembersBatch(roomId,[{bindingId:b.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId);
   const sent=scheduler.sendMessage({roomId,mode:'mention',text:'fixture',confirmedPreview:true,responderMemberIds:[member.memberId]});

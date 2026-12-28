@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import {desktopConversationService,type ConversationService} from './antigravity-host.ts';
 import { runTool } from './process.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +24,14 @@ const ANTIGRAVITY_CAP: CapabilityDeclaration = {
   toolIsolation: 'host_policy',
 };
 
+// The desktop's ConversationService assigns a sentinel to ungrouped chats.
+function unassignedRoot(c:{id?:unknown;projectId?:unknown;parentConversationId?:unknown;metadata?:unknown}){
+  const meta=c.metadata as {projectId?:unknown;rootConversationId?:unknown;parentConversationId?:unknown}|undefined;
+  return !c.parentConversationId && !meta?.parentConversationId &&
+    (!meta?.rootConversationId || meta.rootConversationId===c.id) &&
+    [c.projectId,meta?.projectId].every(id=>id===undefined || id===null || id==='' || id==='outside-of-project');
+}
+
 export function locateAgentApiBat(customPath?: string | null): string | null {
   if (customPath && fs.existsSync(customPath)) return customPath;
   const candidate = path.join(os.homedir(), '.gemini', 'antigravity', 'bin', 'agentapi.bat');
@@ -32,7 +42,7 @@ export function locateAgentApiBat(customPath?: string | null): string | null {
  * Real Antigravity adapter (Section 04.2):
  * - Queues authorized short fixed-arg notices for the Antigravity Sidecar (`agentapi send-message`)
  * - Optionally queries `product.v1.ConversationService` ONLY when host env vars
- *   (`ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN`) are injected into a supported runtime
+ *   are injected or the desktop's loopback hub has been verified
  * - Never concatenates raw chat bodies into `agentapi.bat` command lines (T11)
  * - Replies arrive via authenticated MCP `room_reply(deliveryId, text, refs)`
  */
@@ -40,15 +50,68 @@ export class AntigravityAdapter implements AgentAdapter {
   readonly product: ProductId = 'antigravity';
   readonly displayName = 'Antigravity';
   private customBinaryPath: string | null = null;
-  private readonly service: { address: string; csrf: string } | null;
-  constructor(service: { address: string; csrf: string } | null = null) {
-    this.service = service;
+  private readonly injected: ConversationService|null;
+  private readonly desktop:boolean;
+  private lookup?:Promise<ConversationService|null>;
+  private validUntil=0;
+
+  constructor(service:ConversationService|null=null,desktop=false) {
+    this.injected=service;
+    this.desktop=desktop;
+  }
+
+  private async service(){
+    if(this.injected||!this.desktop)return this.injected;
+    if(!this.lookup||this.validUntil<Date.now()){
+      this.validUntil=Date.now()+15000;
+      this.lookup=desktopConversationService();
+    }
+    return this.lookup;
+  }
+
+  async canCreate(){return !!await this.service()}
+
+  async createSession(input: {
+    title: string; folders: string[]; model?: string; effort?: string;
+  }): Promise<DiscoveredSession> {
+    const service=await this.service();
+    if (!service || input.folders.length)
+      throw new RangeError('Antigravity 需要宿主提供会话服务，当前仅支持默认项目');
+    const { address, csrf } = service;
+    try {
+      const response = await fetch(`http://${address}/product.v1.ConversationService/CreateConversation`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+        headers: {
+          'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        // No prompt and no projectId create an idle, unassigned conversation.
+        body: JSON.stringify({
+          title: input.title, model: input.effort ? input.model + '-' + input.effort : input.model,
+        }),
+      });
+      if (!response.ok) throw new RangeError('Antigravity 未接受创建请求，请检查宿主和模型');
+      const { conversation } = await response.json() as {
+        conversation?: {id: string; parentConversationId?: string; metadata?: {projectId?: string}};
+      };
+      if (!conversation?.id || !/^[a-zA-Z0-9_-]{4,80}$/.test(conversation.id) ||
+          !unassignedRoot(conversation))
+        throw new RangeError('Antigravity 返回的对话或项目不匹配，请核对原生端');
+      return {
+        nativeSessionId: conversation.id, nativeTitle: input.title, projectPath: '',
+        surface: 'antigravity-app', onlineState: 'manual_collect', capabilities: ANTIGRAVITY_CAP,
+        model: input.model ?? 'flash', effort: input.effort,
+      };
+    } catch (error) {
+      if (error instanceof RangeError) throw error;
+      throw new RangeError('Antigravity 创建结果未知，请先在原生端核对');
+    }
   }
 
   async probe(customBinaryPath?: string | null) {
     if (customBinaryPath !== undefined) this.customBinaryPath = customBinaryPath;
     const bat = locateAgentApiBat(this.customBinaryPath);
-    const hasConvService = Boolean(this.service);
+    const hasConvService = Boolean(await this.service());
 
     if (!bat) {
       return {
@@ -73,7 +136,7 @@ export class AntigravityAdapter implements AgentAdapter {
       version: 'App (agentapi)',
       binaryPath: bat,
       detail: hasConvService
-        ? '已发现 agentapi.bat 且当前运行环境存在 ConversationService 注入（需启用桥接插件并验证普通旧对话唤醒）'
+        ? '已连接 Antigravity 会话服务。群聊收发需启用桥接插件。'
         : '已发现 agentapi.bat；需安装并启用 plugins/antigravity-agent-chat 全局插件以接入 Sidecar、Hook 与 MCP',
       capabilities: {
         ...ANTIGRAVITY_CAP,
@@ -82,8 +145,8 @@ export class AntigravityAdapter implements AgentAdapter {
     };
   }
 
-  async discover(projectPath?: string): Promise<DiscoveredSession[]> {
-    const env = this.service;
+  async discover(projectPath?: string, unassigned=false): Promise<DiscoveredSession[]> {
+    const env = await this.service();
     if (!env) return [];
     try {
       const res = await fetch(`http://${env.address}/product.v1.ConversationService/ListConversations`, {
@@ -101,7 +164,8 @@ export class AntigravityAdapter implements AgentAdapter {
       const data = (await res.json()) as { conversations?: Array<Record<string, unknown>> };
       const list = data.conversations ?? [];
       return list
-        .filter((c) => typeof c.id === 'string' && !!c.id && !c.parentConversationId)
+        .filter((c) => typeof c.id === 'string' && !!c.id && !c.parentConversationId &&
+          (!unassigned || unassignedRoot(c)))
         .map<DiscoveredSession>((c) => {
           const state = (c.state as Record<string, unknown> | undefined) ?? {};
           const ann = (c.annotations as Record<string, unknown> | undefined) ?? {};
@@ -126,7 +190,7 @@ export class AntigravityAdapter implements AgentAdapter {
   async verify(binding: BindingRecord) {
     if (binding.status !== 'active')
       return { ok: false, onlineState: 'offline' as const, reason: '绑定已撤销' };
-    const env = this.service;
+    const env = await this.service();
     if (env) {
       try {
         const res = await fetch(`http://${env.address}/product.v1.ConversationService/GetConversation`, {
@@ -167,8 +231,18 @@ export class AntigravityAdapter implements AgentAdapter {
     if (!/^[a-zA-Z0-9_-]{4,80}$/.test(input.binding.nativeSessionId)) {
       return { state: 'failed', errorText: '无效的 Antigravity 对话 ID 格式' };
     }
-    if (this.service) {
-      const status = await this.verify(input.binding);
+    if (await this.service()) {
+      let status = await this.verify(input.binding);
+      // room_reply is published before the host finishes its final step.
+      // Poll status only. Never send a second notification to wake a busy chat.
+      const deadline=Date.now()+12000;
+      while(status.ok && status.onlineState==='waiting_human' && Date.now()<deadline){
+        if(input.canSubmit?.()===false)return {state:'cancelled'};
+        await sleep(600);
+        status=await this.verify(input.binding);
+        if(status.reason && status.onlineState!=='waiting_human')
+          return {state:'failed',errorText:'无法确认原会话已空闲，未投递'};
+      }
       if (!status.ok || status.onlineState === 'waiting_human')
         return { state: 'failed', errorText: status.reason || '原会话正忙，未投递' };
       if (input.canSubmit?.() === false) return { state: 'cancelled' };

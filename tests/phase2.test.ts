@@ -22,7 +22,7 @@ function harness(file=':memory:') {
 
 test('1,000 messages: bounded pages, parent outside page, SSE delta',async t=>{
   const {store,app,scheduler,db}=harness();
-  const roomId=store.createRoom({projectName:'test',name:'long',mode:'demo'}).id;
+  const roomId=store.createRoom({projectName:'',name:'long',mode:'demo'}).id;
   const {url}=await app.listen();
   t.after(async()=>{await app.close();db.close()});
   let parent='';
@@ -85,11 +85,24 @@ test('ACP load/resume filters replay, permissions, unrelated notifications, mixe
   }
 });
 
+test('ACP distinguishes explicit refusals from ambiguous or partial replies and redacts details',async()=>{
+  for(const mode of ['subscription','no-model','unknown','partial']){
+    const adapter=new AcpAdapter({product:'kimi-code',displayName:'test',command:process.execPath,
+      args:[path.resolve('tests/acp-fixture.mjs'),mode]});
+    const [binding]=await adapter.discover('/e/Github/agent-chat');
+    const result=await adapter.submit({deliveryId:'job',binding,envelopeText:'test'} as SubmitDeliveryInput);
+    assert.equal(result.state,['subscription','no-model'].includes(mode)?'failed':'unknown_submit');
+    assert.doesNotMatch(result.errorText??'',/PRIVATE/);
+    if(mode==='subscription')assert.match(result.errorText??'',/订阅/);
+    if(mode==='no-model')assert.match(result.errorText??'',/尚未设置模型/);
+  }
+});
+
 test('restart, one claim, one challenge, stdio reply advances main scheduler to second native seat',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-'));
   const file=path.join(dir,'test.sqlite');
   const one=harness(file);
-  const roomId=one.store.createRoom({name:'chain',projectName:'test',mode:'live',budgetTotal:5}).id;
+  const roomId=one.store.createRoom({name:'chain',projectName:'',mode:'live',budgetTotal:5}).id;
   const bindings=['native-a','native-b'].map(nativeSessionId=>one.store.upsertBinding({
     product:'antigravity',surface:'test',nativeSessionId,projectPath:dir,nativeTitle:'test',displayName:nativeSessionId,
     origin:'original',onlineState:'manual_collect',isDemo:false,capabilities:{
@@ -254,7 +267,7 @@ test('OpenCode settings keep password private, HTTP poll publishes once and clea
   const [s]=await adapters.opencode.discover('E:/repo');
   assert.equal(s.projectPath,'');
   const binding=store.upsertBinding({...s,product:'opencode',origin:'original',displayName:'OC',isDemo:false});
-  const roomId=store.createRoom({name:'test',projectName:'P',mode:'live'}).id;
+  const roomId=store.createRoom({name:'test',projectName:'',mode:'live'}).id;
   store.addMembersBatch(roomId,[{bindingId:binding.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId)!;
   const m=scheduler.sendMessage({roomId,text:'test',mode:'mention',responderMemberIds:[member.memberId],confirmedPreview:true});
@@ -296,7 +309,7 @@ test('only the scoped Codex companion can claim a definite daemon failure once',
   const binding=store.upsertBinding({product:'codex',surface:'codex-cli',nativeSessionId:thread,
     projectPath:'E:/test',nativeTitle:'fixture',displayName:'cx',origin:'original',onlineState:'manual_collect',isDemo:false,
     capabilities:{discover:'list',deliver:'queue',wake:'unverified',reply:'explicit_mcp',stream:false,cancel:'manual',idempotentSend:false,toolIsolation:'host_policy'}});
-  const roomId=store.createRoom({name:'test',projectName:'P',mode:'live'}).id;
+  const roomId=store.createRoom({name:'test',projectName:'',mode:'live'}).id;
   store.addMembersBatch(roomId,[{bindingId:binding.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId)!;
   adapters.codex.submit=async input=>classifyQueueResult({status:0,stdout:'',
@@ -318,7 +331,7 @@ test('sidecar crash after claim before ack never redispatches or charges twice',
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-'));
   const file=path.join(dir,'test.sqlite');
   const one=harness(file);
-  const roomId=one.store.createRoom({name:'chain',projectName:'test',mode:'live',budgetTotal:5}).id;
+  const roomId=one.store.createRoom({name:'chain',projectName:'',mode:'live',budgetTotal:5}).id;
   const bindings=['native-a','native-b'].map(nativeSessionId=>one.store.upsertBinding({
     product:'antigravity',surface:'test',nativeSessionId,projectPath:dir,nativeTitle:'test',displayName:nativeSessionId,
     origin:'original',onlineState:'manual_collect',isDemo:false,capabilities:{

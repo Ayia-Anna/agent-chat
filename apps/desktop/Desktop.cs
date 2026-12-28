@@ -58,7 +58,7 @@ class Desktop:Form {
     // Win32 hit tests and the painted top inset are physical pixels. The
     // WebView tracks its own monitor scale, so leave document zoom alone.
     int Pixels(int dip){return (dip*DeviceDpi+48)/96;}
-    bool customFrame;
+    bool customFrame, supportsFrame, pickingFolder;
     void SetFrame(bool enabled){
         if(customFrame==enabled)return;
         customFrame=enabled;
@@ -111,6 +111,19 @@ class Desktop:Form {
         if(!IsWorkbench(Url,args.Source) || closing)return;
         string cmd;
         try{cmd=args.TryGetWebMessageAsString();}catch(ArgumentException){return;}
+        if(cmd=="folders:probe"){
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:available"}));
+            return;
+        }
+        if(cmd=="folders:pick"){
+            if(!pickingFolder){
+                pickingFolder=true;
+                // Return from the WebView2 callback before entering a modal message loop.
+                BeginInvoke(new Action(PickProjectFolder));
+            }
+            return;
+        }
+        if(!supportsFrame)return;
         if(cmd=="window:ready"){SetFrame(true);UpdateFrame();return;}
         if(!customFrame)return;
         switch(cmd){
@@ -118,6 +131,18 @@ class Desktop:Form {
             case "window:toggle":WindowState=IsZoomed(Handle)?FormWindowState.Normal:FormWindowState.Maximized;break;
             case "window:close":Close();break;
         }
+    }
+    void PickProjectFolder(){
+        string path=null,error=null;
+        try{
+            if(closing||browser.Source==null||!IsWorkbench(Url,browser.Source.AbsoluteUri))return;
+            using(var picker=new FolderBrowserDialog{Description="选择项目源文件夹",ShowNewFolderButton=true}){
+                if(picker.ShowDialog(this)==DialogResult.OK)path=picker.SelectedPath;
+            }
+        }catch(Exception){error="无法打开文件夹选择器，请输入绝对路径。";}
+        finally{pickingFolder=false;}
+        if(!closing&&!browser.IsDisposed&&browser.CoreWebView2!=null&&browser.Source!=null&&IsWorkbench(Url,browser.Source.AbsoluteUri))
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:result",path,error}));
     }
     void Notice(string text){tray.ShowBalloonTip(4000,"Agent Chat",text,ToolTipIcon.Info);}
     static Uri UpdateAddress(string input){
@@ -311,11 +336,11 @@ class Desktop:Form {
                 await browser.EnsureCoreWebView2Async(env);
                 browser.CoreWebView2.Settings.AreHostObjectsAllowed=false;
                 var core=browser.CoreWebView2;
-                core.Settings.IsWebMessageEnabled=false;
+                core.Settings.IsWebMessageEnabled=true;
+                core.WebMessageReceived+=WindowCommand;
                 try{
                     core.Settings.IsNonClientRegionSupportEnabled=true;
-                    core.Settings.IsWebMessageEnabled=true;
-                    core.WebMessageReceived+=WindowCommand;
+                    supportsFrame=true;
                     core.NavigationCompleted+=(sender,args)=>{if(!args.IsSuccess)SetFrame(false);};
                     core.ProcessFailed+=(sender,args)=>SetFrame(false);
                 }catch(NotImplementedException){ /* Older runtimes keep their native title bar. */ }

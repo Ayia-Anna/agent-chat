@@ -1,7 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import type {ApprovalRecord, TaskRecord, ConclusionRecord, RoomRecord} from '@agent-chat/shared';
 import {api} from '../api';
-import {TaskDialog} from './TasksView';
+import {lazy,Suspense} from 'react';
+const TaskDialog=lazy(()=>import('./TasksView').then(m=>({default:m.TaskDialog})));
 import {Icon} from './Icon';
 
 export function Budget({room,busy,add}:{room:RoomRecord;busy:boolean;add:(n:number)=>Promise<boolean>}) {
@@ -102,7 +103,7 @@ export function RoomDesk({room,requests,refresh,changed}:DeskProps){
       <small>{c.sourceSeqs.map(n=>'#'+n).join(' · ')}</small>
     </details>)}
     </Fold>
-    {selected&&<TaskDialog task={selected} workspaceMode={room.mode} refreshSignal={refresh} onMutated={changed} close={()=>select(undefined)}/>}
+    {selected&&<Suspense fallback={null}><TaskDialog task={selected} workspaceMode={room.mode} refreshSignal={refresh} onMutated={changed} close={()=>select(undefined)}/></Suspense>}
   </>;
 }
 

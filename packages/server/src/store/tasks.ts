@@ -12,6 +12,8 @@ export function createTask(
     sourceMessageId?: string | null;
     sourceSeq?: number | null;
     title: string;
+    dependencies?:string[];
+    dispatchGate?:boolean;
     goal?: string;
     assigneeMemberId: string;
     reviewerMemberId: string;
@@ -40,12 +42,20 @@ export function createTask(
   if (input.assigneeMemberId === input.reviewerMemberId) {
     return { ok: false, error: '任务负责人与复核人必须为不同会话成员（第 15 节规范）' };
   }
+  const dependencies=input.dependencies??[];
+  if(!Array.isArray(dependencies)||dependencies.length>32||new Set(dependencies).size!==dependencies.length||
+     dependencies.some(id=>typeof id!=='string'||this.getTask(id)?.roomId!==input.roomId))
+    return {ok:false,error:'请检查前置任务是否属于本群且未重复'};
+  if(input.status && input.status!=='todo' && dependencies.some(id=>this.getTask(id)?.status!=='done'))
+    return {ok:false,error:'请先完成前置任务'};
+  if(input.dispatchGate && this.db.prepare("SELECT 1 FROM tasks WHERE assignee_member_id=? AND dispatch_gate=1 AND status<>'done'")
+      .get(input.assigneeMemberId)) return {ok:false,error:'负责人已有未完成的派单任务'};
   const id = input.id ?? uid('task');
   const ts = nowIso();
   this.db
     .prepare(
-      `INSERT INTO tasks (id, room_id, source_message_id, source_seq, title, goal, assignee_member_id, reviewer_member_id, status, evidence, review_note, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+      `INSERT INTO tasks (id, room_id, source_message_id, source_seq, title, goal, assignee_member_id, reviewer_member_id, status, evidence, review_note, created_at, updated_at,dependencies,dispatch_gate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -59,7 +69,7 @@ export function createTask(
       input.status ?? 'todo',
       input.evidence ?? '',
       ts,
-      ts,
+      ts,JSON.stringify(dependencies),input.dispatchGate?1:0,
     );
   const task = this.getTask(id)!;
   this.emitEvent(input.roomId, 'task.created', { task });
@@ -80,6 +90,9 @@ function queryTasks(db: DatabaseSync, filter: string, params: string[]): TaskRec
   const rows = db
     .prepare(
       `SELECT t.*, r.name AS room_name,
+                (SELECT json_group_array(json_object('id',d.id,'product',b.product,'tail',b.session_tail,'state',d.state))
+                   FROM task_dispatches a JOIN deliveries d ON d.round_id=a.round_id AND d.target_member_id=a.member_id
+                   JOIN bindings b ON d.binding_id=b.id WHERE a.task_id=t.id) AS dispatches,
                 ma.display_name AS assignee_name,
                 mr.display_name AS reviewer_name
          FROM tasks t
@@ -98,6 +111,8 @@ function queryTasks(db: DatabaseSync, filter: string, params: string[]): TaskRec
     sourceSeq: r.source_seq !== null && r.source_seq !== undefined ? Number(r.source_seq) : null,
     title: String(r.title),
     goal: String(r.goal),
+    dispatches:JSON.parse(String(r.dispatches)),
+    dependencies:JSON.parse(String(r.dependencies)),dispatchGate:Boolean(r.dispatch_gate),
     assigneeMemberId: String(r.assignee_member_id),
     assigneeDisplayName: r.assignee_name ? String(r.assignee_name) : undefined,
     reviewerMemberId: String(r.reviewer_member_id),
@@ -118,6 +133,8 @@ export function updateTask(
   const cur = this.getTask(id);
   if (!cur) return { ok: false, error: '任务不存在' };
   const nextStatus = patch.status ?? cur.status;
+  if(nextStatus!=='todo' && cur.dependencies?.some(id=>this.getTask(id)?.status!=='done'))
+    return {ok:false,error:'请先完成所有前置任务的复核'};
   const nextEvidence = patch.evidence !== undefined ? patch.evidence : cur.evidence;
   const transitions: Record<TaskRecord['status'], TaskRecord['status'][]> = {
     todo: ['in_progress'],

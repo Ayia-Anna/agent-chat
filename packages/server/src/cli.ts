@@ -43,7 +43,7 @@ async function main() {
   const db = openDatabase(dbPath);
   const store = new RoomStore(db);
   const {ANTIGRAVITY_LS_ADDRESS:address, ANTIGRAVITY_CSRF_TOKEN:csrf}=process.env;
-  const adapters = new AdapterRegistry(address&&csrf?{address,csrf}:null);
+  const adapters = new AdapterRegistry(address&&csrf?{address,csrf}:null,true);
   const journal=new RoomJournal(store,path.resolve(dbPath)+'.history');
   const scheduler = new RoomScheduler(store, adapters,journal);
   const mcp = new AgentChatMcpHandler(store, scheduler);

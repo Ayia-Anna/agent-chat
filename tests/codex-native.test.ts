@@ -36,7 +36,7 @@ test('Crash during Codex turn recovers the exact native delivery without resendi
   const binding=store.upsertBinding({product:'codex',surface:'codex-desktop',nativeSessionId:'fixture',
     projectPath:'E:/test',nativeTitle:'fixture',displayName:'cx',origin:'original',onlineState:'auto_reply',isDemo:false,
     capabilities:{discover:'list',deliver:'app_server',wake:'verified',reply:'native_turn',stream:false,cancel:'protocol',idempotentSend:false,toolIsolation:'host_policy'}});
-  const roomId=store.createRoom({name:'test',projectName:'P',mode:'live'}).id;
+  const roomId=store.createRoom({name:'test',projectName:'',mode:'live'}).id;
   store.addMembersBatch(roomId,[{bindingId:binding.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId)!;
   let calls=0;

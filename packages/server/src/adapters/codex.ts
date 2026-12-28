@@ -1,5 +1,6 @@
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
-import { CodexRun, listCodexThreads, recoverCodex } from './codex-rpc.ts';
+import { codexClient, CodexRun, listCodexThreads, recoverCodex } from './codex-rpc.ts';
+import { verifyCreatedThread, codexAccountKey, codexModels, startCodexSession } from './codex-projects.ts';
 import { runTool } from './process.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +42,43 @@ export class CodexAdapter implements AgentAdapter {
   readonly product: ProductId = 'codex';
   readonly displayName = 'Codex';
   private customBinaryPath: string | null = null;
+
+  private async withClient<T>(binary: string | null | undefined, run: (client: ReturnType<typeof codexClient>) => Promise<T>) {
+    const bin = await locateCodexBinary(binary);
+    if (!bin) throw new RangeError('未找到 Codex，请在设置中检查连接');
+    const client = codexClient(bin);
+    try {
+      await client.initialize();
+      return await run(client);
+    } catch (err) {
+      if (err instanceof RangeError) throw err;
+      throw new RangeError('Codex 请求失败，请检查登录状态和 App Server 版本，创建时请先核对原生对话');
+    } finally {
+      await client.close();
+    }
+  }
+
+  creationModels(binary?: string | null) {
+    return this.withClient(binary, async client => {
+      await codexAccountKey(client);
+      return codexModels(client);
+    });
+  }
+
+  async verifyCreated(session:DiscoveredSession,binary?:string|null) {
+    return this.withClient(binary,client=>verifyCreatedThread(client,session));
+  }
+
+  createSession(input: Parameters<typeof startCodexSession>[1] & {
+    onCreated?:(id:string,receipt:DiscoveredSession)=>void
+  }, binary?: string | null): Promise<DiscoveredSession> {
+    return this.withClient(binary, async client => ({
+      ...await startCodexSession(client, {...input,onStarted:receipt=>input.onCreated?.(receipt.nativeSessionId,{
+        ...receipt,surface:'codex-app-server',onlineState:'auto_reply',capabilities:CODEX_CAP,
+      })}),
+      surface: 'codex-app-server', onlineState: 'auto_reply' as const, capabilities: CODEX_CAP,
+    }));
+  }
 
   async probe(customBinaryPath?: string | null) {
     if (customBinaryPath !== undefined) this.customBinaryPath = customBinaryPath;
@@ -86,7 +124,7 @@ export class CodexAdapter implements AgentAdapter {
   private runs=new Map<string,CodexRun>();
 
   async submit(input:SubmitDeliveryInput):Promise<SubmitDeliveryResult> {
-    const bin=await locateCodexBinary(this.customBinaryPath);
+    const bin=await locateCodexBinary(input.customBinaryPath ?? this.customBinaryPath);
     if (!bin || !/^[a-f0-9-]{36}$/i.test(input.binding.nativeSessionId)) {
       return {state:'failed',errorText:'Codex 程序缺失或线程 ID 无效'};
     }

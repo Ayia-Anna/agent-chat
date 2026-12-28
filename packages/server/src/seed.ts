@@ -124,6 +124,7 @@ export function seedDemoWorkspace(store: RoomStore): void {
   });
 
   // Room 1: 渲染管线优化
+  store.createProject('demo', '星港计划', [projectPath]);
   const room1 = store.createRoom({
     id: 'room_demo_render',
     projectName: '星港计划',

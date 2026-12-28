@@ -99,6 +99,8 @@ export function Operations({
       </button>
       {open && (
         <section>
+          <DispatchLimits room={room} refresh={refresh}/>
+          <PendingInvites room={room} refresh={refresh} changed={changed}/>
           {data?.journal && (
             <details className="journal-files">
               <summary>本群记录与成员文件</summary>
@@ -313,7 +315,8 @@ export function TaskTree({
       } else if (action === 'review') {
         notify('已提交给复核人，请回群查看回复');
         changed();
-      } else if (action !== 'read') notify('');
+      } else if(action==='premerge')notify('合并前检查通过，未改动原仓库。版本 '+result.tree?.version.slice(0,12));
+      else if (action !== 'read') notify('');
     } catch (e) {
       if (action === 'verify' || action === 'test') set((old) => old && { ...old, valid: false });
       notify((e as Error).message);
@@ -391,7 +394,7 @@ export function TaskTree({
           {status === 'in_progress' && (
             <>
               <input
-                placeholder="可选 · 可信测试文件，如 tests/main.test.js"
+                placeholder="完成前必填 · 可信测试文件，如 tests/main.test.js"
                 value={suite}
                 onChange={(e) => test(e.target.value)}
               />
@@ -405,9 +408,80 @@ export function TaskTree({
               向复核人发送补丁
             </button>
           )}
+          {status==='done'&&<button disabled={busy||!tree.valid} onClick={()=>run('premerge')}>合并前检查</button>}
           <p>{tree.valid ? tree.report : '提交复核前请验证当前版本'}</p>
         </>
       )}
     </details>
   );
+}
+
+type Pending={id:string;product:string;time:string;stage:string;tail:string|null;revision:string};
+function PendingInvites({room,refresh,changed}:{room:string;refresh:number;changed:()=>void}){
+  const [items,set]=useState<Pending[]>([]);
+  const [error,report]=useState('');
+  const [busy,lock]=useState(false);
+  const url='/v1/rooms/'+encodeURIComponent(room)+'/invites';
+  useEffect(()=>{
+    if(busy)return;
+    let alive=true;
+    const load=()=>apiFetch<{items:Pending[]}>(url).then(r=>{if(alive)set(r.items)})
+      .catch(e=>{if(alive)report(e.message)});
+    void load();
+    const timer=setInterval(load,10000);
+    return ()=>{alive=false;clearInterval(timer)};
+  },[refresh,url,busy]);
+  async function act(id:string,action:'resume'|'abandon'){
+    if(action==='abandon'&&!confirm('放弃此次邀请？原生对话会保留，之后仍可从成员库邀请。'))return;
+    lock(true);report('');
+    try{
+      set((await apiFetch<{items:Pending[]}>(url,{method:'POST',body:JSON.stringify({id,action})})).items);
+      changed();
+    }catch(e){report((e as Error).message)}finally{lock(false)}
+  }
+  const phases:Record<string,string>={busy:'进行中',prepared:'已准备',created:'待绑定',unconfirmed:'结果未知'};
+  if(!items.length&&!error)return null;
+  return <div className="pending-invites">
+    <strong>未完成邀请 · {items.length}</strong>
+    {items.map(item=><div key={item.id}>
+      <p>{item.product} {item.tail||'无回执'} · {phases[item.stage]} · v{item.revision}</p>
+      <small>{new Date(item.time).toLocaleString()}</small>
+      <div>
+        <button disabled={busy||!item.tail||item.stage==='busy'} onClick={()=>act(item.id,'resume')}>核对并入群</button>
+        <button disabled={busy||item.stage==='busy'} onClick={()=>act(item.id,'abandon')}>放弃邀请</button>
+      </div>
+    </div>)}
+    {error&&<p role="alert">{error}</p>}
+  </div>;
+}
+function DispatchLimits({room,refresh}:{room:string;refresh:number}){
+  type Data={limits:{product:string;used:number;ceiling:number|null}[]};
+  const [rows,set]=useState<Data['limits']>([]);
+  const [error,report]=useState('');
+  const url='/v1/rooms/'+encodeURIComponent(room)+'/dispatch';
+  useEffect(()=>{
+    let alive=true;
+    apiFetch<Data>(url).then(r=>{if(alive)set(r.limits)}).catch(e=>{if(alive)report(e.message)});
+    return ()=>{alive=false};
+  },[url,refresh]);
+  if(!rows.length&&!error)return null;
+  return <details className="dispatch-limits">
+    <summary>管理员派单额度</summary>
+    <p>按目标 Agent 累计，每席一次。留空仅受群总额度限制，设为 0 暂停新派单。</p>
+    {rows.map(r=><form key={r.product+String(r.ceiling)} onSubmit={async e=>{
+      e.preventDefault();
+      const raw=new FormData(e.currentTarget).get('cap');
+      try{
+        const result=await apiFetch<Data>(url,{method:'PATCH',body:JSON.stringify({
+          product:r.product,ceiling:raw===''?null:Number(raw),
+        })});
+        set(result.limits);report('');
+      }catch(e){report((e as Error).message)}
+    }}>
+      <span>{r.product} · 已用 {r.used}</span>
+      <input name="cap" aria-label={r.product+' 派单上限'} type="number" min="0" defaultValue={r.ceiling??''} placeholder="上限"/>
+      <button>保存</button>
+    </form>)}
+    {error&&<p role="alert">{error}</p>}
+  </details>;
 }

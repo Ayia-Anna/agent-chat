@@ -34,7 +34,7 @@ try {
   adapters.opencode.configure(base,auth);
   const s=(await adapters.opencode.discover()).find(b=>b.nativeSessionId===session.id);
   const binding=store.upsertBinding({...s,product:'opencode',origin:'original',displayName:'OC',isDemo:false});
-  const roomId=store.createRoom({name:'test',projectName:'P',mode:'live'}).id;
+  const roomId=store.createRoom({name:'test',projectName:'',mode:'live'}).id;
   store.addMembersBatch(roomId,[{bindingId:binding.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId);
   const m=scheduler.sendMessage({roomId,text:'Connectivity check. Reply only AC-OC-OK. No tools, no files.',mode:'mention',responderMemberIds:[member.memberId],confirmedPreview:true});

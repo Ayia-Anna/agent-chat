@@ -1,0 +1,56 @@
+.modal-box.project-folders {
+  width: min(540px, 94vw);
+  padding: 0;
+  color: var(--fg);
+  font-size: 14px;
+  box-shadow: 0 16px 48px #0008;
+}
+
+.project-folders::backdrop {
+  background: rgba(5, 8, 12, .72);
+  backdrop-filter: blur(4px);
+}
+
+.project-folders form { padding: clamp(14px, 3vw, 24px); }
+.project-folders header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+.project-folders h2 { margin: 0; }
+.project-folders header button, .project-folders .remove-path { padding: 7px; color: var(--dim); }
+.project-folders .project-name, .project-folders h3 {
+  display: grid;
+  gap: 8px;
+  color: var(--title);
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.project-folders .project-name { margin-bottom: 18px; }
+.project-folders .project-name span, .project-folders .path-entry input {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.project-folders .project-name .ui-icon { color: var(--dim); margin: 0 12px; }
+.project-folders .project-name span:focus-within { border-color: var(--accent); }
+.project-folders input { padding: 10px; min-width: 0; flex: 1; font-weight: 400; }
+.project-folders .project-name input { background: none; border: none; border-left: 1px solid var(--line); outline: none; }
+.project-folders section { border: 1px solid var(--line); padding: 14px; }
+.project-folders ul { padding: 0; margin: 0 0 14px; max-height: 28dvh; overflow: auto; }
+.project-folders li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--divider);
+  padding: 6px 0;
+  font-size: 13px;
+}
+.project-folders li span { flex: 1; overflow-wrap: anywhere; line-height: 1.5; }
+.project-folders li strong { color: var(--accent); white-space: nowrap; font-size: 12px; }
+.project-folders li button { padding: 5px; font-size: 12px; color: var(--dim); }
+.project-folders li button:hover:not(:disabled) { color: var(--accent); }
+.project-folders li .remove-path:hover:not(:disabled) { color: var(--danger); }
+.project-folders .choose-folder { display: flex; margin: 4px auto 16px; }
+.project-folders .path-entry { display: flex; gap: 8px; }
+.project-folders p { margin: 8px 0 0; padding: 0; line-height: 1.6; font-size: 13px; }
+.project-folders p:not(.rail-error) { color: var(--dim); }

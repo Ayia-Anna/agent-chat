@@ -6,6 +6,8 @@
 
 [本轮实测和限制](docs/recovery-r101.md)
 
+[项目与新对话邀请的实现、验证和后续改进优先级](docs/project-session-orchestration.md)
+
 - [x] Windows 隐藏窗口、托盘开机启动、安装、回滚、卸载隔离测试。新增发布签名构建选项、托盘 HTTPS 更新和签名验证。
 - [x] 通用 ACP 拒绝、60 秒过期、中断实测。使用真实 OpenCode ACP 进程和本地模型夹具，未据此宣称 Kimi 或 DSH 已通过。
 - [x] 多文件工作树、中文同义改写判重、群专属原生对话限制。

@@ -44,7 +44,7 @@ function setupHarness(opts?: { requireHookEvidence?: boolean }) {
 test('T19: Same-product multiple sessions in one room; duplicate invite does not add seat', () => {
   const { db, store } = setupHarness();
   try {
-    const room = store.createRoom({ projectName: 'P1', name: 'Codex 三会话群', mode: 'demo', budgetTotal: 6 });
+    const room = store.createRoom({ projectName: '', name: 'Codex 三会话群', mode: 'demo', budgetTotal: 6 });
     const b1 = store.upsertBinding({
       product: 'codex',
       surface: 'codex-desktop',
@@ -167,7 +167,7 @@ test('T20: Product-group expansion dedups overlaps and blocks when budget is sho
 test('T21 & T22: Member rename keeps quote attribution; leave & rejoin allocates new memberId and blocks stale replies', async () => {
   const { db, store, adapters, scheduler } = setupHarness();
   try {
-    const room = store.createRoom({ projectName: 'P1', name: '生命周期测试', mode: 'demo', budgetTotal: 6 });
+    const room = store.createRoom({ projectName: '', name: '生命周期测试', mode: 'demo', budgetTotal: 6 });
     const b1 = store.upsertBinding({
       product: 'codex',
       surface: 'codex-desktop',
@@ -219,7 +219,7 @@ test('T21 & T22: Member rename keeps quote attribution; leave & rejoin allocates
 test('T07 & T08 & T17: MCP identity check, shared-process Hook evidence, and publish-once dedup', async () => {
   const { db, store, adapters, scheduler, mcp } = setupHarness({ requireHookEvidence: true });
   try {
-    const room = store.createRoom({ projectName: 'P1', name: '安全联调', mode: 'demo', budgetTotal: 4 });
+    const room = store.createRoom({ projectName: '', name: '安全联调', mode: 'demo', budgetTotal: 4 });
     const bA = store.upsertBinding({
       product: 'antigravity',
       surface: 'antigravity-app',
@@ -451,7 +451,7 @@ test('Visibility never widens on quote, missing source, stale seat or automatic 
   const req = { roomId, mode: 'mention' as const, text: 'question', responderMemberIds: [ids[1]] };
   assert.equal(scheduler.sendMessage({ ...req, replyToMessageId: priv.message!.id }).ok, false);
   assert.equal(scheduler.sendMessage({ ...req, replyToMessageId: 'missing' }).ok, false);
-  const other = store.createRoom({ name: 'different', projectName: 'test', mode: 'demo' });
+  const other = store.createRoom({ name: 'different', projectName: '', mode: 'demo' });
   assert.equal(scheduler.sendMessage({ roomId: other.id, mode: 'post_only', text: 'x', replyToMessageId: priv.message!.id }).ok, false);
   assert.equal(scheduler.sendMessage({ ...req, responderMemberIds: [ids[1], 'left'] }).ok, false);
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
@@ -674,7 +674,7 @@ test('Production MCP identity requires host evidence; a child conversation is in
     projectPath: 'E:/repo', nativeTitle: 'test', displayName: 'test', origin: 'original',
     onlineState: 'manual_collect', capabilities: TEST_CAP, isDemo: false,
   });
-  const room = store.createRoom({ name: 'live fixture', projectName: 'test', mode: 'live' });
+  const room = store.createRoom({ name: 'live fixture', projectName: '', mode: 'live' });
   store.addMembersBatch(room.id, [{ bindingId: binding.id }]);
   const args = { bindingId: binding.id, roomId: room.id, nativeSessionId: 'native-1' };
   const evidence = { product: 'antigravity' as const, nativeSessionId: 'native-1', toolName: 'room_members' };

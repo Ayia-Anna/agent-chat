@@ -1,0 +1,56 @@
+.invite-kind, .new-session {
+  display: grid;
+  flex: none;
+  font-size: 13px;
+}
+
+.invite-kind {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  margin: 14px 0 4px;
+  color: var(--dim);
+}
+
+.invite-kind button[aria-pressed=true] {
+  background: var(--shade);
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+  font-weight: 600;
+}
+
+.new-session {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.new-session .field { margin: 0; }
+.new-session .btn-primary { white-space: normal; }
+.new-session :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+  padding: 8px;
+}
+
+.new-session p, .session-project details {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+
+.new-session [role=alert] { color: var(--danger); }
+.session-project {
+  display: grid;
+  gap: 5px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.session-project strong { display: flex; gap: 7px; align-items: center; }
+.session-project svg, .session-project summary:hover { color: var(--accent); }
+.session-project summary { cursor: pointer; }
+.session-project details div { margin-top: 5px; font-family: var(--mono); }
+.session-project b { margin-right: 6px; font: 12px "Microsoft YaHei UI", sans-serif; color: var(--accent); }

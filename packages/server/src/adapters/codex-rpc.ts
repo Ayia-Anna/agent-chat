@@ -3,6 +3,8 @@ import {isSameWorkspacePath,normalizeWorkspacePath} from '@agent-chat/shared';
 import {nativeHint} from '../native-exports.ts';
 import {codexOutputs,discussionPrefix,type NativeItem} from '../outputs.ts';
 import { openDiscovery } from './process.ts';
+import { checkCodexProject, codexAccountKey } from './codex-projects.ts';
+import { folderSetKey } from '../project-folders.ts';
 import type { SubmitDeliveryInput, SubmitDeliveryResult, ReconcileResult } from './types.ts';
 
 type Json = Record<string, unknown>;
@@ -13,6 +15,7 @@ type Turn = {
   items: Array<NativeItem & { type:string; clientId?:string; phase?:string; text?:string }>;
 };
 export type CodexThread = {
+  projectId?: string | null;
   id:string; name?:string; title?:string; preview?:string; cwd?:string;
   model?:string; reasoningEffort?:string; originator?:string; status?:{type:string}; parentThreadId?:string; ephemeral?:boolean;
 };
@@ -74,6 +77,7 @@ async function accountThreads(client:Pick<Client,'call'>,target?:string){
   do{
     const page=await client.call<{data:CodexThread[];nextCursor?:string}>('thread/list',{
       cursor,limit:100,currentAccountOnly:true,archived:false,modelProviders:[],
+      includedThreadIds:target ? [target] : undefined,
     });
     for(const t of page.data)if(t.id&&!t.ephemeral&&!t.parentThreadId)threads.set(t.id,t);
     if(target&&threads.has(target))break;
@@ -196,13 +200,21 @@ export class CodexRun {
     try {
       await client.initialize();
       phase='核对原线程';
-      if(!await currentThread(client,threadId,input.binding.projectPath)){
+      const receipt = input.codexProject;
+      const listed = await currentThread(client,threadId,input.binding.projectPath);
+      if (!listed && !receipt) {
         return {state:'failed',errorText:'当前账号下找不到对应项目的原始线程，请重新发现，未发送'};
       }
       const {thread}=await call<{thread:CodexThread}>('thread/read',{threadId});
       if (thread.id!==threadId || thread.parentThreadId || thread.ephemeral) throw Error('Thread mismatch');
       const queue=await call<{data:unknown[]}>('thread/queue/list',{threadId,limit:1});
       const last=await turns(client,threadId,1,'notLoaded');
+      if (receipt && (thread.projectId !== receipt.projectId || !thread.cwd ||
+          folderSetKey([thread.cwd]) !== folderSetKey([receipt.roots[0]]) ||
+          !await checkCodexProject(client, receipt) ||
+          (!listed && last.length) || receipt.accountKey !== await codexAccountKey(client))) {
+        return {state:'failed',errorText:'无法核对新对话的账号或原生项目，请检查登录和文件夹，未发送'};
+      }
       if (queue.data.length || (last[0] && stillOpen(last[0])) || thread.status?.type==='active') {
         return {state:'failed',errorText:'原线程已有排队或执行中的任务，本次未发送，请等空闲后再试'};
       }
@@ -210,12 +222,19 @@ export class CodexRun {
       phase='恢复';
       let desktop=false;
       try {
-        const resumed=await call<{thread:CodexThread;sandbox:{type:string}}>('thread/resume',{
+        const resumed=await call<{thread:CodexThread;sandbox:{type:string};runtimeWorkspaceRoots?:string[]}>('thread/resume',{
           threadId,excludeTurns:true,approvalPolicy:'never',sandbox:'read-only',
+          runtimeWorkspaceRoots: receipt?.roots,
           config:{'features.shell_tool':false,'features.multi_agent':false,web_search:'disabled'},
         });
         if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || resumed.sandbox?.type!=='readOnly') {
           return {state:'failed',errorText:'无法确认原线程空闲及只读状态，未发送'};
+        }
+        if (receipt && (resumed.thread.projectId !== receipt.projectId || !resumed.thread.cwd ||
+            folderSetKey([resumed.thread.cwd]) !== folderSetKey([receipt.roots[0]]) ||
+            !Array.isArray(resumed.runtimeWorkspaceRoots) ||
+            folderSetKey(resumed.runtimeWorkspaceRoots) !== folderSetKey(receipt.roots))) {
+          return {state:'failed',errorText:'Codex 恢复的项目或工作目录与创建时不一致，未发送'};
         }
       } catch (e) {
         if (!(e instanceof RpcError && /already has an active writer/i.test(e.message))) throw e;

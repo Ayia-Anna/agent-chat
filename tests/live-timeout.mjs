@@ -11,7 +11,7 @@ assert.equal(new Set(threads).size,3);
 const db=openDatabase(':memory:'),store=new RoomStore(db),adapters=new AdapterRegistry(),scheduler=new RoomScheduler(store,adapters);
 const bin=await locateCodexBinary();
 const discovered=await adapters.codex.discover(process.cwd());
-const roomId=store.createRoom({name:'T06',mode:'live',projectName:'qa',budgetTotal:3}).id;
+const roomId=store.createRoom({name:'T06',mode:'live',projectName:'',budgetTotal:3}).id;
 const seats=threads.map(id=>{
   const found=discovered.find(t=>t.nativeSessionId===id);
   assert.equal(found?.nativeTitle,'Agent Chat 同名验收');

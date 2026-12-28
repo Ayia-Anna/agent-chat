@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import {OpenCodeAdapter} from './packages/server/src/adapters/opencode.ts';
 import {configureAccess} from './packages/server/src/opencode-access.ts';
 import path from 'node:path';
+import fs from 'node:fs';
 const endpoint=process.env.TEST_ENDPOINT;
 const file=path.join(process.env.HOME,'test.json');
 const adapter=new OpenCodeAdapter();
@@ -35,7 +36,26 @@ for(const [kind,value] of [['password',process.env.OPENCODE_SERVER_PASSWORD],['p
 }
 const client=new OpenCodeAdapter();
 configureAccess(client,file);
-const sessions=await client.discover('E:/not-the-session');
+const folders=[path.join(process.env.HOME,'workspace')];
+const defaultDirectory=path.join(process.env.HOME,'default');
+for (const folder of [...folders,defaultDirectory]) fs.mkdirSync(folder);
+const inputProject={folders,projectName:'local',title:'new'};
+const first=await client.createSession(inputProject);
+const second=await client.createSession({...inputProject,projectName:'different'});
+const unassigned=await client.createSession({...inputProject,folders:[],defaultDirectory});
+assert.notEqual(first.nativeSessionId,second.nativeSessionId);
+const expired=new OpenCodeAdapter({baseUrl:endpoint,authHeader:'Basic invalid'});
+await assert.rejects(expired.creationModels(),/401|403/);
+await assert.rejects(expired.verifyCreated(first),/核对/);
+assert.ok(await client.verifyCreated(first));
+assert.ok(await client.verifyCreated(unassigned));
+assert.equal(first.projectPath,folders[0]);
+assert.equal(second.projectPath,folders[0]);
+assert.notEqual(unassigned.projectPath,folders[0]);
+assert.equal((await client.discover(folders[0])).length,2);
+const ids=[first,second,unassigned].map(s=>s.nativeSessionId);
+console.log('created',JSON.stringify(ids));
+const sessions=await client.discover(process.env.HOME);
 const binding=sessions.find(s=>s.nativeSessionId===process.env.TEST_SESSION);
 assert.ok(binding);
 const orig=await client.sessionRules(binding.nativeSessionId);
@@ -65,6 +85,10 @@ console.log('Basic, pair, reload, empty directory, queue twice, reconcile and ca
 """
   completed=subprocess.run(['node','--input-type=module','-e',check],env=dict(env,TEST_ENDPOINT=url,TEST_SESSION=session,TEST_CODE=code),capture_output=True,text=True,creationflags=subprocess.CREATE_NO_WINDOW)
   assert completed.returncode==0, completed.stderr[:800]
+  ids=json.loads(next(line[8:] for line in completed.stdout.splitlines() if line.startswith('created ')))
+  projects=[req('/api/session/'+i)['data']['projectID'] for i in ids]
+  assert projects[0]==projects[1] and projects[2]!=projects[0]
+  assert all(not req('/api/session/'+i+'/message')['data'] for i in ids)
   assert "reconcile and cancel passed" in completed.stdout
   print(completed.stdout)
  finally:child.terminate();child.wait(timeout=6)

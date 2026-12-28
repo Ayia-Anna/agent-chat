@@ -1,3 +1,5 @@
+import { assignmentOpen } from './dispatch.ts';
+import {timer} from './diagnostics.ts';
 import type { RoomJournal } from './journal.ts';
 import { RoomRouter } from './router.ts';
 import { newDrop, collectDrop, sealDrop } from './native-exports.ts';
@@ -325,6 +327,7 @@ export class RoomScheduler {
     if (
       !room ||
       room.status !== 'active' ||
+      !assignmentOpen(this.store,del.roundId,del.targetMemberId) ||
       Number(epoch?.schedule_epoch) !== del.scheduleEpoch ||
       !member ||
       member.leftAt ||
@@ -440,7 +443,17 @@ export class RoomScheduler {
           return;
         }
       }
+      const created = binding.product === 'codex' && !binding.isDemo
+        ? this.store.db.prepare('SELECT * FROM codex_session_projects WHERE binding_id=?').get(binding.id)
+        : undefined;
+      const finish=timer(this.store,'delivery',binding.product);
       const res = await adapter.submit({
+        customBinaryPath: this.store.getConnectorConfig(binding.product, binding.isDemo)?.customBinaryPath,
+        codexProject: created ? {
+          projectId: created.project_id as string | null,
+          roots: JSON.parse(String(created.roots)),
+          accountKey: String(created.account_key),
+        } : undefined,
         outputDir,
         deliveryId,
         roomId: del.roomId,
@@ -465,6 +478,7 @@ export class RoomScheduler {
           const current = this.store.getBinding(binding.id);
           const seat = this.store.getMember(member.memberId);
           const valid =
+            assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
             !this.router.expired(origMessage.topicId) &&
             this.store.getDelivery(deliveryId)?.state === 'submitting' &&
             this.store.getRoom(del.roomId)?.status === 'active' &&
@@ -488,6 +502,7 @@ export class RoomScheduler {
         requestPermission: async (tool, detail, kind) => {
           const valid = () =>
             this.store.getDelivery(deliveryId)?.state === 'running' &&
+            assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
             !this.router.expired(origMessage.topicId) &&
             this.store.getRoom(room.id)?.status === 'active' &&
             !this.store.getMember(member.memberId)?.paused;
@@ -554,7 +569,9 @@ export class RoomScheduler {
             this.store.updateDeliveryState(deliveryId, { state: 'running', nativeTurnId });
           }
         },
-      });
+      }).catch(error=>{finish('unknown',error);throw error});
+      finish(res.state==='failed'?'rejected':res.state==='unknown_submit'||res.state==='ambiguous'?'unknown':
+        res.state==='candidate'?'confirmed':'pending',res.errorText?new Error(res.errorText):undefined);
 
       const beforeResult = this.store.getDelivery(deliveryId);
       if (beforeResult?.state === 'cancelled' && res.immediateReplyText)

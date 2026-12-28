@@ -60,7 +60,7 @@ const timer=setInterval(()=>{
   const nativeSessionId=fs.readFileSync(path.join(dir,'session'),'utf8');
   if(!nativeSessionId)return;
   const binding=store.upsertBinding({product:'codex',nativeSessionId,surface:'codex-cli',projectPath:cwd,nativeTitle:'test',displayName:'CX',origin:'original',onlineState:'manual_collect',isDemo:false,capabilities:{discover:'list',deliver:'queue',wake:'unverified',reply:'explicit_mcp',stream:false,cancel:'manual',idempotentSend:false,toolIsolation:'host_policy'}});
-  roomId=store.createRoom({name:'test',projectName:'P',mode:'live'}).id;
+  roomId=store.createRoom({name:'test',projectName:'',mode:'live'}).id;
   store.addMembersBatch(roomId,[{bindingId:binding.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId);
   // The real test prompt is already in this thread. Do not queue a second prompt.

@@ -1,0 +1,46 @@
+{
+  "contracts": {
+    "projects": "pass",
+    "codex": "pass",
+    "opencode": "pass",
+    "acp": "pass",
+    "delivery": "pass",
+    "chrome": "pass"
+  },
+  "native": [
+    {
+      "product": "Codex",
+      "pin": "codex-cli 0.180.0-alpha.5.1",
+      "version": "matched",
+      "empty": "pass",
+      "firstRealTurn": "not run",
+      "multiTurnResume": "not run"
+    },
+    {
+      "product": "OpenCode",
+      "pin": "opencode v2.5.1",
+      "version": "matched",
+      "empty": "pass",
+      "firstRealTurn": "not run",
+      "multiTurnResume": "not run"
+    },
+    {
+      "product": "DeepSeek Harness",
+      "empty": "protocol fixtures only",
+      "firstRealTurn": "not run",
+      "multiTurnResume": "not run"
+    },
+    {
+      "product": "Kimi Code",
+      "empty": "protocol fixtures only",
+      "firstRealTurn": "not run",
+      "multiTurnResume": "not run"
+    },
+    {
+      "product": "Antigravity",
+      "empty": "protocol fixtures only",
+      "firstRealTurn": "not run",
+      "multiTurnResume": "not run"
+    }
+  ]
+}

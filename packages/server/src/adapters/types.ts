@@ -7,6 +7,8 @@ import type {
 } from '@agent-chat/shared';
 
 export interface DiscoveredSession {
+  openProjectId?:string;
+  codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   nativeSessionId: string;
   nativeTitle: string;
   model?:string;
@@ -21,6 +23,8 @@ export interface DiscoveredSession {
 }
 
 export interface SubmitDeliveryInput {
+  codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
+  customBinaryPath?: string | null;
   deliveryId: string;
   roomId: string;
   binding: BindingRecord;

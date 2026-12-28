@@ -22,6 +22,8 @@ interface ChatViewProps {
   onOpenInvite: () => void;
   projects: string[];
   pinnedProjects: string[];
+  versions: ReadonlyMap<string,import("../api").ProjectVersion>;
+  projectFolders: ReadonlyMap<string, string[]>;
   workspaceMode: 'demo' | 'live';
   onOpenCreateRoom: (project: string) => void;
   highlightMessageId: string | null;
@@ -43,12 +45,14 @@ export function ChatView(props: ChatViewProps) {
     onMutated,
   } = props;
 
+  const activeRoom = rooms.find((r) => r.id === activeRoomId);
+  const projectName = activeRoom?.projectName ?? '默认项目';
   const timeline = useRoomTimeline(
     activeRoomId,
     refreshSignal,
     highlightMessageId,
     onClearHighlight,
-    rooms.find((r) => r.id === activeRoomId),
+    activeRoom,
   );
   const { room, members } = timeline;
   const agentMembers = useMemo(() => members.filter((m) => m.memberType === 'agent'), [members]);
@@ -85,6 +89,7 @@ export function ChatView(props: ChatViewProps) {
         <Projects
           names={props.projects}
           pinnedProjects={props.pinnedProjects}
+          versions={props.versions} projectFolders={props.projectFolders}
           rooms={rooms}
           active={activeRoomId}
           mode={props.workspaceMode}
@@ -153,6 +158,8 @@ export function ChatView(props: ChatViewProps) {
           <People
             key={activeRoomId}
             room={activeRoomId}
+            projectName={projectName}
+            version={props.versions.get(projectName)!} folders={props.projectFolders.get(projectName) ?? []}
             members={agentMembers}
             targets={selectedTargets}
             mode={props.workspaceMode}

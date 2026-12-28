@@ -1,4 +1,5 @@
 import {WorkspaceRail} from './WorkspaceRail';
+import { DELIVERY_STATE_LABELS } from './chatLabels';
 import { TaskTree } from './Operations';
 import { useEffect, useMemo, useState } from 'react';
 import type { ConclusionRecord, TaskRecord } from '@agent-chat/shared';
@@ -211,6 +212,11 @@ export function TaskDialog({task:selectedTask,workspaceMode,refreshSignal,onMuta
         <div className="modal-backdrop" onClick={close}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <button style={{float:"right"}} onClick={close}>关闭</button><h2>{selectedTask.title}</h2><p>{selectedTask.goal}</p>
+            {selectedTask.dispatchGate&&<p>已关联负责人派单，执行期间允许接单。</p>}
+            {!!selectedTask.dispatches?.length&&<details><summary>派单记录 · {selectedTask.dispatches.length}</summary>
+              {selectedTask.dispatches.map(d=><p key={d.id}>{d.product} · {d.tail} · {DELIVERY_STATE_LABELS[d.state as keyof typeof DELIVERY_STATE_LABELS]??d.state} · {d.id}</p>)}
+            </details>}
+            {!!selectedTask.dependencies?.length&&<Dependencies task={selectedTask} mode={workspaceMode}/>}
             {workspaceMode==='live'&&<TaskTree key={selectedTask.id} id={selectedTask.id} status={selectedTask.status} refresh={refreshSignal} changed={onMutated}/>}
             <div className="kv-row">
               <span className="k">当前状态</span>
@@ -271,4 +277,14 @@ export function TaskDialog({task:selectedTask,workspaceMode,refreshSignal,onMuta
           </div>
         </div>
   );
+}
+
+function Dependencies({task,mode}:{task:TaskRecord;mode:'demo'|'live'}){
+  const [items,set]=useState<TaskRecord[]>([]);
+  useEffect(()=>{
+    let alive=true;
+    api.listTasks(mode,task.roomId).then(r=>{if(alive)set(r.tasks.filter(t=>task.dependencies?.includes(t.id)))}).catch(()=>{});
+    return ()=>{alive=false};
+  },[mode,task]);
+  return <div>前置任务{items.map(t=><p key={t.id}>{t.title} · {STATUS_LABELS[t.status]}</p>)}</div>;
 }

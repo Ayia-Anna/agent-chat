@@ -82,6 +82,9 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
   try {
     let t = tree(store, id);
     const action = body.action;
+    const assignee=store.getMember(task.assigneeMemberId);
+    if(action!=='read' && (!assignee || assignee.paused || assignee.leftAt || store.getRoom(task.roomId)?.status!=='active'))
+      throw new RangeError('任务负责人或群聊已停用');
     if (action === 'create') {
       if (
         t ||
@@ -102,6 +105,10 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
         new Set(names.map((n) => n.toLowerCase())).size !== names.length
       )
         throw new RangeError('允许 1～16 个不同路径');
+      const room=store.getRoom(task.roomId)!;
+      const folders=store.getProjectFolders(room.mode,room.projectName);
+      if(room.projectName!=='默认项目' && !folders.includes(repo))
+        throw new RangeError('请选择该项目的源文件夹作为仓库根目录');
       const allowed = names.join('\n');
       if ((await git(repo, 'rev-parse', '--show-prefix')).trim()) throw new RangeError('请填写 Git 根目录');
       for (const name of names) target(repo, name);
@@ -208,6 +215,11 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
         task.assigneeMemberId === task.reviewerMemberId)
     )
       throw new RangeError('需进入复核阶段并确认当前版本，自动送审仅支持 2800 字以内的补丁');
+    if(action==='premerge'){
+      if(task.status!=='done'||!task.reviewNote.trim()||body.version!==snap.version||!task.evidence.includes(snap.version))
+        throw new RangeError('请先完成当前补丁的测试与独立复核');
+      await mergeChecks(t,snap.version);
+    }
     const receipt = store.db
       .prepare('SELECT receipt FROM task_writes WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
       .get(id);
@@ -229,7 +241,11 @@ function commitWrite(store: RoomStore, id: string, note?: string, lockedTask?: s
   if (!w) return;
   const key = String(w.task_id),
     t = tree(store, key);
+  const task=store.getTask(key);
+  const member=task && store.getMember(task.assigneeMemberId);
   if (
+    !task || !member || member.leftAt || member.paused || store.getRoom(task.roomId)?.status!=='active' ||
+    (lockedTask && !member.autoApprove?.includes('task.write')) ||
     !t ||
     (busy.has(key) && lockedTask !== key) ||
     !t.allowed.split('\n').includes(String(w.filename)) ||
@@ -280,7 +296,18 @@ export async function checkReview(store: RoomStore, id: string, status: string, 
   const snap = await snapshot(t);
   if (!t.verified || t.verified !== snap.version || t.verified !== tree(store, id)?.verified)
     throw new RangeError('此补丁尚未通过验证，或验证后发生变更');
+  if(status==='done') await mergeChecks(t,snap.version);
   return t.report + ' · ' + snap.version;
+}
+
+async function mergeChecks(t:Tree,version:string) {
+  if(!t.report?.includes('\nnode --test ') || t.verified!==version)
+    throw new RangeError('当前版本需运行本地测试并通过');
+  if((await git(t.repo,'rev-parse','HEAD')).trim()!==t.base)
+    throw new RangeError('原仓库 HEAD 与工作树基准不符，需重新整合并验证');
+  if((await git(t.repo,'status','--porcelain','--ignored','--untracked-files=all','--',...t.allowed)).trim())
+    throw new RangeError('原仓库目标文件已有修改，不可覆盖');
+  if((await snapshot(t)).version!==version) throw new RangeError('核对时补丁已变化');
 }
 
 // Git refuses dirty trees. Also exclude ignored files and detached commits

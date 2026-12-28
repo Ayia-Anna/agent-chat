@@ -11,6 +11,8 @@ import {openDatabase, RoomStore, AdapterRegistry, RoomScheduler, AgentChatMcpHan
         createHttpServer, seedDemoWorkspace} from './packages/server/src/index.ts';
 const store = new RoomStore(openDatabase(':memory:'));
 seedDemoWorkspace(store);
+store.db.prepare(`INSERT INTO session_invites(request_id,room_id,fingerprint,state,created_at,product,revision)
+  VALUES ('ui-recovery','room_demo_render','fixture','creating',?,'codex','1')`).run(new Date().toISOString());
 const adapters = new AdapterRegistry();
 adapters.codex.discover=async()=>[];
 const probe=adapters.probeAll.bind(adapters);
@@ -195,6 +197,19 @@ def verify(url):
         expect(page.get_by_label("消息可见范围")).to_have_count(0)
         page.locator(".ops>button").click()
         expect(page.locator(".ops section")).to_contain_text("暂无待核对投递")
+        pending=page.locator(".pending-invites")
+        expect(pending).to_contain_text("结果未知")
+        expect(pending.get_by_role("button",name="核对并入群")).to_be_disabled()
+        page.once("dialog",lambda box:box.accept())
+        pending.get_by_role("button",name="放弃邀请").click()
+        expect(pending).to_have_count(0)
+        caps=page.locator(".dispatch-limits")
+        caps.locator("summary").click()
+        caps.locator("input").first.fill("5")
+        with page.expect_response(lambda r:r.url.endswith("/dispatch") and r.request.method=="PATCH") as updated:
+            caps.locator("button").first.click()
+        assert updated.value.ok and updated.value.json()["limits"][0]["ceiling"]==5
+        caps.locator("summary").click()
         page.locator(".ops>button").click()
         header=page.locator(".projects .rail-head")
         def center(item,axis):
@@ -362,6 +377,10 @@ def verify(url):
         click("保存上下文设置")
         expect(page.get_by_text("已保存，下次投递生效")).to_be_visible()
         click("数据与隐私")
+        with page.expect_download() as export:
+            click("导出运行诊断")
+        measurements=json.loads(export.value.path().read_text(encoding="utf8"))["measurements"]
+        assert measurements and all(set(row)=={"at","stage","product","ms","outcome","category"} for row in measurements)
         click("预览可清理目录")
         expect(page.get_by_text("可清理 0 项",exact=True)).to_be_visible()
         click("群聊上下文")
@@ -377,9 +396,40 @@ def verify(url):
         click("创建讨论群")
         expect(page.locator(".room-item.active:visible")).to_contain_text("回归测试群")
         tab("群聊")
+        folder_editor=page.locator("dialog.project-folders")
+        page.evaluate("""() => {
+          const listeners = new Set();
+          window.chrome.webview={
+            addEventListener:(_,cb)=>listeners.add(cb), removeEventListener:(_,cb)=>listeners.delete(cb),
+            postMessage:cmd=>{
+              const data=cmd==='folders:probe'?{type:'folders:available'}:{type:'folders:result',path:null};
+              if(cmd==='folders:pick') window.picked=true;
+              for (const cb of listeners) cb({data});
+            }
+          };
+        }""")
         page.get_by_title("新增项目").click()
-        page.get_by_placeholder("项目名称").fill("空项目")
-        click("创建项目")
+        folder_editor.get_by_placeholder("项目名称").fill("取消选择")
+        folder_editor.locator(".choose-folder").click()
+        assert page.evaluate("window.picked")
+        expect(folder_editor.get_by_role("button",name="创建项目",exact=True)).to_be_disabled()
+        expect(folder_editor.locator("li")).to_have_count(0)
+        folder_editor.get_by_role("button",name="取消").click()
+        page.evaluate("delete window.chrome.webview")
+        def add_folder(path):
+            folder_editor.get_by_label("文件夹绝对路径",exact=True).fill(path)
+            folder_editor.get_by_role("button",name="添加",exact=True).click()
+        def create_project(name,*folders):
+            page.get_by_title("新增项目").click()
+            folder_editor.get_by_placeholder("项目名称").fill(name)
+            create=folder_editor.get_by_role("button",name="创建项目",exact=True)
+            expect(create).to_be_disabled()
+            for path in folders:
+                add_folder(path)
+            create.click()
+            expect(folder_editor).to_have_count(0)
+            expect(page.get_by_title(f"项目「{name}」更多操作")).to_be_visible()
+        create_project("空项目",r"C:\demo\attachments")
         page.get_by_title("在空项目新建群聊").click()
         expect(page.locator(".modal-box select")).to_have_value("空项目")
         page.get_by_role("textbox",name="群名称").fill("附件测试")
@@ -481,22 +531,49 @@ def verify(url):
         expect(page.locator(".draft-file")).to_have_count(0)
         page.locator(".pick input").set_input_files([
           {"name":"图.png","mimeType":"image/png","buffer":image},
-          {"name":"片.webm","mimeType":"video/webm","buffer":video}])
-        drop_files(["示例.txt"])
+          {"name":"片.webm","mimeType":"video/webm","buffer":video},
+          {"name":"运单.pdf","mimeType":"application/pdf","buffer":b"%PDF-1.4\n%%EOF"}])
+        drop_files(["示例.txt",long_name])
         chat.press("Control+Enter")
-        expect(page.locator(".media-item")).to_have_count(3)
+        expect(page.locator(".media-item")).to_have_count(5)
         page.locator(".preview img").click()
         expect(page.locator("dialog[open]")).to_be_visible()
         page.keyboard.press("Escape")
         page.locator(".media-item").nth(1).scroll_into_view_if_needed()
         page.wait_for_function("document.querySelector('video')?.videoWidth===32")
+        # A preview, a long filename or a shorter copy confirmation must not move the action column.
+        items=page.locator(".media-item")
+        def copy_column():
+            offsets=items.evaluate_all("""rows=>rows.map(row=>{
+              const copy=row.querySelector('.media-copy')
+              if(row.scrollWidth>row.clientWidth || !copy)throw Error("attachment layout overflow or missing action")
+              return copy.getBoundingClientRect().left-row.getBoundingClientRect().left
+            })""")
+            assert max(offsets)-min(offsets)<1,offsets
+            return offsets[0]
+        column=copy_column()
+        page.evaluate("""()=>Object.defineProperty(navigator,'clipboard',{
+          configurable:true,value:{writeText:async path=>{window.copiedPath=path}}
+        })""")
+        try:
+            action=items.nth(2).get_by_role("button",name="复制路径")
+            action.click()
+            expect(items.nth(2)).to_contain_text("已复制")
+            assert page.evaluate("window.copiedPath").endswith("运单.pdf")
+            assert copy_column()==column
+        finally:
+            page.evaluate("()=>{delete navigator.clipboard;delete window.copiedPath}")
+        page.set_viewport_size({"width":375,"height":720})
+        assert copy_column()<column
+        page.set_viewport_size({"width":1440,"height":950})
         with page.expect_download() as download:
             page.locator(".media-item button",has_text="示例.txt").click()
         assert download.value.path().read_bytes()==b"test"
         page.reload()
         enter_demo()
         page.locator(".room-item").filter(has_text="附件测试").click()
-        expect(page.locator(".media-item")).to_have_count(3)
+        expect(page.locator(".media-item")).to_have_count(5)
+        copy_column()
         expect(page.locator(".seat-model").first).to_contain_text("high")
         expect(page.locator(".person .seat-icon img")).to_be_visible()
         svg=b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle r="10"/></svg>'
@@ -548,16 +625,55 @@ def verify(url):
             menu.locator("input").fill(new_name)
             choose("保存")
             expect(menu).to_have_count(0)
-        page.get_by_title("新增项目").click()
-        page.get_by_placeholder("项目名称").fill("管理测试")
-        click("创建项目")
+        page.get_by_title("项目「默认项目」更多操作").click()
+        expect(menu).to_be_visible()
+        expect(menu.get_by_role("button",name="编辑文件夹")).to_have_count(0)
+        page.keyboard.press("Escape")
+        old,shared,docs=r"C:\demo\旧目录",r"C:\demo\shared",r"C:\demo\docs"
+        create_project("管理测试",old,shared)
         rename("项目","管理测试","移动目标")
+        manage("项目","移动目标","编辑文件夹")
+        paths=folder_editor.locator("li > span")
+        expect(paths).to_have_text([old,shared])
+        folder_editor.get_by_role("button",name="设为主目录 "+shared,exact=True).click()
+        expect(paths).to_have_text([shared,old])
+        folder_editor.get_by_role("button",name="移除 "+old,exact=True).click()
+        add_folder(docs)
+        expect(paths).to_have_text([shared,docs])
+        folder_editor.get_by_role("button",name="保存",exact=True).click()
+        expect(folder_editor).to_have_count(0)
         manage("项目","移动目标","置顶")
         expect(page.locator(".project-row strong").first).to_have_text("移动目标")
         page.get_by_title("在移动目标新建群聊").click()
         page.get_by_role("textbox",name="群名称").fill("临时群")
         click("创建讨论群")
         expect(page.locator(".room-overview h1")).to_have_text("临时群")
+        click("邀请成员")
+        click("新建对话")
+        session=page.locator(".new-session")
+        session.get_by_text("2 个源文件夹",exact=True).click()
+        expect(session.locator("details div")).to_contain_text([shared,docs])
+        session.get_by_role("combobox",name="Agent",exact=True).select_option("opencode")
+        model=session.get_by_role("combobox",name="模型",exact=True)
+        effort=session.get_by_role("combobox",name="推理强度",exact=True)
+        model.select_option("模拟 · 标准")
+        effort.select_option("low")
+        model.select_option("模拟 · 快速")
+        expect(effort).to_have_value("")
+        effort.select_option("high")
+        session.get_by_role("textbox",name="对话名称").fill("新建测试成员")
+        session.get_by_role("textbox",name="角色说明").fill("负责验证")
+        click("保存为角色模板")
+        expect(session.get_by_role("status")).to_contain_text("已保存")
+        with page.expect_response(lambda r:r.url.endswith("/new-session") and r.request.method=="POST") as created:
+            click("创建并加入本群")
+        assert created.value.ok
+        assert created.value.request.post_data_json["folders"]==[shared,docs]
+        expect(page.locator(".person")).to_have_count(1)
+        expect(page.locator(".seat-name strong")).to_have_text("新建测试成员")
+        expect(page.locator(".seat-name")).to_contain_text("opencode")
+        expect(page.locator(".seat-model")).to_contain_text("模拟 · 快速")
+        expect(page.locator(".seat-model")).to_contain_text("high")
         rename("群聊","临时群","移动测试群")
         manage("群聊","移动测试群","置顶")
         row=page.locator(".room-row").filter(has_text="移动测试群")
@@ -593,16 +709,21 @@ def verify(url):
         choose("确认删除")
         expect(row).to_have_count(0)
         expect(page.locator(".room-overview h1")).to_be_visible()
-        page.get_by_title("新增项目").click()
-        page.get_by_placeholder("项目名称").fill("批量测试")
-        click("创建项目")
+        create_project("批量测试",r"C:\demo\batch")
         manage("项目","批量测试","删除项目")
         expect(remove_all).to_have_count(0)
         cancel.click()
         for group in ["临时甲","临时乙"]:
             page.get_by_title("在批量测试新建群聊").click()
             page.get_by_role("textbox",name="群名称").fill(group)
+            if group=="临时甲":
+                page.locator(".role-templates input").check()
             click("创建讨论群")
+            if group=="临时甲":
+                expect(page.get_by_role("dialog",name="角色入群结果")).to_contain_text("已加入")
+                click("完成")
+                expect(page.locator(".seat-name strong")).to_have_text("新建测试成员")
+                expect(page.locator(".seat-model")).to_contain_text("high")
             expect(page.locator(".room-overview h1")).to_have_text(group)
         manage("项目","批量测试","删除项目")
         expect(dialog).to_contain_text("2 个群聊")
@@ -661,11 +782,36 @@ def verify(url):
             assert page.locator(".signal-strip > svg").bounding_box()==dict(x=0,y=0,width=6,height=850)
             assert controls.bounding_box()["height"]==34
             assert page.locator(".room-overview").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        # A click on a caption button must not steal the next keystroke after restore.
+        minimize=controls.get_by_label("最小化")
+        close=controls.get_by_label("关闭并收至托盘")
+        chat.fill("a")
+        minimize.click()
+        page.evaluate("chrome.webview.dispatchEvent(new MessageEvent('message',{data:'window:normal'}))")
+        page.keyboard.press("b")
+        expect(chat).to_be_focused()
+        expect(chat).to_have_text("ab")
         controls.get_by_label("最大化").click()
-        expect(controls.get_by_label("还原")).to_be_visible()
-        controls.get_by_label("最小化").click()
-        controls.get_by_label("关闭并收至托盘").click()
-        assert page.evaluate("commands.slice(-3)") == ["window:toggle","window:minimize","window:close"]
+        restore=controls.get_by_label("还原")
+        expect(restore).to_be_visible()
+        expect(chat).to_be_focused()
+        close.click()
+        expect(chat).to_be_focused()
+        assert page.evaluate("commands.slice(-3)") == ["window:minimize","window:toggle","window:close"]
+
+        # Keyboard navigation keeps a visible in-button cue without the global orange outline.
+        page.mouse.move(320,230)
+        restore.focus()
+        page.keyboard.press("Shift+Tab")
+        for button in (minimize,restore,close):
+            expect(button).to_be_focused()
+            assert button.evaluate("el=>el.matches(':focus-visible')")
+            expect(button).to_have_css("outline-style","none")
+            expect(button).to_have_css("background-color","rgb(107, 104, 98)")
+            page.keyboard.press("Enter")
+            if button is not close:
+                page.keyboard.press("Tab")
+        assert page.evaluate("commands.slice(-3)") == ["window:minimize","window:toggle","window:close"]
         assert not errors, errors
         browser.close()
 

@@ -2,9 +2,10 @@ import {nativeHint} from '../native-exports.ts';
 import {openOutputs,discussionPrefix,type ToolPart} from '../outputs.ts';
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
 import { runTool } from './process.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BindingRecord, CapabilityDeclaration, ProductId } from '@agent-chat/shared';
+import type { BindingRecord, CapabilityDeclaration, ModelOption, ProductId } from '@agent-chat/shared';
 import type { AgentAdapter, DiscoveredSession, ReconcileResult, SubmitDeliveryInput, SubmitDeliveryResult } from './types.ts';
 
 const OPENCODE_CAP: CapabilityDeclaration = {
@@ -52,6 +53,10 @@ export class OpenCodeAdapter implements AgentAdapter {
   constructor(opts?: { baseUrl?: string; authHeader?: string | null }) {
     this.baseUrl = opts?.baseUrl ?? (process.platform === 'win32' ? 'http://127.0.0.1:28894' : 'http://127.0.0.1:49374');
     this.authHeader = opts?.authHeader ?? null;
+  }
+
+  get connectionKey(){
+    return createHash('sha256').update(JSON.stringify([this.baseUrl,this.authHeader])).digest('hex');
   }
 
   get access() { return {endpoint:this.baseUrl, configured:!!this.authHeader}; }
@@ -143,6 +148,112 @@ export class OpenCodeAdapter implements AgentAdapter {
     }finally{this.editingRules=false}
   }
 
+  async creationModels(): Promise<ModelOption[]> {
+    try {
+      const response = await fetch(this.baseUrl + '/api/model', {
+        headers: this.headers(), redirect: 'error', signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new RangeError('读取 OpenCode 模型失败 ' + response.status);
+      return openModels((await response.json() as { data: unknown }).data);
+    } catch (err) {
+      if (err instanceof RangeError) throw err;
+      throw new RangeError('读取 OpenCode 模型失败，请检查本地服务和配对');
+    }
+  }
+
+  async createSession(input: {
+    folders: string[]; projectName: string; title: string; model?: string; effort?: string;
+    defaultDirectory?: string;
+    onCreated?:(id:string,receipt:DiscoveredSession)=>void;
+  }): Promise<DiscoveredSession> {
+    if (input.folders.length > 1)
+      throw new RangeError('OpenCode 的一个项目只支持一个源文件夹，请选择单文件夹项目');
+    const separator = input.model?.indexOf('/') ?? -1;
+    if ((input.model && (separator < 1 || separator === input.model.length - 1)) || (input.effort && !input.model))
+      throw new RangeError('请检查 OpenCode 模型和推理强度');
+    const model = input.model ? {
+      providerID: input.model.slice(0, separator),
+      id: input.model.slice(separator + 1),
+      variant: input.effort || undefined,
+    } : undefined;
+    const base = this.baseUrl, auth = this.authHeader;
+    const checkConnection = () => {
+      if (base !== this.baseUrl || auth !== this.authHeader)
+        throw new RangeError('OpenCode 连接已变化，请先核对原生对话');
+    };
+    const request = async (route: string, method = 'GET', body?: object) => {
+      checkConnection();
+      return fetch(base + route, {
+        method, headers: this.headers(body !== undefined), redirect: 'error',
+        signal: AbortSignal.timeout(8000), body: body && JSON.stringify(body),
+      });
+    };
+    // OpenCode resolves and upserts a project from its location. Never rename a
+    // matching native project or send a prompt just to make the session persist.
+    let submitted = false;
+    try {
+      let directory: string | undefined = input.folders[0];
+      let scratch = false;
+      if (!input.folders.length) {
+        const result = await request('/api/experimental/location/scratch', 'POST');
+        if (result.ok) {
+          directory = (await result.json() as { directory: string }).directory;
+          scratch = true;
+        } else if ([403, 404, 405].includes(result.status)) {
+          // no_project is disabled or the server predates scratch locations.
+          directory = input.defaultDirectory;
+        } else throw new RangeError('无法创建 OpenCode 无项目工作目录 ' + result.status);
+      }
+      if (typeof directory !== 'string' || !path.isAbsolute(directory))
+        throw new RangeError('OpenCode 需要有效的项目目录或内部默认目录');
+
+      const projectID = scratch ? undefined : await resolveProject(directory, request);
+      const id = 'ses_' + randomUUID().replaceAll('-', '');
+      input.onCreated?.(id,{...openSession({id,title:input.title,directory,model}),openProjectId:projectID??'scratch-'});
+      submitted = true;
+      const response = await request('/api/session', 'POST', {
+        id, title: input.title, location: { directory }, model,
+      });
+      if (!response.ok) throw new RangeError('OpenCode 新建对话失败，请在原生端核对 ' + response.status);
+      const { data } = await response.json() as { data: OpenSession };
+      const profile = openProfile(data?.model);
+      if (data?.id !== id || !sameDirectory(openDirectory(data), directory) ||
+          (scratch ? !data.projectID?.startsWith('scratch-') : data.projectID !== projectID) ||
+          (input.model && profile.model !== input.model) || (input.effort && profile.effort !== input.effort))
+        throw new RangeError('OpenCode 返回的对话、项目或模型与所选不符，未入群，请在原生端核对');
+      checkConnection();
+      return {...openSession(data),openProjectId:data.projectID};
+    } catch (err) {
+      if (err instanceof RangeError) throw err;
+      throw new RangeError(submitted ? 'OpenCode 创建结果未知，请先核对原生对话' : '无法解析 OpenCode 项目，请检查本地服务和配对');
+    }
+  }
+
+  async verifyCreated(saved:DiscoveredSession) {
+    const base=this.baseUrl,auth=this.authHeader,headers=this.headers();
+    const read=async(route:string)=>{
+      const result=await fetch(base+route,{headers,redirect:'error',signal:AbortSignal.timeout(5000)});
+      if(!result.ok || base!==this.baseUrl || auth!==this.authHeader) throw new RangeError('无法核对 OpenCode 对话或连接');
+      return result.json();
+    };
+    const root='/api/session/'+encodeURIComponent(saved.nativeSessionId);
+    const {data}=await read(root) as {data:OpenSession};
+    if(!data || data.id!==saved.nativeSessionId || !sameDirectory(openDirectory(data),saved.projectPath) ||
+       (saved.openProjectId==='scratch-' ? !data.projectID?.startsWith('scratch-') : data.projectID!==saved.openProjectId)) return;
+    if(!data.projectID?.startsWith('scratch-')){
+      const projects=await read('/api/project') as {id:string;canonical:string}[];
+      if(!projects.some(p=>p.id===data.projectID && sameDirectory(p.canonical,saved.projectPath))) return;
+    }
+    const current=openSession(data);
+    if((saved.model && saved.model!==current.model) || (saved.effort && saved.effort!==current.effort)) return;
+    for(const suffix of ['/message?order=desc&limit=1','/inbox']){
+      const result=await read(root+suffix) as {data:unknown[]};
+      const rows=Array.isArray(result)?result:result.data;
+      if(!Array.isArray(rows)||rows.length) return;
+    }
+    return current;
+  }
+
   async modelSettings(session:string, change?:{providerID:string;id:string;variant?:string}){
     const base=this.baseUrl, headers=this.headers();
     const root=base+'/api/session/'+encodeURIComponent(session);
@@ -157,9 +268,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       if(!response.ok)throw new RangeError('OpenCode 未接受模型设置 '+response.status);
     }
     const [sessionInfo,models]=await Promise.all([get(root),get(base+'/api/model')]);
-    type Model={providerID:string;id:string;enabled:boolean;limit?:{context?:number};contextWindow?:number;variants?:{id:string}[]};
-    return {...openProfile((sessionInfo as {model?:unknown}).model),options:(models as Model[]).filter(m=>m.enabled!==false)
-      .map(m=>({id:m.providerID+'/'+m.id,contextWindow:m.limit?.context??m.contextWindow,efforts:m.variants?.map(v=>v.id)??[]}))};
+    return {...openProfile((sessionInfo as {model?:unknown}).model),options:openModels(models)};
   }
 
   async discover(projectPath?: string): Promise<DiscoveredSession[]> {
@@ -169,21 +278,14 @@ export class OpenCodeAdapter implements AgentAdapter {
         signal: AbortSignal.timeout(4000),
       });
       if (!res.ok) return [];
-      const payload = (await res.json()) as { data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+      const payload = (await res.json()) as { data?: OpenSession[] } | OpenSession[];
       const items = Array.isArray(payload) ? payload : payload.data ?? [];
       return items
         .filter((s) => {
-          const dir = String(s.directory ?? s.projectPath ?? '');
-          return Boolean(s.id) && (!projectPath || (!dir || isSameWorkspacePath(normalizeWorkspacePath(dir), normalizeWorkspacePath(projectPath))));
+          const dir = openDirectory(s);
+          return Boolean(s.id) && (!projectPath || !dir || sameDirectory(dir, projectPath));
         })
-        .map((s) => ({
-          ...openProfile(s.model), nativeSessionId: String(s.id),
-          nativeTitle: String(s.title ?? `OpenCode ${String(s.id).slice(-4)}`).slice(0, 80),
-          projectPath: String(s.directory ?? s.projectPath ?? ''),
-          surface: 'opencode-v2',
-          onlineState: 'deliver_only' as const,
-          capabilities: OPENCODE_CAP,
-        }));
+        .map(openSession);
     } catch {
       return [];
     }
@@ -352,6 +454,78 @@ export function matchAnswer(desc: Entry[], requestId: string,tools:ToolPart[]=[]
     reply = (entry.content ?? []).filter(c=>c.type==='text' && typeof c.text==='string').map(c=>c.text).join('').trim();
   }
   return {state:'running'};
+}
+
+type OpenSession = {
+  id: string;
+  title?: string;
+  model?: unknown;
+  location?: { directory?: string };
+  directory?: string;
+  projectPath?: string;
+  projectID?: string;
+};
+
+function openDirectory(session: OpenSession) {
+  return session.location?.directory ?? session.directory ?? session.projectPath ?? '';
+}
+
+function openSession(session: OpenSession): DiscoveredSession {
+  return {
+    ...openProfile(session.model),openProjectId:session.projectID,
+    nativeSessionId: session.id,
+    nativeTitle: String(session.title ?? 'OpenCode ' + session.id.slice(-4)).slice(0, 80),
+    projectPath: openDirectory(session),
+    surface: 'opencode-v2',
+    onlineState: 'deliver_only',
+    capabilities: OPENCODE_CAP,
+  };
+}
+
+function sameDirectory(actual: unknown, expected: string) {
+  return typeof actual === 'string' &&
+    isSameWorkspacePath(normalizeWorkspacePath(actual), normalizeWorkspacePath(expected));
+}
+
+async function resolveProject(directory: string, request: (route: string) => Promise<Response>) {
+  const query = new URLSearchParams({ 'location[directory]': directory });
+  const response = await request('/api/location?' + query);
+  type Project = { id: string; directory: string; canonical: string };
+  let id: string | undefined;
+  if (response.ok) {
+    const resolved = await response.json() as { directory: string; project: Project };
+    const project = resolved?.project;
+    if (!project?.id || !sameDirectory(resolved.directory, directory) ||
+        !sameDirectory(project.directory, directory) || !sameDirectory(project.canonical, directory))
+      throw new RangeError('OpenCode 把所选目录归入其他项目，请选择对应的项目根目录');
+    id = project.id;
+  } else if (response.status !== 404 && response.status !== 405) {
+    throw new RangeError('读取 OpenCode 项目失败 ' + response.status);
+  }
+  // OpenCode can give clones a shared ID but keep the first checkout's canonical
+  // directory. Verify the stored project as well as this location. Older
+  // servers without /api/location can only reuse a unique exact match.
+  const listed = await request('/api/project');
+  if (!listed.ok) throw new RangeError('读取 OpenCode 项目列表失败 ' + listed.status);
+  const projects = await listed.json() as Project[];
+  const matches = projects.filter(p => p.id && (!id || p.id === id) && sameDirectory(p.canonical, directory));
+  if (matches.length !== 1)
+    throw new RangeError('OpenCode 无法确认完全相同的项目，请核对项目根目录或先在原生端打开该文件夹');
+  return matches[0].id;
+}
+
+function openModels(raw: unknown) {
+  type Model = {
+    providerID: string; id: string; enabled?: boolean; limit?: { context?: number };
+    contextWindow?: number; variants?: { id: string }[];
+  };
+  if (!Array.isArray(raw)) throw new RangeError('OpenCode 模型列表格式不兼容');
+  return (raw as Model[]).filter(m => m.enabled !== false && m.providerID && m.id)
+    .map(m => ({
+      id: m.providerID + '/' + m.id,
+      contextWindow: m.limit?.context ?? m.contextWindow,
+      efforts: m.variants?.map(v => v.id) ?? [],
+    }));
 }
 
 function openProfile(raw:unknown){

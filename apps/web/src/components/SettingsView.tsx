@@ -253,6 +253,21 @@ export function SettingsView({
                 >
                   查看脱敏导出摘要
                 </button>
+                <button className="btn-outline" title="本次运行最近 500 条记录，含两个工作区，省略正文、路径和账号"
+                  onClick={async()=>{
+                    try{
+                      const data=await apiFetch('/v1/diagnostics');
+                      const json=JSON.stringify(data,null,2);
+                      setExportData(json);
+                      const link=document.createElement('a');
+                      link.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+                      link.download='agent-chat-diagnostics.json';
+                      link.click();
+                      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+                    }catch(e){setExportData((e as Error).message)}
+                  }}>
+                  导出运行诊断
+                </button>
                 <button
                   className="btn-outline"
                   style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}

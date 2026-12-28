@@ -3,10 +3,12 @@ import { Avatar,type Anchor } from './MemberPanel';
 import { useState,useEffect } from 'react';
 import type { BindingRecord,RoomMemberRecord as Member } from '@agent-chat/shared';
 import { api } from '../api';
+import { NewSessionForm } from './NewSessionForm';
 
 type Mode='demo'|'live';
-export function People({room,mode,members,targets,toggle,inspect,refresh,directory,children}:{
+export function People({room,mode,projectName,version,folders,members,targets,toggle,inspect,refresh,directory,children}:{
   children?:React.ReactNode;
+  projectName:string;version:import("../api").ProjectVersion;folders:string[];
   room:string;mode:Mode;members:Member[];targets:string[];toggle:(id:string)=>void;inspect:(m:Member,anchor:Anchor)=>void;refresh:()=>void;directory:()=>void
 }){
   // Older bindings predate model metadata. Read each missing profile only once per room visit.
@@ -24,15 +26,16 @@ export function People({room,mode,members,targets,toggle,inspect,refresh,directo
     void hydrate();
     return ()=>{alive=false};
   },[missingIds]);
-  const [invite,setInvite]=useState(false);
+  const [invite,setInvite]=useState<'existing'|'new'|null>(null);
   const [list,setList]=useState<BindingRecord[]>([]);
   const [selected,choose]=useState<string[]>([]);
   const [query,search]=useState('');
   const [error,report]=useState('');
   const [busy,setBusy]=useState(false);
   useEffect(()=>{
-    if(!invite)return;
+    if(invite!=='existing')return;
     let alive=true;
+    report('');
     api.listCandidates(mode).then(r=>{if(alive)setList(r.bindings)}).catch(e=>{if(alive)report(e.message)});
     return ()=>{alive=false};
   },[invite,mode]);
@@ -53,9 +56,17 @@ export function People({room,mode,members,targets,toggle,inspect,refresh,directo
     &&[b.nativeTitle,b.product,b.sessionTail,b.projectPath].join(' ').toLowerCase().includes(query.toLowerCase()));
   return <>
     <header className="rail-head">群聊成员 <small>{String(members.length).padStart(2,'0')}</small>
-    <button className="invite-inline" disabled={!room||busy} onClick={()=>{setPending(null);setInvite(!invite);report('');choose([]);search('')}}>{invite?'返回列表':<><Icon name="plus" size={14}/>邀请成员</>}</button></header>
+    <button className="invite-inline" disabled={!room||busy} onClick={()=>{setPending(null);setInvite(invite?null:'existing');report('');choose([]);search('')}}>{invite?'返回列表':<><Icon name="plus" size={14}/>邀请成员</>}</button></header>
     {!invite&&children}
-    {invite?<div className="rail-form">
+    {invite&&<div className="invite-kind" role="group" aria-label="邀请方式">
+      <button disabled={busy} aria-pressed={invite==='existing'} onClick={()=>setInvite('existing')}>已有对话</button>
+      <button disabled={busy} aria-pressed={invite==='new'} onClick={()=>setInvite('new')}><Icon name="plus" size={14}/>新建对话</button>
+    </div>}
+    {invite==='new'?<NewSessionForm
+      key={JSON.stringify([projectName,version,folders])}
+      room={room} mode={mode} version={version} projectName={projectName} folders={folders}
+      busy={busy} setBusy={setBusy} joined={()=>{setInvite(null);refresh()}}
+    />:invite==='existing'?<div className="rail-form">
       <input autoFocus placeholder="搜索会话、产品或路径" value={query} onChange={e=>search(e.target.value)}/>
       <button className="btn-primary" disabled={busy||!selected.length} onClick={async()=>{
         setBusy(true);
@@ -63,7 +74,7 @@ export function People({room,mode,members,targets,toggle,inspect,refresh,directo
           const r=await api.addMembers(room,selected);
           refresh();
           if(r.results.some(x=>x.status==='error'))throw Error('部分会话未加入，请检查连接状态');
-          setInvite(false);
+          setInvite(null);
         }catch(e){report((e as Error).message)}finally{setBusy(false)}
       }}>加入本群 · {selected.length}</button>
       {error&&<small>{error}</small>}

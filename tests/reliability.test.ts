@@ -92,7 +92,7 @@ test('slow SSE readers do not block 16 MiB upload or keep subscriptions after di
   const db=openDatabase(':memory:');
   const store=new RoomStore(db),adapters=new AdapterRegistry();
   const scheduler=new RoomScheduler(store,adapters);
-  const room=store.createRoom({name:'large',projectName:'test',budgetTotal:1,mode:'demo'});
+  const room=store.createRoom({name:'large',projectName:'',budgetTotal:1,mode:'demo'});
   const listen=store.onEvent.bind(store);
   let subscriptions=0;
   store.onEvent=fn=>{

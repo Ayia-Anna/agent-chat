@@ -18,7 +18,7 @@ function fixture(t:import('node:test').TestContext,extra=false,log=false){
   const db=openDatabase(':memory:'),store=new RoomStore(db),adapters=new AdapterRegistry();
   const createJournal=()=>new RoomJournal(store,path.join(cwd,'history'),cwd,path.join(cwd,'codex'));
   const scheduler=new RoomScheduler(store,adapters,log?createJournal():undefined);
-  const roomId=store.createRoom({projectName:'test',name:'Test',mode:'live',budgetTotal:12}).id;
+  const roomId=store.createRoom({projectName:'',name:'Test',mode:'live',budgetTotal:12}).id;
   const bindings=['a','b','c','d','e','f'].slice(0,extra?6:4).map(nativeSessionId=>store.upsertBinding({
     product:'codex',surface:'test',nativeSessionId,projectPath:cwd,nativeTitle:'test',displayName:nativeSessionId,
     origin:'original',onlineState:'auto_reply',isDemo:false,capabilities:{discover:'pair',deliver:'sidecar',wake:'unverified',reply:'explicit_mcp',stream:false,cancel:'manual',idempotentSend:false,toolIsolation:'host_policy'}
@@ -267,7 +267,7 @@ test('pre-approval is per seat, non-retroactive and revocable',async t=>{
   assert.throws(()=>store.updateMember(roomId,ids[0],{autoApprove:['*']}));
   store.updateMember(roomId,ids[0],{autoApprove:['native_output']});
   assert.deepEqual(store.getMember(ids[1])?.autoApprove,[]);
-  const other=store.createRoom({name:'other',projectName:'test',mode:'live',budgetTotal:4});
+  const other=store.createRoom({name:'other',projectName:'',mode:'live',budgetTotal:4});
   store.addMembersBatch(other.id,[{bindingId:bindings[0].id}]);
   assert.deepEqual(store.listMembers(other.id).find(m=>m.bindingId===bindings[0].id)?.autoApprove,[]);
   await send();
@@ -299,7 +299,7 @@ test('12 rooms sharing four threads serialize each thread and cap each room at t
     return {state:'candidate',immediateReplyText:room+' '+input.deliveryId};
   };
   const rooms=Array.from({length:12},(_,i)=>{
-    const roomId=store.createRoom({name:'concurrent'+i,projectName:'test',mode:'live',budgetTotal:40}).id;
+    const roomId=store.createRoom({name:'concurrent'+i,projectName:'',mode:'live',budgetTotal:40}).id;
     store.addMembersBatch(roomId,bindings.map(b=>({bindingId:b.id})));
     const ids=store.listMembers(roomId,false).filter(m=>m.bindingId).map(m=>m.memberId);
     return {roomId,ids:ids.slice(i%4).concat(ids.slice(0,i%4))};
@@ -392,7 +392,7 @@ test('T06 T21 T22 departing future seat refunds exactly once and round skips it'
 
 test('T10 confirmed workspace stop leaves other mode alone and lists uncertain hosts',async t=>{
   const {store,scheduler,adapters,roomId,ids}=fixture(t);
-  const demo=store.createRoom({projectName:'test',name:'other',mode:'demo'});
+  const demo=store.createRoom({projectName:'',name:'other',mode:'demo'});
   adapters.codex.submit=async()=>({state:'unknown_submit'});
   scheduler.sendMessage({roomId,mode:'mention',text:'test',responderMemberIds:[ids[0]]});
   await scheduler.drain();
@@ -1029,4 +1029,41 @@ test('only verified provider paths survive, forged upload properties cannot link
  const copied=store.listMessages(roomId).at(-1)!.attachments![0].path!;
  assert.notEqual(copied,savedPath);
  assert.equal(fs.readFileSync(copied).toString('base64'),result);
+});
+
+test('parallel worktrees stay isolated and merge checks reject a changed destination or missing tests',async t=>{
+  const {store,roomId,ids,cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,windowsHide:true});
+  git('init','-q');git('config','core.autocrlf','false');
+  const file=path.join(cwd,'file.js');
+  fs.writeFileSync(file,'const x=0;\n');
+  fs.writeFileSync(path.join(cwd,'check.test.js'),"require('node:assert').ok(true);\n");
+  git('add','file.js','check.test.js');
+  git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','base');
+  const [one,two]=await Promise.all(ids.slice(0,2).map(async(assigneeMemberId,i)=>{
+    const task=store.createTask({roomId,assigneeMemberId,reviewerMemberId:ids[2],title:'parallel'+i}).task!;
+    store.updateTask(task.id,{status:'in_progress'});
+    const {tree}=await workspace(store,task.id,{action:'create',confirmed:true,repo:cwd,allowed:['file.js']});
+    t.after(()=>{if(tree&&path.basename(tree.folder).startsWith('AgentChat-task-'))fs.rmSync(tree.folder,{recursive:true,force:true})});
+    return {id:task.id,...tree!};
+  }));
+  assert.notEqual(one.folder,two.folder);
+  fs.writeFileSync(path.join(one.folder,'file.js'),'const x=1;\n');
+  assert.equal(fs.readFileSync(path.join(two.folder,'file.js'),'utf8'),'const x=0;\n');
+  const {tree}=await workspace(store,one.id,{action:'verify'});
+  const version=tree!.version;
+  const evidence=await checkReview(store,one.id,'in_review','');
+  store.updateTask(one.id,{status:'in_review',evidence});
+  await assert.rejects(checkReview(store,one.id,'done','ok'),/本地测试/);
+  store.updateTask(one.id,{status:'in_progress'});
+  await workspace(store,one.id,{action:'test',version,suite:'check.test.js',confirmed:true});
+  store.updateTask(one.id,{status:'in_review',evidence:await checkReview(store,one.id,'in_review','')});
+  assert.ok(await checkReview(store,one.id,'done','ok'));
+  store.updateTask(one.id,{status:'done',reviewNote:'ok'});
+  await workspace(store,one.id,{action:'premerge',version});
+  fs.writeFileSync(file,'const x=2;\n');
+  await assert.rejects(workspace(store,one.id,{action:'premerge',version}),/已有修改/);
+  git('add','file.js');
+  git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','updated');
+  await assert.rejects(workspace(store,one.id,{action:'premerge',version}),/基准/);
 });

@@ -215,6 +215,9 @@ export interface ApprovalRecord {
 }
 
 export interface TaskRecord {
+  dependencies?:string[];
+  dispatchGate?:boolean;
+  dispatches?:{id:string;product:string;tail:string;state:string}[];
   id: string;
   roomId: string;
   roomName?: string;

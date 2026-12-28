@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type RoomWithMembers } from '../api';
 import { Icon } from './Icon';
+import { ProjectFolders } from './ProjectFolders';
 
 interface Props {
   names: string[];
   pinnedProjects: string[];
+  versions: ReadonlyMap<string,import("../api").ProjectVersion>;
+  projectFolders: ReadonlyMap<string, string[]>;
   rooms: RoomWithMembers[];
   active: string;
   select: (id: string) => void;
@@ -13,12 +16,12 @@ interface Props {
   refresh: () => void;
 }
 
-type Entry = { project: string; room?: RoomWithMembers; button: HTMLButtonElement; projectRoomIds?: string[] };
+type Entry = { project: string; version:import("../api").ProjectVersion; room?: RoomWithMembers; button: HTMLButtonElement; projectRoomIds?: string[] };
 const roomType = 'application/x-agent-chat-room';
 
-export function Projects({names, pinnedProjects, rooms, active, select, create, mode, refresh}: Props) {
+export function Projects({names, pinnedProjects, versions, projectFolders, rooms, active, select, create, mode, refresh}: Props) {
   const [fold, setFold] = useState<string[]>([]);
-  const [name, setName] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{project?:string; version?:import("../api").ProjectVersion; button:HTMLButtonElement} | null>(null);
   const [entry, setEntry] = useState<Entry | null>(null);
   const [error, report] = useState('');
   const [drag, setDrag] = useState<{id:string; over?:string} | null>(null);
@@ -37,7 +40,7 @@ export function Projects({names, pinnedProjects, rooms, active, select, create, 
       await action();
       if (reveal) open(reveal);
       setEntry(null);
-      setName(null);
+      setEditor(null);
       refresh();
     } catch (err) {
       report((err as Error).message);
@@ -54,8 +57,8 @@ export function Projects({names, pinnedProjects, rooms, active, select, create, 
     return <button className="entry-more" title={label} aria-label={label}
       aria-haspopup="dialog" aria-expanded={expanded}
       onClick={e => {
-        report(''); setName(null);
-        setEntry(expanded ? null : {project,room,button:e.currentTarget});
+        report('');
+        setEntry(expanded ? null : {project,room,button:e.currentTarget,version:versions.get(project)!});
       }}>
       <Icon name="more"/>
     </button>;
@@ -63,17 +66,19 @@ export function Projects({names, pinnedProjects, rooms, active, select, create, 
   return <>
     <header className="rail-head">
       <span>项目</span>
-      <button title="新增项目" onClick={() => {setName('');report('')}}><Icon name="plus" size={20}/></button>
+      <button title="新增项目" disabled={busy} aria-haspopup="dialog" onClick={e => {
+        setEditor({button:e.currentTarget});setEntry(null);report('');
+      }}><Icon name="plus" size={20}/></button>
     </header>
-    {name!==null && <form className="rail-form" onSubmit={e => {
-      e.preventDefault();
-      void run(() => api.createProject(name.trim(),mode),name.trim());
-    }}>
-      <input placeholder="项目名称" autoFocus maxLength={48} value={name} onChange={e=>setName(e.target.value)}/>
-      <div><button type="button" onClick={()=>{setName(null);report('')}}>取消</button>
-        <button className="btn-primary" disabled={busy||!name.trim()}>创建项目</button></div>
-    </form>}
-    {!entry && error && <div className="rail-error" role="alert">{error}</div>}
+    {editor && <ProjectFolders
+      project={editor.project}
+      folders={projectFolders.get(editor.project ?? '') ?? []}
+      busy={busy} error={error}
+      cancel={()=>{setEditor(null);report('');editor.button.focus({preventScroll:true})}}
+      save={(name,folders)=>run(()=>editor.project
+        ? api.changeProject(mode,editor.project,{folders,...editor.version!})
+        : api.createProject(name,mode,folders),name)}/>}
+    {!entry && !editor && error && <div className="rail-error" role="alert">{error}</div>}
     {[...groups].map(([p,items]) => {
       const expanded=!fold.includes(p);
       const pinned=pinnedProjects.includes(p);
@@ -133,19 +138,24 @@ export function Projects({names, pinnedProjects, rooms, active, select, create, 
         entry.button.focus({preventScroll:true});
       }}
       remove={includeRooms=>run(
-        () => api.deleteProject(mode,entry.project,includeRooms ? entry.projectRoomIds : undefined),
+        () => api.deleteProject(mode,entry.project,entry.version,includeRooms ? entry.projectRoomIds : undefined),
         includeRooms ? undefined : '默认项目'
       )}/>}
     {entry && !entry.projectRoomIds && <EntryMenu key={entry.room?.id ?? entry.project}
       entry={entry} names={names} busy={busy} error={error}
       pinned={entry.room?.pinned ?? pinnedProjects.includes(entry.project)}
       close={()=>{setEntry(null);report('')}}
+      editFolders={()=>{
+        setEditor({project:entry.project,version:entry.version,button:entry.button});
+        setEntry(null);
+        report('');
+      }}
       pin={pinned=>run(()=>entry.room
         ? api.changeRoom(mode,entry.room.id,{pinned})
-        : api.changeProject(mode,entry.project,{pinned}))}
+        : api.changeProject(mode,entry.project,{pinned,...entry.version}))}
       rename={value=>run(()=>entry.room
         ? api.changeRoom(mode,entry.room.id,{name:value})
-        : api.changeProject(mode,entry.project,{newName:value}),entry.room?undefined:value)}
+        : api.changeProject(mode,entry.project,{newName:value,...entry.version}),entry.room?undefined:value)}
       remove={()=>{
         const {room,project} = entry;
         if (room) return run(()=>api.changeRoom(mode,room.id,null));
@@ -212,10 +222,11 @@ function DeleteProjectDialog({project,count,busy,error,cancel,remove}:{
   );
 }
 
-function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move}:{
+function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move,editFolders}:{
   entry: Entry; names:string[]; busy:boolean; pinned:boolean; error:string;
   close:()=>void; pin:(value:boolean)=>void; rename:(name:string)=>void;
   remove:()=>void; move:(project:string)=>void;
+  editFolders:()=>void;
 }) {
   const {room,project,button}=entry;
   const current=room?.name ?? project;
@@ -264,6 +275,7 @@ function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move}:
     {step==='menu' && <>
       <button disabled={busy} onClick={()=>pin(!pinned)}><Icon name="pin"/>{pinned?'取消置顶':'置顶'}</button>
       {editable && <button onClick={()=>setStep('rename')}><Icon name="rename"/>重命名</button>}
+      {editable && !room && <button disabled={busy} onClick={editFolders}><Icon name="folder"/>编辑文件夹</button>}
       {room && <button onClick={()=>setStep('move')}><Icon name="folder"/>移动到项目<Icon name="right"/></button>}
       {editable && <button className="remove-entry" disabled={busy} onClick={()=>room?setStep('delete'):remove()}><Icon name="trash"/>删除{kind}</button>}
     </>}

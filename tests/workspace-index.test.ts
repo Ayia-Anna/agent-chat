@@ -12,6 +12,8 @@ test('sidebar uses message activity across projects, with independent persistent
   const db=openDatabase(':memory:'), store=new RoomStore(db);
   t.after(()=>db.close());
   const scheduler=new RoomScheduler(store,new AdapterRegistry());
+  store.createProject('live','A',[process.cwd()]);
+  store.createProject('live','B',[tmpdir()]);
   const room=(projectName:string,name:string)=>store.createRoom({projectName,name}).id;
   const a=room('A','a'), b=room('B','b'), c=room('A','c');
   const say=(roomId:string)=>assert.ok(scheduler.sendMessage({mode:'post_only',roomId,text:'消息'}).ok);
@@ -52,9 +54,10 @@ test('project & room operations validate workspace, preserve members on move, pr
   seedDemoWorkspace(store);
   const id='room_demo_mat', endpoint='/v1/rooms/'+id;
   const before=store.listMembers(id,false);
+  store.createProject('live','星港计划',[process.cwd()]);
   const live=store.createRoom({projectName:'星港计划',name:'live'});
   const mutate=async(path:string,body:object,method='PATCH',status=200)=>{
-    const res=await fetch(url+path,{method,headers:{Authorization:'Bearer '+app.bearerToken,'Content-Type':'application/json'},body:JSON.stringify({mode:'demo',...body})});
+    const res=await fetch(url+path,{method,headers:{Authorization:'Bearer '+app.bearerToken,'Content-Type':'application/json'},body:JSON.stringify({mode:'demo',...(path==='/v1/projects'?store.workspaceIndex('demo').projectVersions[(body as {name:string}).name]:{}),...body})});
     assert.equal(res.status,status,await res.text());
   };
   await mutate('/v1/projects',{name:'默认项目'},'DELETE',400);
@@ -124,6 +127,7 @@ test('project deletion rolls back earlier rooms and suppresses notifications if 
   t.after(()=>db.close());
   const store = new RoomStore(db);
   const scheduler = new RoomScheduler(store,new AdapterRegistry());
+  store.createProject('live','回滚',[process.cwd()]);
   const {id:first} = store.createRoom({projectName:'回滚',name:'一'});
   const {id:second} = store.createRoom({projectName:'回滚',name:'二'});
   assert.ok(scheduler.sendMessage({roomId:first,text:'保留',mode:'post_only'}).ok);
@@ -151,6 +155,7 @@ test('journal reflects moves, project changes and renames without a new message'
     db.close();
     rmSync(root,{recursive:true,force:true});
   });
+  store.createProject('live','A',[root]);
   const {id} = store.createRoom({projectName:'A',name:'小组'});
   await journal.start();
   const files = journal.paths(id);
@@ -164,7 +169,7 @@ test('journal reflects moves, project changes and renames without a new message'
   await check('A');
   store.editProject('live','A',{newName:'B'});
   await check('B');
-  store.createProject('live','C');
+  store.createProject('live','C',[process.cwd()]);
   store.editRoom(id,'live',{projectName:'C'});
   await check('C');
   store.deleteProject('live','C');

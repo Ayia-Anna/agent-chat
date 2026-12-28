@@ -68,7 +68,7 @@ export function upsertBinding(
         input.projectPath,
         input.nativeTitle,
         input.displayName,
-        input.origin,
+        existing.origin === 'new_session' ? 'new_session' : input.origin,
         input.onlineState,
         JSON.stringify(input.capabilities),
         ts,

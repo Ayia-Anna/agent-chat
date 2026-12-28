@@ -26,10 +26,13 @@ function Get-BuildInput($url,$file,$sha){
   if((Get-FileHash -LiteralPath $file).Hash -ne $sha){throw "Invalid SHA256 $file"}
 }
 Get-BuildInput 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3351.48/microsoft.web.webview2.1.0.3351.48.nupkg' "$cache\web.zip" 'AD98E9D951361E62B6EDC137273EC1787242C5C28539C1A101F98A1E07D060F9'
-Get-BuildInput 'https://nodejs.org/dist/v24.14.0/win-x64/node.exe' "$cache\node.exe" '63C259C81E5D472B5F11C8D506070130CB04A1ECF84B80377A34ED6EC9048088'
-if(!(Test-Path "$cache\NODE-LICENSE.txt")){Invoke-WebRequest https://raw.githubusercontent.com/nodejs/node/v24.14.0/LICENSE -OutFile "$cache\NODE-LICENSE.txt"}
+# The npm entry point for DeepSeek Harness runs on the bundled Node runtime.
+$runtime="$cache\node-v24.24.0"
+New-Item -ItemType Directory -Force $runtime | Out-Null
+Get-BuildInput 'https://nodejs.org/dist/v24.24.0/win-x64/node.exe' "$runtime\node.exe" '48D1892809AC34D21AED7B21B3FBF6D6A4273B34A6637215E02F2D8FCEFCB38E'
+Get-BuildInput 'https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE' "$runtime\NODE-LICENSE.txt" '0D3371E921EA91519C5FB046F169EB2FB3AC3A9CEE53D06A7E87604425DC491B'
 Expand-Archive "$cache\web.zip" "$cache\web" -Force
-Copy-Item "$cache\node.exe","$cache\NODE-LICENSE.txt","$cache\web\LICENSE.txt","$cache\web\NOTICE.txt","$cache\web\build\native\x64\WebView2Loader.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.Core.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.WinForms.dll" $bin
+Copy-Item "$runtime\node.exe","$runtime\NODE-LICENSE.txt","$cache\web\LICENSE.txt","$cache\web\NOTICE.txt","$cache\web\build\native\x64\WebView2Loader.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.Core.dll","$cache\web\lib\net462\Microsoft.Web.WebView2.WinForms.dll" $bin
 $version=(Get-Content "$root/package.json" -Raw | ConvertFrom-Json).version
 if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Expected a stable version'}
 Set-Content "$bin/VERSION" $version -Encoding ascii -NoNewline

@@ -3,14 +3,11 @@ import {WorkspaceRail} from './WorkspaceRail';
 import { useEffect, useMemo, useState } from 'react';
 import type { BindingRecord, PairingRecord, ProductId } from '@agent-chat/shared';
 import { api, type RoomWithMembers } from '../api';
+import { agentProducts } from './agentProducts';
 
 const PRODUCT_META: Array<{ id: ProductId | 'all'; label: string }> = [
   { id: 'all', label: '全部来源' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'antigravity', label: 'Antigravity' },
-  { id: 'opencode', label: 'OpenCode' },
-  { id: 'deepseek-harness', label: 'DeepSeek Harness' },
-  { id: 'kimi-code', label: 'Kimi Code' },
+  ...agentProducts,
 ];
 
 interface SessionsViewProps {
@@ -326,11 +323,9 @@ export function SessionsView({
                 value={pairProduct}
                 onChange={(e) => setPairProduct(e.target.value as ProductId)}
               >
-                <option value="antigravity">Antigravity App</option>
-                <option value="codex">Codex</option>
-                <option value="opencode">OpenCode</option>
-                <option value="deepseek-harness">DeepSeek Harness</option>
-                <option value="kimi-code">Kimi Code</option>
+                {agentProducts.map((agent) => (
+                  <option key={agent.id} value={agent.id}>{agent.label}</option>
+                ))}
               </select>
             </label>
 

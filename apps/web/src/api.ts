@@ -18,6 +18,31 @@ export interface RoomWithMembers extends RoomRecord {
   pinned: boolean;
 }
 
+export interface RoleTemplate {
+  id:string; title:string; roleNote:string; product:ProductId; model?:string; effort?:string;
+}
+export interface NewSessionProfile {
+  capabilities?:{ userNotification?:boolean;maxRoots:number|null;modelTiming:string;recovery:string;projectStrategy:string };
+  options: (ModelOption & { label?: string })[];
+  detail: string;
+  prepare?: boolean;
+  model?: string;
+}
+
+export type ProjectVersion = { projectId:string; revision:number };
+
+interface NewSessionRequest extends ProjectVersion {
+  confirmUserNotification?:boolean;
+  roleNote?:string;
+  product: ProductId;
+  title?: string;
+  model?: string;
+  effort?: string;
+  requestId: string;
+  projectName: string;
+  folders: string[];
+}
+
 let cachedToken: string | null = null;
 
 let booting: Promise<string> | undefined;
@@ -68,19 +93,19 @@ export async function fileBlob(id:string,retry=true,resource:'files'|'avatars'='
 }
 
 export const api = {
-  createProject:(name:string,mode:string)=>apiFetch('/v1/projects',{method:'POST',body:JSON.stringify({name,mode})}),
-  changeProject:(mode:RoomRecord['mode'],name:string,change:{newName:string}|{pinned:boolean})=>
+  createProject:(name:string,mode:RoomRecord['mode'],folders:string[])=>apiFetch('/v1/projects',{method:'POST',body:JSON.stringify({name,mode,folders})}),
+  changeProject:(mode:RoomRecord['mode'],name:string,change:({newName:string}|{pinned:boolean}|{folders:string[]})&ProjectVersion)=>
     apiFetch('/v1/projects',{method:'PATCH',body:JSON.stringify({mode,name,...change})}),
-  deleteProject:(mode:RoomRecord['mode'],name:string,deleteRoomIds?:string[])=>
-    apiFetch('/v1/projects',{method:'DELETE',body:JSON.stringify({mode,name,deleteRoomIds})}),
+  deleteProject:(mode:RoomRecord['mode'],name:string,version:ProjectVersion,deleteRoomIds?:string[])=>
+    apiFetch('/v1/projects',{method:'DELETE',body:JSON.stringify({mode,name,...version,deleteRoomIds})}),
   changeRoom:(mode:RoomRecord['mode'],id:string,change:{name:string}|{pinned:boolean}|{projectName:string}|null)=>
     apiFetch('/v1/rooms/'+encodeURIComponent(id),{method:change?'PATCH':'DELETE',body:JSON.stringify({mode,...change})}),
   profile:(member:RoomMemberRecord,change?:object)=>apiFetch<{
     kind:'demo'|'readonly'|'codex'|'opencode'|'antigravity';options:ModelOption[];member:RoomMemberRecord
   }>('/v1/rooms/'+member.roomId+'/members/'+member.memberId+'/model',change?{method:'PATCH',body:JSON.stringify(change)}:undefined),
-  listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[];pinnedProjects:string[] }>(`/v1/rooms?mode=${mode}`,{signal}),
-  createRoom: (body: { name: string; projectName: string; mode: 'demo' | 'live'; bindingIds: string[]; exclusive?:boolean; isolateHosts?:boolean; budgetTotal?: number }) =>
-    apiFetch<{ room: RoomWithMembers }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),
+  listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[];pinnedProjects:string[];projectVersions:Record<string,ProjectVersion>;projectFolders:Record<string,string[]> }>(`/v1/rooms?mode=${mode}`,{signal}),
+  createRoom: (body: { roles?:string[]; confirmUserNotification?:boolean; version?:ProjectVersion; name: string; projectName: string; mode: 'demo' | 'live'; bindingIds: string[]; exclusive?:boolean; isolateHosts?:boolean; budgetTotal?: number }) =>
+    apiFetch<{ room: RoomWithMembers; seats:{title:string;error?:string}[] }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),
   openCodeAccess: (method = 'GET', body?: object) => apiFetch<{endpoint:string; configured:boolean}>(
     '/v1/opencode/access',{method, body:body && JSON.stringify(body)}),
   retryNotice: (id: string, attemptCount: number) =>
@@ -120,6 +145,20 @@ export const api = {
       `/v1/rooms/${roomId}/members`,
       { method: 'POST', body: JSON.stringify({ bindingIds }) },
     ),
+  newSessionOptions: (roomId: string, product: ProductId, signal: AbortSignal) =>
+    apiFetch<NewSessionProfile>(
+      `/v1/rooms/${encodeURIComponent(roomId)}/new-session?product=${encodeURIComponent(product)}`,
+      { signal },
+    ),
+  prepareSessionMember: (roomId: string, body: NewSessionRequest) =>
+    apiFetch<NewSessionProfile>(
+      `/v1/rooms/${encodeURIComponent(roomId)}/new-session`,
+      { method: 'POST', body: JSON.stringify({ ...body, prepare: true }) },
+    ),
+  createSessionMember: (roomId: string, body: NewSessionRequest) => apiFetch<{ member: RoomMemberRecord }>(
+    `/v1/rooms/${encodeURIComponent(roomId)}/new-session`,
+    { method: 'POST', body: JSON.stringify(body) },
+  ),
   sessionRules:(seat:RoomMemberRecord,blocked?:boolean)=>apiFetch<{blocked:boolean;external:boolean}>(
     '/v1/rooms/'+seat.roomId+'/members/'+seat.memberId+'/opencode-rules',
     blocked===undefined?undefined:{method:'PATCH',body:JSON.stringify({blocked,confirmed:true})}),
@@ -159,6 +198,7 @@ export const api = {
     apiFetch(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
   listTasks: (mode: 'demo' | 'live', roomId?:string) => apiFetch<{ tasks: TaskRecord[]; conclusions: ConclusionRecord[] }>(`/v1/tasks?mode=${mode}` + (roomId ? "&roomId="+encodeURIComponent(roomId) : "")),
   createTask: (body: {
+    dependencies?:string[];dispatchGate?:boolean;
     roomId: string;
     sourceMessageId?: string | null;
     sourceSeq?: number | null;

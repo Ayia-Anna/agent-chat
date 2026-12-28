@@ -94,6 +94,8 @@ export async function tasksRoute({
       sourceSeq: body.sourceSeq !== undefined && body.sourceSeq !== null ? Number(body.sourceSeq) : null,
       title: String(body.title ?? '').trim(),
       goal: String(body.goal ?? ''),
+      dependencies:body.dependencies as string[]|undefined,
+      dispatchGate:body.dispatchGate===true,
       assigneeMemberId: String(body.assigneeMemberId ?? ''),
       reviewerMemberId: String(body.reviewerMemberId ?? ''),
     });
