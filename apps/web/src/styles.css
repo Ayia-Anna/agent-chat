@@ -1031,7 +1031,7 @@ textarea:focus-visible {
 .chat-workspace .msg-list{padding-top:10px}
 .member-mask{position:fixed;inset:0;z-index:65;background:#0002}
 .member-panel{position:fixed;width:min(360px,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:auto;outline:none;padding:18px;background:var(--panel);border:1px solid #575149;border-top:2px solid var(--accent);box-shadow:0 18px 55px #0009;font-size:14px}
-.member-panel header,.member-panel footer,.seat-actions,.allow-exports{display:flex;align-items:center;gap:12px}
+.member-panel header,.member-panel footer,.seat-actions,.member-manager{display:flex;align-items:center;gap:12px}
 .member-panel header div{flex:1;min-width:0}
 .member-panel header strong{display:block;font-size:18px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .member-panel header button{font-size:20px;padding:5px}
@@ -1043,8 +1043,6 @@ textarea:focus-visible {
 .member-panel select,.member-panel input:not([type=checkbox]){width:100%;min-width:0}
 .member-panel footer{justify-content:flex-end;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
 .seat-actions button{padding:6px 0}
-.allow-exports + .allow-exports{margin-top:12px}
-.allow-exports input{accent-color:var(--accent);width:15px;height:15px;margin:0}
 .icon-options{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .icon-options button{flex-direction:column;background:var(--muted-bg);padding:12px 4px;font-size:12px;gap:8px;border:1px solid transparent}
 .icon-options button[aria-pressed=true]{border-color:var(--accent);background:var(--shade)}
@@ -1235,16 +1233,24 @@ details[open]>summary:before{transform:rotate(135deg)}
 .desk-empty,.desk-note p,.room-requests details>div,.room-requests pre{font-family:inherit;font-size:13px;line-height:1.6;color:var(--dim);white-space:pre-wrap;margin:10px 0}
 .room-requests pre{max-height:170px;overflow:auto;background:var(--bg);padding:8px}
 .desk-choice{justify-content:flex-end}
- .auto-policy{border-top:1px solid var(--line);padding-top:14px;margin-top:16px}
-.member-panel .auto-policy header{justify-content:space-between}
-.member-panel .auto-policy header button{font-size:12px;color:var(--accent)}
-.auto-policy label{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--divider);cursor:pointer}
-.auto-policy label small{line-height:1.5}
-.auto-policy input[role=switch]{appearance:none;position:relative;margin:0;flex:0 0 34px;height:18px;border:1px solid #716d64;background:var(--bg);border-radius:3px;cursor:pointer}
-.auto-policy input[role=switch]:before{content:'';position:absolute;top:3px;left:3px;width:10px;height:10px;background:var(--dim)}
-.auto-policy input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
-.auto-policy input[role=switch]:checked:before{left:19px;background:var(--bg)}
-.auto-policy input[role=switch]:disabled{opacity:.35;cursor:not-allowed}
+.member-manager input{accent-color:var(--accent);width:15px;height:15px;margin:0}
+.member-permissions label{
+  display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:16px;align-items:center;
+  padding:13px 0;line-height:1.45;color:var(--title);cursor:pointer
+}
+.member-permissions label+label{border-top:1px solid var(--divider)}
+.member-permissions label:last-child{padding-bottom:0}
+.member-permissions label small{line-height:1.5}
+.member-permissions input[role=switch]{
+  appearance:none;position:relative;width:34px;height:18px;padding:0;margin:0;
+  border:1px solid #716d64;background:var(--bg);border-radius:2px;cursor:pointer
+}
+.member-permissions input[role=switch]::before{
+  content:'';position:absolute;top:3px;left:3px;width:10px;height:10px;background:var(--dim)
+}
+.member-permissions label:hover input[role=switch]{border-color:var(--accent)}
+.member-permissions input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
+.member-permissions input[role=switch]:checked::before{left:19px;background:var(--bg)}
 @media(max-width:990px){
   .chat-workspace .projects{grid-row:auto}
   .room-overview{gap:10px}

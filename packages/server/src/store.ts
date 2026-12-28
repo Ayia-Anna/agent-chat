@@ -133,7 +133,7 @@ export class RoomStore {
   readonly addMembersBatch = members.addMembersBatch;
   readonly getMember = members.getMember;
   readonly listMembers = members.listMembers;
-  readonly nativeFolder = members.nativeFolder;
+  readonly nativeTarget = members.nativeTarget;
   readonly updateMember = members.updateMember;
   readonly removeMember = members.removeMember;
 

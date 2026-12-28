@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {RoomStore,RoomScheduler,AdapterRegistry,openDatabase,seedDemoWorkspace} from '../packages/server/src/index.ts';
 import {matchAnswer} from '../packages/server/src/adapters/opencode.ts';
-import {collectDrop} from '../packages/server/src/native-exports.ts';
+import {projectReply} from '../packages/server/src/native-exports.ts';
 
 test('OpenCode background image job must correlate before consuming the final stop',()=>{
   const user={type:'user',id:'msg_1'};
@@ -23,7 +23,7 @@ test('OpenCode background image job must correlate before consuming the final st
   assert.equal(matchAnswer([idle,stop('foreign'),{...user,id:'other'},...history],user.id).state,'ambiguous');
 });
 
-test('local export keeps exact bytes once and rejects hardlinks, nested paths and key files',t=>{
+test('project handoff supports nested files and multiple roots without scanning or following links',t=>{
   const folder=fs.mkdtempSync(path.join(os.tmpdir(),'ac-native-'));
   const child=path.join(folder,'job');
   fs.mkdirSync(child);
@@ -37,9 +37,27 @@ test('local export keeps exact bytes once and rejects hardlinks, nested paths an
   fs.writeFileSync(large,'');
   fs.truncateSync(large,16*1024*1024+1);
   t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
-  const output=collectDrop(fs.realpathSync.native(child),[{name:'copy',data:bytes.toString('base64')}]);
-  assert.equal(output.skipped,true);
-  assert.deepEqual(output.files,[{name:'work.bin',data:bytes.toString('base64')}]);
+  const db=openDatabase(':memory:'),store=new RoomStore(db);
+  t.after(()=>db.close());
+  seedDemoWorkspace(store);
+  const seat=store.listMembers('room_demo_render',false).find(m=>m.bindingId)!;
+  const binding=store.getBinding(seat.bindingId!)!;
+  const second=path.join(folder,'second');
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(second,'doc.md'),'ok');
+  fs.writeFileSync(path.join(child,'nested','doc.md'),'v1');
+  const roots=[child,second].map(f=>fs.realpathSync.native(f));
+  db.prepare('INSERT INTO codex_session_projects(binding_id,project_id,roots,account_key) VALUES (?,?,?,?)')
+    .run(binding.id,'test',JSON.stringify(roots),'test');
+  const output=projectReply(db,binding,'review\n<ac-path>nested/doc.md</ac-path>',[],
+    ['work.bin','secret.pem','link','../private',path.join(second,'doc.md'),'work.bin']);
+  assert.match(output.text,/部分附件/);
+  assert.deepEqual(output.files.map(f=>f.reference),[
+    path.join(roots[0],'work.bin'),path.join(roots[1],'doc.md'),path.join(roots[0],'nested','doc.md')]);
+  assert.deepEqual(output.files[0].bytes,bytes);
+  assert.equal(projectReply(db,binding,'review work.bin',[]).files.length,0);
+  assert.equal(projectReply(db,binding,'limit',[],[large]).files.length,0);
+  assert.equal(projectReply(db,undefined,'denied',[],['work.bin']).files.length,0);
 });
 
 function harness(){

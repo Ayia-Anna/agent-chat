@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import type {RoomMemberRecord as Member} from '@agent-chat/shared';
 import {api,fileBlob} from '../api';
 
@@ -57,14 +57,25 @@ function OpenCodeRules({seat}:{seat:Member}){
   async function toggle(){
     if(!rules||!confirm('立即修改 OpenCode 原会话的工具规则，同一会话在其他群也会受影响。继续吗？'))return;
     setBusy(true);
-    try{setRules(await api.sessionRules(seat,!rules.blocked));report('')}
+    try{setRules(await api.sessionRules(seat,false));report('')}
     catch(e){report((e as Error).message)}finally{setBusy(false)}
   }
+  if (!rules?.blocked && !rules?.external) return null;
   return <div className="native-tools">
-    <strong>OpenCode 原会话</strong>
-    <p>{error||(rules?.external?'原应用已有拒绝规则，请在原应用管理。':rules?.blocked?'已追加拒绝规则。恢复前会核对规则是否被改动。':'可向原会话追加全局拒绝规则，影响所有使用该会话的群。')}</p>
-    {rules&&!rules.external&&<button className="btn-outline" disabled={busy} onClick={toggle}>{rules.blocked?'立即恢复之前的规则':'立即追加拒绝规则'}</button>}
+    <p>{error||(rules.external?'OpenCode 已在原应用中禁用工具。':'此 OpenCode 会话此前已禁用工具。')}</p>
+    {rules.blocked&&<button className="btn-outline" disabled={busy} onClick={toggle}>恢复之前的工具规则</button>}
   </div>
+}
+
+function PermissionRow({title,description,checked,change}:{
+  title:string;description:string;checked:boolean;change:(enabled:boolean)=>void;
+}){
+  const hint=useId();
+  return <label>
+    <span>{title}<small id={hint}>{description}</small></span>
+    <input type="checkbox" role="switch" aria-label={title} aria-describedby={hint}
+      checked={checked} onChange={e=>change(e.target.checked)}/>
+  </label>
 }
 
 export type Anchor={x:number;y:number};
@@ -76,12 +87,8 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
   const [scope,setScope]=useState(seat.toolScope??'collaborate');
   const [allow,permit]=useState(seat.allowExports!==false);
   const [native,setNative]=useState(seat.allowNativeOutput);
-  const [activeGrants,setGrants]=useState(seat.autoApprove??[]);
-  const options=[['task.write','写入隔离工作树','仅限房主提交的任务草案和指定文件']];
-  if(['kimi-code','deepseek-harness'].includes(seat.product))options.push(
-    ['acp.read','读取文件','ACP 标记为读取的工具'],
-    ['acp.edit','编辑文件','允许修改原会话可访问的文件'],
-    ['acp.execute','执行命令','允许在原会话环境执行命令，有较高风险']);
+  const previousWrite=!!seat.autoApprove?.includes('task.write');
+  const [autoWrite,setAutoWrite]=useState(previousWrite);
   const [error,report]=useState('');
   const [busy,setBusy]=useState(false);
   const ref=useRef<HTMLDivElement>(null);
@@ -104,9 +111,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
   },[anchor]);
   async function apply(action='save'){
     if(action==='remove'&&!confirm('移出本群并取消尚未提交的派单？'))return;
-    const added=options.filter(([key])=>activeGrants.includes(key)&&!seat.autoApprove?.includes(key));
-    if(live&&action==='save'&&added.length&&!confirm(['为本群的 '+seat.displayName+' / '+seat.sessionTail+' 开启自动允许？',
-      ...added.map(([,title,note])=>title+' · '+note),'后续匹配请求不再询问，直到你关闭该权限。'].join('\n')))return;
+    if(live&&action==='save'&&autoWrite&&!previousWrite&&!confirm('允许本群的 '+seat.displayName+' 自动写入隔离工作树？仅限房主提交的任务草案和指定文件。'))return;
     if(action==='save'&&manager&&!seat.isManager&&live&&!confirm('设为本群唯一管理员？它可主动参与可见讨论并向成员派单。判断后沉默也会消耗额度。原管理员将被替换。'))return;
     setBusy(true);
     try{
@@ -115,8 +120,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
         isManager:manager!==!!seat.isManager?manager:undefined,
         displayName:name.trim(),avatar:avatar!==seat.avatar?avatar:undefined,toolScope:scope,allowExports:allow,
         allowNativeOutput:native!==seat.allowNativeOutput?native:undefined,
-        autoApprove:seat.memberType==='agent'&&(added.length||activeGrants.length!==(seat.autoApprove?.length??0))
-          ?activeGrants:undefined
+        autoApprove:autoWrite===previousWrite?undefined:autoWrite?['task.write']:[],
       });
       refresh();close();
     }catch(e){report((e as Error).message)}finally{setBusy(false)}
@@ -131,7 +135,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
       {seat.memberType==='agent'&&tab==='资料'&&<>
         <label className="field">群内昵称<input maxLength={36} value={name} onChange={e=>rename(e.target.value)}/></label>
         <p>{seat.nativeTitle||seat.roleNote}</p>
-        <label className="allow-exports"><input type="checkbox" checked={manager} onChange={e=>{
+        <label className="member-manager"><input type="checkbox" checked={manager} onChange={e=>{
           setManager(e.target.checked);if(e.target.checked)setScope('collaborate');
         }}/>设为本群管理员</label>
         <p>每群一位。管理员可主动参与可见讨论、点名派单，无审批权。即使选择沉默也会消耗额度。</p>
@@ -155,26 +159,15 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
           <option value="read">接收、回复和读取群材料</option>
           <option value="collaborate">读取群材料并可向其他成员提问</option>
         </select></label>
-        <label className="allow-exports"><input type="checkbox" checked={allow} onChange={e=>permit(e.target.checked)}/>允许回传附件</label>
-        {native!==undefined&&<>
-          <label className="allow-exports"><input type="checkbox" disabled={!allow} checked={allow&&native}
-            onChange={e=>setNative(e.target.checked)}/>允许原生生成文件和图片</label>
-          <small>{!allow?'需先开启附件回传。':seat.product==='antigravity'
-            ?'可按原应用权限修改项目。专属目录中的 write_file 新文件自动回传。'
-            :'点名后可直接新建文件或调用原生生图并回传，可能消耗生图额度。'}</small>
-          {live&&seat.allowExports&&seat.allowNativeOutput&&(!allow||!native)&&
-            <small>保存后将取消该成员正在进行的生成请求。已写入的文件会保留，原应用可能仍在运行。</small>}
-        </>}
-        <section className="auto-policy">
-          <header><strong>自动允许</strong><button onClick={()=>setGrants([])} disabled={!activeGrants.length}>全部改为手动</button></header>
-          {options.map(([key,title,note])=>{
-            return <label key={key}>
-              <span>{title}<small>{note}</small></span>
-              <input type="checkbox" role="switch" aria-label={title} checked={activeGrants.includes(key)}
-                onChange={e=>setGrants(e.target.checked?[...activeGrants,key]:activeGrants.filter(k=>k!==key))}/>
-            </label>
-          })}
-          <p>仅对本群此会话的新请求生效。关闭时逐次审批，原应用授权保持不变。{!live&&'演示区仅模拟设置。'}</p>
+        <section className="member-permissions" aria-label="文件与工具权限">
+          <PermissionRow title="允许回传附件" checked={allow} change={permit}
+            description="附件引用原文件，打开时显示最新内容。"/>
+          {native!==undefined&&<PermissionRow title="允许原生生成文件和图片" checked={native} change={setNative}
+            description={live&&seat.allowNativeOutput&&!native
+              ? '保存后取消当前生成请求，保留已写入的文件。原应用可能仍在运行。'
+              : '可直接修改项目文件，生图可能消耗额度。'}/>}
+          <PermissionRow title="自动允许写入隔离工作树" checked={autoWrite} change={setAutoWrite}
+            description="仅限房主指定的文件，关闭后逐次审批。"/>
         </section>
         {seat.product==='opencode'&&live&&<OpenCodeRules seat={seat}/>}
       </>}

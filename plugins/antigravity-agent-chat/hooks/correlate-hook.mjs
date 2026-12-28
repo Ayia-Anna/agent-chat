@@ -27,29 +27,9 @@ function parseTool(p) {
   return {toolName,deliveryId:unpack(args?.deliveryId)};
 }
 
-let decision={};
 try {
   if (process.argv[2] === 'pre-tool') {
     const p = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if(p.toolCall?.name==='write_file'){
-      const a=unpack(p.toolCall.args);
-      const file=unpack(a?.Path);
-      // Delegate intentional edits to existing documents to the host. Only
-      // the first creation of a delivery file gets Agent Chat auto-approval.
-      if(typeof file==='string'&&/(?:^|[\\/])AgentChat-del_[a-f0-9]{12}[\\/]/i.test(file)){
-        decision={decision:'deny',reason:'本次交付没有有效的新建文件授权。'};
-        if((unpack(a.Overwrite)===true||unpack(a.Append)===true)&&
-            !/^(?:\\\\|\/\/)/.test(file)&&fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()){
-          decision={};
-        }else if(p.conversationId&&(!p.rootConversationId||p.rootConversationId===p.conversationId)&&
-            [a.Overwrite,a.Append].every(v=>v===undefined||unpack(v)===false)&&a.ArtifactMetadata==null){
-          const response=await localCall('hook','/v1/internal/hooks/antigravity',{
-            conversationId:p.conversationId,rootConversationId:p.rootConversationId,toolName:'write_file',file
-          });
-          if(response.ok&&(await response.json()).allow===true)decision={decision:'auto_approve'};
-        }
-      }
-    }
     const tool = parseTool(p);
     if (tool && p.conversationId && (!p.rootConversationId || p.rootConversationId === p.conversationId)) {
       // Re-register identity only. Never re-issue a model request or a write.
@@ -63,4 +43,4 @@ try {
     }
   }
 } catch { /* No evidence is granted if the room service is unavailable. */ }
-process.stdout.write(JSON.stringify(decision));
+process.stdout.write('{}');

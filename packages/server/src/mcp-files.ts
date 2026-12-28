@@ -1,4 +1,4 @@
-import { fileBytes } from './file-store.ts';
+import { currentSize, fileBytes } from './file-store.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RoomMemberRecord } from '@agent-chat/shared';
 
@@ -88,13 +88,14 @@ export function roomFiles(
   const query = single ? [match![1]] : [source.messageId, ...scope];
   const files = db
     .prepare(
-      `SELECT f.id,f.name,f.mime,f.size,m.seq FROM message_files f JOIN messages m ON m.id=f.message_id
+      `SELECT f.id,f.name,f.mime,f.size,f.native,f.path,m.seq FROM message_files f JOIN messages m ON m.id=f.message_id
  WHERE ` +
         lookup +
         ` AND m.room_id=? AND m.seq>=?
  AND EXISTS(SELECT 1 FROM json_each(m.visible_to_json) WHERE value=?) ORDER BY m.seq DESC,f.rowid`,
     )
-    .all(...query, ...scope) as { id: string; name: string; mime: string; size: number; seq: number }[];
+    .all(...query, ...scope) as { id: string; name: string; mime: string; size: number; seq: number; path: string; native: number }[];
+  for (const file of files) file.size = currentSize(file);
   const offset = Number(match?.[3] ?? 0);
   if (!files.length || offset >= files[0].size) return single ? unavailable : {};
   if (!single && source.pathsOnly)

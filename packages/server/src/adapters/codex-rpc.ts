@@ -1,6 +1,5 @@
 import {fileURLToPath} from 'node:url';
 import {isSameWorkspacePath,normalizeWorkspacePath} from '@agent-chat/shared';
-import {nativeHint} from '../native-exports.ts';
 import {codexOutputs,discussionPrefix,type NativeItem} from '../outputs.ts';
 import { openDiscovery } from './process.ts';
 import { checkCodexProject, codexAccountKey } from './codex-projects.ts';
@@ -195,7 +194,7 @@ export class CodexRun {
   async submit(binary:string,input:SubmitDeliveryInput):Promise<SubmitDeliveryResult> {
     const threadId=this.threadId=input.binding.nativeSessionId;
     const clientUserMessageId='agent-chat-'+input.deliveryId;
-    const client=this.client=codexClient(binary,!input.outputDir);
+    const client=this.client=codexClient(binary,!input.nativeOutput);
     const call=client.call;
     let phase='连接';
     try {
@@ -226,9 +225,9 @@ export class CodexRun {
         const resumed=await call<{thread:CodexThread;sandbox:{type:string};runtimeWorkspaceRoots?:string[]}>('thread/resume',{
           threadId,excludeTurns:true,runtimeWorkspaceRoots:receipt?.roots,
           // Owner-authorized work inherits Codex's own sandbox and tool settings.
-          ...(input.outputDir ? {} : {sandbox:'read-only',approvalPolicy:'never'}),
+          ...(input.nativeOutput ? {} : {sandbox:'read-only',approvalPolicy:'never'}),
         });
-        if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || (!input.outputDir && resumed.sandbox?.type!=='readOnly')) {
+        if (resumed.thread.id!==threadId || resumed.thread.status?.type!=='idle' || (!input.nativeOutput && resumed.sandbox?.type!=='readOnly')) {
           return {state:'failed',errorText:'无法确认原线程状态，未发送'};
         }
         if (receipt && (resumed.thread.projectId !== receipt.projectId || !resumed.thread.cwd ||
@@ -242,7 +241,7 @@ export class CodexRun {
         desktop=true;
       }
       if (this.stopped || input.canSubmit?.()===false) return {state:'cancelled'};
-      const text=(input.outputDir?nativeHint(input.outputDir):discussionPrefix('codex',input.allowExports))+input.envelopeText;
+      const text=(input.nativeOutput?'':discussionPrefix('codex',input.allowExports))+input.envelopeText;
       const images=(input.files??[]).map(f=>({type:'image',url:f.uri}));
       const params={threadId,clientUserMessageId,input:[{type:'text',text,text_elements:[]},...images]};
       if(desktop && ((input.model && input.model!==thread.model)||(input.effort && input.effort!==thread.reasoningEffort))){
@@ -256,18 +255,18 @@ export class CodexRun {
         this.queuedId=q.id;
       } else {
         const r=await call<{turn:Turn}>('turn/start',{...params,model:input.model,effort:input.effort,
-          ...(input.outputDir ? {} : {approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false}})});
+          ...(input.nativeOutput ? {} : {approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false}})});
         if (!r.turn.id) throw Error('Missing turn receipt');
         this.ownedTurn=r.turn.id;
       }
       if (this.stopped) { await this.cancel(); return {state:'cancelled'}; }
       input.onRunning?.(this.ownedTurn);
       phase='回读';
-      const deadline=Date.now()+(this.readTimeoutMs??(input.outputDir?240000:90000));
+      const deadline=Date.now()+(this.readTimeoutMs??(input.nativeOutput?240000:90000));
       do {
         await client.waitForTurn(threadId,this.ownedTurn);
         if (this.stopped) return {state:'cancelled'};
-        const result=await collect(client,threadId,clientUserMessageId,this.ownedTurn,!!input.outputDir);
+        const result=await collect(client,threadId,clientUserMessageId,this.ownedTurn,!!input.nativeOutput);
         if (result.state!=='running') return {...result,nativeRequestId:clientUserMessageId};
       } while(Date.now()<deadline);
       if(this.queuedId){

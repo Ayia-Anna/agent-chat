@@ -126,7 +126,7 @@ export function Media({ file }: { file: Attachment }) {
           {copied || '复制路径'}
         </button>
       )}
-      {error && <small>无法预览，请在本地查看或检查原文件是否已移动或修改</small>}
+      {error && <small>无法预览，请在本地查看或检查原文件是否已移动或删除</small>}
       {viewing && <AttachmentViewer file={file} kind={kind} load={preview} close={()=>view(false)}/>}
     </div>
   );

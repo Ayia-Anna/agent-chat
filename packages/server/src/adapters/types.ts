@@ -32,7 +32,7 @@ export interface SubmitDeliveryInput {
   binding: BindingRecord;
   envelopeText: string;
   promptText: string;
-  outputDir?:string;
+  nativeOutput?:boolean;
   allowExports?:boolean;
   files?:{name:string;uri:string}[];
   model?:string;
@@ -41,7 +41,7 @@ export interface SubmitDeliveryInput {
   recipientDisplayName: string;
   isDemo: boolean;
   canSubmit?: () => boolean;
-  requestPermission?: (tool:string,detail:string,kind?:string)=>Promise<boolean>;
+  isRunning?: () => boolean;
   onRunning?: (turnId?:string) => void;
 }
 

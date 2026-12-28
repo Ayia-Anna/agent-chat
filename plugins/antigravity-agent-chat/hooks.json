@@ -2,7 +2,7 @@
   "agent-chat-identity": {
     "PreToolUse": [
       {
-        "matcher": "^(write_file|call_mcp_tool|.*room_.*)$",
+        "matcher": "^(call_mcp_tool|.*room_.*)$",
         "hooks": [
           {
             "type": "command",

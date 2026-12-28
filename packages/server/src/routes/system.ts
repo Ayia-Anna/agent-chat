@@ -50,7 +50,7 @@ export async function systemRoute({
       }
       const id=String(b.outcome??'');
       const file=store.db.prepare('SELECT path FROM message_files WHERE id=?').get(id);
-      if (!file || !fileBytes(store.db,id)) throw new RangeError('原附件已移动、修改或无法读取');
+      if (!file || !fileBytes(store.db,id)) throw new RangeError('原附件已移动、删除或无法读取');
       sendJson(res,200,{path:file.path});
       return;
     }

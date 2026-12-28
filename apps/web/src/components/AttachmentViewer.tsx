@@ -99,7 +99,7 @@ export function AttachmentViewer({file,kind,load,close}:{file:Attachment;kind:Vi
       </header>
       <div className="viewer-content" key={String(source)}>
         {error||kind==='local'?<div className="view-unavailable">
-          <strong>{error?'无法预览，请检查文件格式或原文件是否有变动':'请使用本地应用查看此文件'}</strong>
+          <strong>{error?'无法预览，请检查文件格式和原文件路径':'请使用本地应用查看此文件'}</strong>
           <p>{file.path}</p>
         </div>:
           <Suspense fallback={<p role="status">正在加载预览…</p>}>

@@ -380,7 +380,7 @@ class Desktop:Form {
             }
             Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),
                 "/select,\""+file+"\""){UseShellExecute=false});
-        } catch(Exception){Notice("无法打开附件，请检查原文件是否已移动或修改");}
+        } catch(Exception){Notice("无法打开附件，请检查原文件是否已移动或删除");}
     }
     async Task<dynamic> Request(string action,string outcome=null){
         using(var wc=new WebClient{Proxy=null}){

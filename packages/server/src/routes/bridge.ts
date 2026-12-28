@@ -1,4 +1,3 @@
-import { antigravityWrite } from '../native-exports.ts';
 import { cacheProfile } from '../profiles.ts';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
 export async function bridgeRoute(
@@ -58,14 +57,6 @@ export async function bridgeRoute(
       (body.rootConversationId && body.rootConversationId !== body.conversationId)
     ) {
       sendJson(res, 400, { error: '非根会话工具调用' });
-      return;
-    }
-    if (product === 'antigravity' && body.toolName === 'write_file') {
-      const allow =
-        typeof body.file === 'string' &&
-        typeof body.conversationId === 'string' &&
-        antigravityWrite(store, body.conversationId, body.file);
-      sendJson(res, 200, { allow });
       return;
     }
     const toolName = String(body.toolName ?? '')

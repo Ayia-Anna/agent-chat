@@ -182,9 +182,8 @@ export function listMembers(this: RoomStore, roomId: string, includeLeft = false
   return rows.map((r) => mapMember(r));
 }
 
-export function nativeFolder(this: RoomStore, deliveryId: string): string | undefined {
-  const row = this.db.prepare('SELECT folder FROM native_folders WHERE delivery_id=?').get(deliveryId);
-  return row ? String(row.folder) : undefined;
+export function nativeTarget(this: RoomStore, messageId: string, memberId: string): boolean {
+  return !!this.db.prepare('SELECT 1 FROM native_targets WHERE message_id=? AND member_id=?').get(messageId, memberId);
 }
 
 export function updateMember(
@@ -214,9 +213,6 @@ export function updateMember(
       throw new RangeError('该成员不支持原生生成文件和图片');
     if (patch.autoApprove !== undefined) {
       const allowed = ['task.write'];
-      if (cur.product === 'antigravity') allowed.push('host_model');
-      if (cur.product === 'kimi-code' || cur.product === 'deepseek-harness')
-        allowed.push('acp.read', 'acp.edit', 'acp.execute');
       if (
         cur.memberType !== 'agent' ||
         !Array.isArray(patch.autoApprove) ||
@@ -283,9 +279,7 @@ export function updateMember(
         roomId,
       );
     const updated = this.getMember(memberId)!;
-    if (cur.autoApprove?.includes('host_model') && !updated.autoApprove?.includes('host_model'))
-      this.revokeHosting(memberId, true);
-    if (cur.allowExports && cur.allowNativeOutput && (!updated.allowExports || !updated.allowNativeOutput)) {
+    if (cur.allowNativeOutput && !updated.allowNativeOutput) {
       // Also withdraw reserved seats that have not reached their turn yet.
       const revoked = this.db
         .prepare(
@@ -381,7 +375,7 @@ function mapMember(r: Record<string, unknown>): RoomMemberRecord {
     avatar: String(r.avatar),
     toolScope: r.tool_scope as RoomMemberRecord['toolScope'],
     allowExports: !!r.allow_exports,
-    allowNativeOutput: r.member_type === 'agent' && ['codex', 'opencode', 'antigravity'].includes(String(r.product))
+    allowNativeOutput: r.member_type === 'agent' && ['codex', 'opencode', 'antigravity', 'deepseek-harness', 'kimi-code'].includes(String(r.product))
       ? !!r.allow_native_output : undefined,
     toolPermissionLabel: String(r.tool_permission_label),
     muted: Number(r.muted) === 1,

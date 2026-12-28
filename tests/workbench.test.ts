@@ -1,6 +1,5 @@
 import {roomFiles,toolContent} from '../packages/server/src/mcp-files.ts';
 import {decodeFiles} from '../packages/server/src/attachments.ts';
-import {nativeHint} from '../packages/server/src/native-exports.ts';
 import {estimateTokens} from '@agent-chat/shared';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
@@ -76,7 +75,7 @@ test('owner sends directly, native output is per recipient, implicit managers on
   const {store,scheduler,roomId,ids,adapters}=fixture(t);
   const seen:[string,boolean][]=[];
   adapters.codex.submit=async input=>{
-    seen.push([input.recipientDisplayName!,!!input.outputDir]);
+    seen.push([input.recipientDisplayName!,!!input.nativeOutput]);
     return {state:'candidate',immediateReplyText:'回应 '+input.recipientDisplayName};
   };
   assert.equal(store.getMember(ids[0])?.allowNativeOutput,true);
@@ -98,7 +97,7 @@ test('upgrading retires pending native approvals, keeps other grants and persist
     relativePath:'fixture',scopeSummary:'legacy',riskLevel:'high'});
   store.updateMember(roomId,ids[0],{autoApprove:['task.write']});
   db.prepare('UPDATE members SET auto_approve=? WHERE member_id=?')
-    .run(JSON.stringify(['native_output','task.write']),ids[0]);
+    .run(JSON.stringify(['native_output','acp.edit','acp.execute','task.write']),ids[0]);
   db.exec('DROP TABLE native_targets; ALTER TABLE members DROP COLUMN allow_native_output');
   initSchema(db);
   assert.deepEqual(store.getMember(ids[0])?.autoApprove,['task.write']);
@@ -110,11 +109,11 @@ test('upgrading retires pending native approvals, keeps other grants and persist
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
 
-test('revoking before a reserved turn cannot be undone for that message, empty drops are retired',async t=>{
+test('revoking before a reserved turn cannot be undone for that message, no output folder is created',async t=>{
   const {store,scheduler,roomId,ids,adapters}=fixture(t);
-  const seen:(string|undefined)[]=[];
+  const seen:(boolean|undefined)[]=[];
   adapters.codex.submit=async input=>{
-    seen.push(input.outputDir);
+    seen.push(input.nativeOutput);
     if(seen.length===1){
       store.updateMember(roomId,ids[1],{allowNativeOutput:false});
       store.updateMember(roomId,ids[1],{allowNativeOutput:true});
@@ -125,17 +124,16 @@ test('revoking before a reserved turn cannot be undone for that message, empty d
   assert.ok(sent.ok,sent.error);
   await scheduler.drain();
   assert.equal(seen.length,2);
-  assert.ok(seen[0]&&!fs.existsSync(seen[0]));
-  assert.equal(seen[1],undefined);
+  assert.deepEqual(seen,[true,false]);
   assert.deepEqual(store.listApprovals(),[]);
 });
 
-test('unavailable output folder does not block ordinary discussion or authorize a different path',async t=>{
+test('a legacy folder collision does not disable project edits',async t=>{
   const {scheduler,roomId,ids,adapters,cwd}=fixture(t);
   fs.writeFileSync(path.join(cwd,'.agent-chat-drops'),'unavailable');
   let discussed=false;
   adapters.codex.submit=async input=>{
-    discussed=!input.outputDir&&input.envelopeText.includes('仅讨论');
+    discussed=!!input.nativeOutput&&!input.envelopeText.includes('仅讨论');
     return {state:'candidate',immediateReplyText:'正常回复'};
   };
   const sent=scheduler.sendMessage({roomId,mode:'mention',inline:true,text:'@a 你好',responderMemberIds:[ids[0]]});
@@ -309,7 +307,7 @@ test('generation permission is scoped to one seat, independent from other auto a
   const {store,scheduler,roomId,ids,bindings,adapters}=fixture(t);
   const outputs:boolean[]=[];
   adapters.codex.submit=async input=>{
-    outputs.push(!!input.outputDir);
+    outputs.push(!!input.nativeOutput);
     return {state:'candidate',immediateReplyText:'完成'};
   };
   assert.throws(()=>store.updateMember(roomId,ids[0],{autoApprove:['*']}));
@@ -328,7 +326,7 @@ test('generation permission is scoped to one seat, independent from other auto a
   await send();
   store.updateMember(roomId,ids[0],{allowExports:true,autoApprove:[]});
   await send();
-  assert.deepEqual(outputs,[false,false,true]);
+  assert.deepEqual(outputs,[false,true,true]);
   assert.deepEqual(store.listApprovals(),[]);
 });
 
@@ -830,7 +828,7 @@ test('reviewers see the original attachment path without an output-only restrict
   const {scheduler,roomId,ids,store,adapters}=fixture(t);
   const prompts:string[]=[];
   adapters.codex.submit=async input=>{
-    prompts.push((input.outputDir?nativeHint(input.outputDir):'')+input.envelopeText);
+    prompts.push(input.envelopeText);
     return {state:'candidate',immediateReplyText:'答复'+prompts.length};
   };
   const post=scheduler.sendMessage({roomId,mode:'post_only',text:'方案摘要',attachments:[
@@ -848,9 +846,7 @@ test('reviewers see the original attachment path without an output-only restrict
 
 test('native context preserves paths, suppresses delivered history and retains explicit quotes',async t=>{
   const {scheduler,roomId,ids,calls,store,adapters}=fixture(t);
-  let prefix='';
   adapters.codex.submit=async input=>{
-    prefix=nativeHint(input.outputDir!);
     calls.push(input.envelopeText);
     return {state:'candidate',immediateReplyText:'回应'};
   };
@@ -871,18 +867,39 @@ test('native context preserves paths, suppresses delivered history and retains e
   assert.ok(quote.includes(pathText)&&quote.includes('QUOTED'));
   const big='@a 开头'+'长🚀'.repeat(3000)+'收尾问题';
   const short=await ask(big);
-  assert.ok(estimateTokens(prefix+short)<=2000);
+  assert.ok(estimateTokens(short)<=2000);
   assert.ok(short.includes('收尾问题')&&short.includes('开头')&&short.includes('TRUNCATED'));
   assert.ok(store.listMessages(roomId).some(m=>m.text===big));
 });
 
-test('native drop is the only copy, never cleaned or replaced through an attachment read',async t=>{
-  const {scheduler,roomId,ids,store,adapters,db}=fixture(t);
+test('turning off sharing leaves project edits enabled and strips attachment directives',async t=>{
+  const {scheduler,roomId,ids,store,adapters,cwd}=fixture(t);
+  store.updateMember(roomId,ids[0],{allowExports:false});
+  adapters.codex.submit=async input=>{
+    assert.ok(input.nativeOutput);
+    assert.doesNotMatch(input.envelopeText,/ac-path/);
+    fs.writeFileSync(path.join(cwd,'draft.md'),'new');
+    return {state:'candidate',immediateReplyText:'updated\n<ac-path>draft.md</ac-path>'};
+  };
+  const sent=scheduler.sendMessage({roomId,mode:'mention',inline:true,text:'@a 更新',responderMemberIds:[ids[0]]});
+  assert.ok(sent.ok,sent.error);
+  await scheduler.drain();
+  assert.deepEqual(fs.readdirSync(cwd),['draft.md']);
+  const reply=store.listMessages(roomId).at(-1)!;
+  assert.equal(reply.attachments,undefined);
+  assert.doesNotMatch(reply.text,/draft\.md|ac-path/);
+});
+
+test('project references follow in-place edits and never become cleanup targets',async t=>{
+  const {scheduler,roomId,ids,store,adapters,db,cwd}=fixture(t);
   let file='';
   adapters.codex.submit=async input=>{
-    file=path.join(input.outputDir!,'代码.mjs');
+    assert.equal(input.nativeOutput,true);
+    assert.match(input.envelopeText,/沿用原文件/);
+    assert.doesNotMatch(input.envelopeText,/专属目录|agent-chat-drops|AgentChat-del_/);
+    file=path.join(fs.realpathSync.native(cwd),'代码.mjs');
     fs.writeFileSync(file,'original_snapshot');
-    return {state:'candidate',immediateReplyText:'已完成'};
+    return {state:'candidate',immediateReplyText:'已完成\n<ac-path>代码.mjs</ac-path>'};
   };
   const created=scheduler.sendMessage({roomId,mode:'mention',responderMemberIds:[ids[0]],text:'create',nativeOutput:true,confirmedPreview:true});
   await scheduler.drain();
@@ -894,9 +911,16 @@ test('native drop is the only copy, never cleaned or replaced through an attachm
   const {fileBytes}=await import('../packages/server/src/file-store.ts');
   const a=store.listMessages(roomId).at(-1)!.attachments![0];
   assert.equal(a.path,file);
+  assert.deepEqual(fs.readdirSync(cwd),['代码.mjs']);
+  assert.equal(store.listMessages(roomId).at(-1)!.text,'已完成');
   assert.equal(fileBytes(db,a.id)?.toString(),'original_snapshot');
+  fs.writeFileSync(file,'new');
+  assert.equal(store.listMessages(roomId).at(-1)!.attachments![0].size,3);
+  assert.equal(fileBytes(db,a.id)?.toString(),'new');
   fs.writeFileSync(file,'replaced_snapshot');
-  assert.equal(fileBytes(db,a.id),undefined);
+  assert.equal(fileBytes(db,a.id)?.toString(),'replaced_snapshot');
+  const viaMcp=roomFiles(db,store.getMember(ids[1])!,{key:'file:'+a.id}) as {attachments:{text:string}[]};
+  assert.equal(viaMcp.attachments[0].text,'replaced_snapshot');
   assert.equal(fs.readFileSync(file,'utf8'),'replaced_snapshot');
   fs.unlinkSync(file);
   assert.equal(fileBytes(db,a.id),undefined);

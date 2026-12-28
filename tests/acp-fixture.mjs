@@ -58,8 +58,10 @@ for await(const line of createInterface({input:process.stdin})) {
       continue;
     }
     if(mode==='cancel') continue;
-    if(mode==='approve'){
-      send({id,method:'session/request_permission',params:{sessionId:'test',toolCall:{title:'test tool',toolCallId:'tool-1',rawInput:{path:'file.js'}},
+    if(['approve','edit','execute','foreign'].includes(mode)){
+      send({id,method:'session/request_permission',params:{sessionId:mode==='foreign'?'other':'test',
+        toolCall:{title:'test tool',toolCallId:'tool-1',kind:mode,
+          ...(mode==='edit'?{content:[{type:'diff',path:'file.js',newText:'x'.repeat(20000)}]}:{rawInput:{path:'file.js'}})},
         options:[{kind:'allow_always',optionId:'forever'},{kind:'allow_once',optionId:'once'}]}});
       continue;
     }

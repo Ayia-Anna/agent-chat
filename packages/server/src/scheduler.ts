@@ -2,7 +2,6 @@ import { assignmentOpen } from './dispatch.ts';
 import {timer} from './diagnostics.ts';
 import type { RoomJournal } from './journal.ts';
 import { RoomRouter } from './router.ts';
-import { newDrop, collectDrop, sealDrop, removeEmptyDrop } from './native-exports.ts';
 import { forAdapter } from './attachments.ts';
 import { expandTargets } from '@agent-chat/shared/targets';
 import {
@@ -73,24 +72,12 @@ export class RoomScheduler {
         const d = event.payload.delivery as DeliveryRecord;
         const settledSilently =
           d?.state === 'cancelled' && ['选择不发言', '人工结束等待'].includes(d.errorText ?? '');
-        if (d?.state === 'published' || settledSilently) {
-          const folder = this.store.nativeFolder(d.id);
-          const binding = folder && this.store.getBinding(d.bindingId);
-          if (binding && folder && removeEmptyDrop(binding, d.id, folder))
-            this.store.db.prepare('DELETE FROM native_folders WHERE delivery_id=?').run(d.id);
-        }
         if (d?.state === 'failed' || settledSilently) {
           this.router.advanceRound(d.id);
           this.router.finishManagerBatch(d);
         }
         if (d?.state === 'cancelled' && d.errorText === '原生产物权限已撤销') {
           const b = this.store.getBinding(d.bindingId);
-          const drop = this.store.nativeFolder(d.id);
-          if (b && drop && ['codex', 'antigravity'].includes(b.product) && !sealDrop(b, d.id, drop)) {
-            this.store.db
-              .prepare('UPDATE deliveries SET error_text=? WHERE id=?')
-              .run('原生产物权限已撤销，未能锁定专属目录，请核对原窗口', d.id);
-          }
           if (b && d.attemptCount && b.product === 'codex')
             void this.adapters
               .get('codex', b.isDemo)
@@ -273,13 +260,6 @@ export class RoomScheduler {
   }
 
   private complete(id: string, text: string, files?: import('./attachments.ts').Upload[]) {
-    const drop = this.store.nativeFolder(id);
-    if (drop) {
-      const exports = collectDrop(drop, files);
-      files = exports.files;
-      if (!files.length && text === '[附件]') text = '原生工具没有返回可用的附件。';
-      if (exports.skipped) text += '\n[部分产物无效或超过限制，请在原会话核对]';
-    }
     return this.store.publishDeliveryReply(id, text, [], files);
   }
 
@@ -361,10 +341,8 @@ export class RoomScheduler {
       this.store.updateDeliveryState(deliveryId, { state: 'cancelled', errorText: 'topic_expired' });
       return;
     }
-    const nativeOutput = !isDemo && !!this.store.db
-      .prepare('SELECT 1 FROM native_targets WHERE message_id=? AND member_id=?')
-      .get(origMessage.id, member.memberId);
-    if (nativeOutput && (!member.allowExports || !member.allowNativeOutput)) {
+    const nativeOutput = !isDemo && this.store.nativeTarget(origMessage.id, member.memberId);
+    if (nativeOutput && !member.allowNativeOutput) {
       this.store.updateDeliveryState(deliveryId, { state: 'cancelled', errorText: '原生产物权限已撤销' });
       return;
     }
@@ -382,7 +360,6 @@ export class RoomScheduler {
     // A read-only thread probe may take seconds. Its marker is replaced before
     // the first RPC capable of submitting the prompt, never after the receipt.
     const preflight = !isDemo && binding.product === 'codex' && !nativeOutput;
-    const permissionWaiters = new Set<() => void>();
     try {
       this.store.updateDeliveryState(deliveryId, {
         state: 'submitting',
@@ -396,27 +373,6 @@ export class RoomScheduler {
               : null,
       });
       const adapter = this.adapters.get(binding.product, isDemo || binding.isDemo);
-      let outputDir: string | undefined;
-      if (nativeOutput) {
-        try {
-          outputDir = newDrop(binding, deliveryId);
-          this.store.db.prepare('INSERT INTO native_folders VALUES (?,?)').run(deliveryId, outputDir);
-        } catch {
-          // A missing or read-only project must not break ordinary group chat.
-          if (!this.store.roundPolicy(del.roundId)?.inline ||
-              this.store.db.prepare('SELECT 1 FROM native_requests WHERE message_id=?').get(origMessage.id)) {
-            this.store.refundBudget(del.roomId);
-            this.store.updateDeliveryState(deliveryId, {
-              state: 'failed',
-              errorText: '产物目录不可用，未发送',
-            });
-            return;
-          }
-          outputDir = undefined;
-          this.store.db.prepare('DELETE FROM native_targets WHERE message_id=? AND member_id=?')
-            .run(origMessage.id, member.memberId);
-        }
-      }
       const created = binding.product === 'codex' && !binding.isDemo
         ? this.store.db.prepare('SELECT * FROM codex_session_projects WHERE binding_id=?').get(binding.id)
         : undefined;
@@ -424,6 +380,21 @@ export class RoomScheduler {
         ? this.store.db.prepare('SELECT project_id,roots FROM antigravity_session_projects WHERE binding_id=?').get(binding.id)
         : undefined;
       const finish=timer(this.store,'delivery',binding.product);
+      const active = (state: 'submitting' | 'running') => {
+        const current = this.store.getBinding(binding.id);
+        const seat = this.store.getMember(member.memberId);
+        return assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
+          !this.router.expired(origMessage.topicId) &&
+          this.store.getDelivery(deliveryId)?.state === state &&
+          this.store.getRoom(del.roomId)?.status === 'active' &&
+          current?.status === 'active' &&
+          current.bindingEpoch === del.bindingEpoch &&
+          !!seat &&
+          !seat.leftAt &&
+          !seat.paused &&
+          (!nativeOutput || seat.allowNativeOutput === true) &&
+          this.store.getConnectorConfig(binding.product, binding.isDemo)?.enabled !== false;
+      };
       const res = await adapter.submit({
         customBinaryPath: this.store.getConnectorConfig(binding.product, binding.isDemo)?.customBinaryPath,
         antigravityProject:agProject ? {
@@ -434,12 +405,11 @@ export class RoomScheduler {
           roots: JSON.parse(String(created.roots)),
           accountKey: String(created.account_key),
         } : undefined,
-        outputDir,
+        nativeOutput,
         deliveryId,
         roomId: del.roomId,
         binding,
         envelopeText:
-          (nativeOutput && !outputDir ? '本轮专属目录不可用，仅讨论，禁止生成文件或图片。\n' : '') +
           (this.journal?.hint(member) ?? '') + (del.envelopeText ?? origMessage.text),
         promptText: origMessage.text,
         allowExports: member.allowExports,
@@ -456,20 +426,7 @@ export class RoomScheduler {
         recipientDisplayName: member.displayName,
         isDemo: isDemo || binding.isDemo,
         canSubmit: () => {
-          const current = this.store.getBinding(binding.id);
-          const seat = this.store.getMember(member.memberId);
-          const valid =
-            assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
-            !this.router.expired(origMessage.topicId) &&
-            this.store.getDelivery(deliveryId)?.state === 'submitting' &&
-            this.store.getRoom(del.roomId)?.status === 'active' &&
-            current?.status === 'active' &&
-            current.bindingEpoch === del.bindingEpoch &&
-            !!seat &&
-            !seat.leftAt &&
-            !seat.paused &&
-            (!nativeOutput || (seat.allowExports === true && seat.allowNativeOutput === true)) &&
-            this.store.getConnectorConfig(binding.product, binding.isDemo)?.enabled !== false;
+          const valid = active('submitting');
           if (valid && preflight) {
             const advanced = this.store.db
               .prepare(
@@ -481,71 +438,7 @@ export class RoomScheduler {
           }
           return valid;
         },
-        requestPermission: async (tool, detail, kind) => {
-          const valid = () =>
-            this.store.getDelivery(deliveryId)?.state === 'running' &&
-            assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
-            !this.router.expired(origMessage.topicId) &&
-            this.store.getRoom(room.id)?.status === 'active' &&
-            !this.store.getMember(member.memberId)?.paused;
-          if (isDemo || !valid()) return false;
-          const a = this.store.createApproval({
-            roomId: room.id,
-            memberId: member.memberId,
-            title: member.displayName + ' · ' + tool,
-            toolName: 'acp.allow_once',
-            relativePath: binding.projectPath,
-            scopeSummary: detail,
-            riskLevel: 'high',
-            ttlMinutes: 1,
-          });
-          const db = this.store.db;
-          const seatNow = this.store.getMember(member.memberId);
-          if (
-            kind &&
-            ['read', 'edit', 'execute'].includes(kind) &&
-            seatNow?.bindingEpoch === del.bindingEpoch &&
-            seatNow?.autoApprove?.includes('acp.' + kind)
-          ) {
-            this.store.resolveApproval(a.id, 'allowed', 'policy', '成员预授权 · ACP ' + kind);
-          }
-          while (valid() && Date.now() < Date.parse(a.expiresAt)) {
-            const status = db.prepare('SELECT status FROM approvals WHERE id=?').get(a.id)?.status;
-            if (status !== 'pending') {
-              const seat = this.store.getMember(member.memberId);
-              const active = this.store.getBinding(binding.id);
-              return (
-                status === 'allowed' &&
-                !!seat &&
-                !seat.leftAt &&
-                active?.status === 'active' &&
-                active.bindingEpoch === del.bindingEpoch &&
-                this.store.getConnectorConfig(binding.product, false)?.enabled !== false
-              );
-            }
-            await new Promise<void>((resolve) => {
-              const done = () => {
-                permissionWaiters.delete(done);
-                clearTimeout(timer);
-                unsubscribe();
-                resolve();
-              };
-              permissionWaiters.add(done);
-              const unsubscribe = this.store.onEvent((event) => {
-                if (event.roomId === room.id) done();
-              });
-              // Guard against expiry or changes from another database connection.
-              const timer = setTimeout(
-                done,
-                Math.max(1, Math.min(2000, Date.parse(a.expiresAt) - Date.now())),
-              );
-            });
-          }
-          db.prepare(
-            "UPDATE approvals SET status='expired',resolved_at=? WHERE id=? AND status='pending'",
-          ).run(nowIso(), a.id);
-          return false;
-        },
+        isRunning: () => !isDemo && active('running'),
         onRunning: (nativeTurnId) => {
           if (this.store.getDelivery(deliveryId)?.state === 'submitting') {
             this.store.updateDeliveryState(deliveryId, { state: 'running', nativeTurnId });
@@ -588,7 +481,6 @@ export class RoomScheduler {
         errorText: `提交异常（需先对账，禁止盲重发）：${String(err)}`,
       });
     } finally {
-      for (const wake of permissionWaiters) wake();
       this.store.releaseSessionLease(binding.nativeSessionKey, deliveryId);
     }
   }
@@ -757,7 +649,7 @@ export class RoomScheduler {
       WHERE b.is_demo=0 AND b.status='active' AND b.binding_epoch=d.binding_epoch
       AND r.status='active' AND r.mode='live' AND m.left_at IS NULL AND m.paused=0
       AND ((b.product='opencode' AND (d.state IN ('accepted','queued_not_woken','running','unknown_submit')
-        OR (d.state='ambiguous' AND d.error_text IS NULL AND EXISTS(SELECT 1 FROM native_folders nf WHERE nf.delivery_id=d.id)))
+        OR (d.state='ambiguous' AND d.error_text IS NULL AND EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id)))
         AND d.native_request_id='msg_'||d.id) OR
         (b.product='codex' AND d.state IN ('unknown_submit','queued_not_woken') AND d.native_request_id='agent-chat-'||d.id))
       AND d.rowid>?
@@ -777,7 +669,7 @@ export class RoomScheduler {
           });
           return;
         }
-        const nativeOutput = !!this.store.nativeFolder(d.id);
+        const nativeOutput = this.store.nativeTarget(d.messageId, d.targetMemberId);
         const result = await this.adapters
           .get(binding.product, false)
           .reconcile(binding, d.id, d.nativeRequestId, nativeOutput);
@@ -812,11 +704,6 @@ export class RoomScheduler {
   reconcileOnStartup(): { markedUnknown: number } {
     const ts = nowIso();
     this.sweep();
-    this.store.db
-      .prepare(
-        "UPDATE approvals SET status='expired',resolved_at=? WHERE tool_name='acp.allow_once' AND status='pending'",
-      )
-      .run(ts);
     this.store.transaction(() => {
       const db = this.store.db;
       const probes = db

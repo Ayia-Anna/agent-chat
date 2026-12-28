@@ -115,6 +115,12 @@ export function initSchema(db: DatabaseSync): void {
       INSERT OR IGNORE INTO native_targets SELECT n.message_id,d.target_member_id FROM native_requests n
         JOIN deliveries d ON d.message_id=n.message_id JOIN native_folders f ON f.delivery_id=d.id;
     `);
+    // Retire per-tool and model grants without changing isolated worktree preferences.
+    db.exec(`UPDATE members SET auto_approve=(
+      SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value='task.write'
+    ) WHERE auto_approve NOT IN ('[]','["task.write"]');
+    UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE tool_name='acp.allow_once' AND status='pending';`);
     db.exec('COMMIT');
     finishFiles(db,true);
   }catch(error){
@@ -428,7 +434,7 @@ function migrateToV1(db: DatabaseSync) {
       member_id TEXT NOT NULL REFERENCES members(member_id) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS native_requests(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS native_writes(delivery_id TEXT REFERENCES deliveries(id) ON DELETE CASCADE, name TEXT COLLATE NOCASE, created_at TEXT, PRIMARY KEY(delivery_id,name));
+
     CREATE TABLE IF NOT EXISTS native_folders(delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,folder TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS seat_avatars (
       member_id TEXT PRIMARY KEY REFERENCES members(member_id) ON DELETE CASCADE,

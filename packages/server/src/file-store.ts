@@ -76,8 +76,9 @@ function folderFor(db: DatabaseSync, room: string, msg: string) {
   return dir;
 }
 
-// Always open a server-indexed path, never a path supplied by an upload or model.
-export function verifiedBytes(file: Pick<Meta, 'path' | 'size' | 'sha256'>) {
+// Only call with a server-indexed path or a path already scoped to the bound project.
+// Local references follow edits. Managed uploads retain their original digest.
+export function verifiedBytes(file: Pick<Meta, 'path' | 'size'> & { sha256?: string }) {
   try {
     if (!path.isAbsolute(file.path) || /^[/\\]{2}/.test(file.path)) return;
     const before = fs.lstatSync(file.path);
@@ -96,7 +97,7 @@ export function verifiedBytes(file: Pick<Meta, 'path' | 'size' | 'sha256'>) {
       const data = Buffer.alloc(file.size);
       if (
         fs.readSync(fd, data, 0, file.size, 0) === file.size &&
-        createHash('sha256').update(data).digest('hex') === file.sha256
+        (!file.sha256 || createHash('sha256').update(data).digest('hex') === file.sha256)
       )
         return data;
     } finally {
@@ -107,13 +108,22 @@ export function verifiedBytes(file: Pick<Meta, 'path' | 'size' | 'sha256'>) {
   }
 }
 
-// Bound paging cost for a single large PDF/video. A page can only reuse the
-// last verified bytes of the same file, and only while file identity is stable.
+export function currentSize(file: { path: string; size: number; native: number }) {
+  if (file.native) {
+    try {
+      const st = fs.lstatSync(file.path);
+      if (st.isFile()) return st.size;
+    } catch { /* Keep message metadata available even if the file was moved. */ }
+  }
+  return file.size;
+}
+
 const lastPage = new WeakMap<DatabaseSync, { key: string; bytes: Buffer; until: number }>();
 export function fileBytes(db: DatabaseSync, id: string, range?: { offset: number; count: number }) {
-  const row = db.prepare('SELECT path,size,sha256 FROM message_files WHERE id=?').get(id);
+  const row = db.prepare('SELECT path,size,sha256,native FROM message_files WHERE id=?').get(id) as
+    {path:string;size:number;sha256:string;native:number} | undefined;
   if (!row) return;
-  const file = { path: String(row.path), size: Number(row.size), sha256: String(row.sha256) };
+  const file = { path: row.path, size: currentSize(row), sha256: row.native ? undefined : row.sha256 };
   if (!range) return verifiedBytes(file);
   const { offset, count } = range;
   if (offset < 0 || offset >= file.size || count < 1) return;
@@ -153,6 +163,7 @@ export function saveFile(
   sha256: string,
   migrating = false,
   origin?: string,
+  reference?: string,
 ) {
   const source = db
     .prepare(
@@ -163,13 +174,13 @@ export function saveFile(
   if (!source) throw Error('消息不存在');
   const size = bytes.byteLength;
   const safe = diskName(name, id);
-  let file = '';
-  // A delivery-specific drop takes precedence over the provider output.
-  if (source.folder && safe === name) {
+  let file = reference ?? '';
+  // Only pre-upgrade database migrations can use legacy delivery folders.
+  if (migrating && source.folder && safe === name) {
     const candidate = path.join(String(source.folder), safe);
     if (verifiedBytes({ path: candidate, sha256, size })) file = candidate;
   }
-  // Host-reported writes must match the returned bytes. No paths from prose.
+  // Host-reported images can arrive as bytes with an optional saved path.
   if (!file && origin && typeof origin === 'string' && source.project_path && !/^[/\\]{2}/.test(origin)) {
     const project = String(source.project_path);
     const candidate = path.resolve(project, origin);

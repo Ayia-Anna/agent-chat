@@ -1,6 +1,6 @@
 import { roomFiles, toolContent } from './mcp-files.ts';
 import { createHash } from 'node:crypto';
-import { collectDrop } from './native-exports.ts';
+import { nativeHint } from './native-exports.ts';
 import { generateSecretToken } from '@agent-chat/shared';
 import type { CapabilityDeclaration, ProductId } from '@agent-chat/shared';
 import type { RoomStore } from './store.ts';
@@ -81,6 +81,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         pass: { type: 'boolean', description: '本次选择不发言' },
         quoteSeq: { type: 'integer', minimum: 1, description: '要引用的群内消息序号' },
         omitMention: { type: 'boolean', description: '引用时省略默认作者称呼' },
+        filePaths: {
+          type: 'array', maxItems: 6, items: { type: 'string' },
+          description: '回传已有文件，使用项目相对路径或完整路径。无需复制文件或编码。',
+        },
         attachments: {
           type: 'array',
           maxItems: 6,
@@ -311,7 +315,6 @@ export class AgentChatMcpHandler {
         this.store.db
           .prepare('INSERT OR REPLACE INTO reply_challenges VALUES (?,?)')
           .run(deliveryId, challenge);
-      const folder = this.store.nativeFolder(deliveryId);
       return {
         ok: true,
         challenge,
@@ -333,12 +336,9 @@ export class AgentChatMcpHandler {
         roomId: del.roomId,
         state: del.state,
         envelopeText: (this.scheduler.journal?.hint(member) ?? '') + (del.envelopeText ?? ''),
-        ...(binding.product === 'antigravity' && member.allowExports && member.allowNativeOutput && folder
-          ? {
-              fileInstruction:
-                '按房主要求和原会话权限工作。可直接修改项目文件。需要自动回传时，在以下目录顶层用 write_file 写入成果，再用 room_reply 回复。其他位置的成果请给出完整路径。目录：' +
-                folder,
-            }
+        ...(binding.product === 'antigravity' && member.allowNativeOutput &&
+            this.store.nativeTarget(del.messageId, member.memberId)
+          ? { fileInstruction: nativeHint(member.allowExports, true) }
           : {}),
       };
     }
@@ -353,6 +353,9 @@ export class AgentChatMcpHandler {
       const member = this.store.getMember(del.targetMemberId);
       if (!member || member.leftAt || (live && this.store.getRoom(del.roomId)?.status !== 'active'))
         return { ok: false, error: '房间或成员不可用' };
+      if (args.filePaths !== undefined && (!Array.isArray(args.filePaths) || args.filePaths.length > 6 ||
+          args.filePaths.some(f => typeof f !== 'string' || !f.trim()) || args.pass))
+        return { ok: false, error: '附件路径无效' };
       const structured = ['pass', 'quoteSeq', 'omitMention'].some((key) => args[key] !== undefined);
       if (
         structured &&
@@ -382,27 +385,13 @@ export class AgentChatMcpHandler {
         ) {
           return { ok: false, error: '缺少单次回复凭证或宿主证据', duplicate: false, message: undefined };
         }
-        const drop =
-          binding.product === 'antigravity' && !member.paused && member.allowExports && member.allowNativeOutput
-            ? this.store.nativeFolder(deliveryId)
-            : null;
-        const registered = drop
-          ? new Set(
-              this.store.db
-                .prepare('SELECT name FROM native_writes WHERE delivery_id=?')
-                .all(deliveryId)
-                .map((row) => String(row.name)),
-            )
-          : undefined;
-        const outputs = drop ? collectDrop(drop, [], registered) : null;
-        let text = String(args.text ?? '');
-        if (outputs?.skipped) text += '\n[部分产物无效或超过限制，请在原会话核对]';
         const result = this.store.publishDeliveryReply(
           deliveryId,
-          text,
+          String(args.text ?? ''),
           refs,
-          outputs?.files ?? args.attachments,
+          args.attachments,
           controls,
+          args.filePaths as string[] | undefined,
         );
         if (result.ok)
           this.store.db.prepare('DELETE FROM reply_challenges WHERE delivery_id=?').run(deliveryId);

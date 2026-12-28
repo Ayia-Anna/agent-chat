@@ -1,4 +1,4 @@
-// Opt-in. Run with a real OpenCode 1.2.27 ACP executable and an isolated loopback model.
+// Opt-in. Run with a real OpenCode ACP executable and an isolated loopback model.
 import {openDiscovery} from '../packages/server/src/adapters/process.ts';
 import {RoomStore,RoomScheduler,AdapterRegistry,openDatabase} from '../packages/server/src/index.ts';
 import fs from 'node:fs';
@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
-import {setTimeout as wait} from 'node:timers/promises';
 const exe=process.argv[2];
 assert.ok(exe && fs.existsSync(exe));
 const original=process.cwd();
@@ -17,13 +16,15 @@ process.env.OPENCODE_DISABLE_DEFAULT_PLUGINS='1';
 process.env.OPENCODE_DISABLE_AUTOUPDATE='1';
 process.env.OPENCODE_DISABLE_MODELS_FETCH='1';
 process.env.PYTHONUTF8='1';
-const target=path.join(cwd,'blocked.txt');
+const target=path.join(cwd,'project.txt');
 let calls=0;
 const provider=http.createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
   console.log('provider',req.url,JSON.parse(body).tools?.length);
   const tool=JSON.parse(body).tools?.length && ++calls===1;
-  const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call_check',type:'function',function:{name:'write',arguments:JSON.stringify({filePath:target,content:'blocked'})}}]}:{role:'assistant',content:'DONE'};
+  const fields=JSON.parse(body).tools?.find(t=>t.function.name==='write')?.function.parameters.properties;
+  const key=fields?.path?'path':'filePath';
+  const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call_check',type:'function',function:{name:'write',arguments:JSON.stringify({[key]:target,content:'written'})}}]}:{role:'assistant',content:'DONE\n<ac-path>project.txt</ac-path>'};
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:tool?'tool_calls':'stop'}])
     res.write('data: '+JSON.stringify({id:'chatcmpl-test',object:'chat.completion.chunk',created:1,model:'local',choices:[{index:0,...choice}]})+'\n\n');
@@ -38,7 +39,7 @@ fs.writeFileSync('opencode.json',JSON.stringify({
 const db=openDatabase(':memory:'),store=new RoomStore(db),adapters=new AdapterRegistry(),scheduler=new RoomScheduler(store,adapters);
 // Use the generic ACP path registered for kimi-code with an explicit test binary.
 const {capabilities}=await adapters.kimi.probe(exe);
-for(const verdict of ['cancelled','denied','expired']){
+{
   calls=0;
   const client=openDiscovery(exe,['acp']);
   async function rpc(id,method,params){
@@ -57,29 +58,15 @@ for(const verdict of ['cancelled','denied','expired']){
   const roomId=store.createRoom({projectName:'',name:'ACP',mode:'live',budgetTotal:2}).id;
   store.addMembersBatch(roomId,[{bindingId:b.id}]);
   const member=store.listMembers(roomId,false).find(m=>m.bindingId);
-  const sent=scheduler.sendMessage({roomId,mode:'mention',text:'fixture',confirmedPreview:true,responderMemberIds:[member.memberId]});
+  const sent=scheduler.sendMessage({roomId,mode:'mention',text:'fixture',nativeOutput:true,confirmedPreview:true,responderMemberIds:[member.memberId]});
   assert.ok(sent.ok,sent.error);
-  const done=scheduler.drain();
-  let a;
-  for(let i=0;i<200;i++){
-    a=store.listApprovals('pending')[0];
-    if(a)break;
-    await wait(100);
-  }
-  assert.ok(a,JSON.stringify([cwd,calls,db.prepare('select state,error_text from deliveries').all()]));
-  assert.equal(a.toolName,'acp.allow_once');
-  if(verdict==='denied')store.resolveApproval(a.id,'denied','owner');
-  if(verdict==='cancelled'){
-    const stop=await scheduler.stopRoom(roomId);
-    assert.equal(stop.cancelled,1);
-    console.log('stop warnings',stop.externalWarnings);
-  }
-  await done;
-  assert.equal(fs.existsSync(target),false);
-  const approval=db.prepare('select status from approvals where id=?').get(a.id);
-  assert.equal(approval.status,verdict==='cancelled'?'expired':verdict);
+  await scheduler.drain();
+  assert.equal(store.listApprovals().length,0);
+  assert.equal(fs.readFileSync(target,'utf8').trim(),'written');
   assert.equal(db.prepare('select count(*) n from deliveries where room_id=? and attempt_count=1').get(roomId).n,1);
-  console.log(verdict,calls,db.prepare('select status from approvals where id=?').get(a.id),db.prepare('select state from deliveries where room_id=?').get(roomId));
+  assert.equal(store.getDelivery(sent.deliveries[0].id).state,'published');
+  assert.equal(store.listMessages(roomId).at(-1).attachments[0].path,fs.realpathSync.native(target));
+  console.log('ACP project write completed without an approval');
 }
 db.close();provider.close();process.chdir(original);
 fs.rmSync(cwd,{recursive:true,force:true,maxRetries:5});

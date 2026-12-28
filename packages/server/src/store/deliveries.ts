@@ -6,7 +6,8 @@ import {
   type RoomMemberRecord,
 } from '@agent-chat/shared';
 import { mentionName, parseMentions } from '@agent-chat/shared/targets';
-import { attach, decodeFiles } from '../attachments.ts';
+import { projectReply } from '../native-exports.ts';
+import { attach, decodeFiles, type DecodedFile } from '../attachments.ts';
 import { uid, nowIso } from './shared.ts';
 import { mapDelivery } from './delivery-row.ts';
 export function getDelivery(
@@ -144,6 +145,7 @@ export function publishDeliveryReply(
   references: string[] = [],
   uploads?: unknown,
   controls?: { pass: boolean; quoteSeq?: number; omitMention: boolean },
+  filePaths?: string[],
 ): { ok: boolean; duplicate?: boolean; message?: MessageRecord; error?: string } {
   const ts = nowIso();
   return this.transaction(() => {
@@ -160,10 +162,10 @@ export function publishDeliveryReply(
 
     const member = this.getMember(del.targetMemberId);
     const exportAllowed = member?.allowExports !== false;
-    const files = decodeFiles(exportAllowed ? uploads : undefined);
+    let files: DecodedFile[] = decodeFiles(exportAllowed ? uploads : undefined);
     if (!exportAllowed && Array.isArray(uploads) && uploads.length)
       text = (text === '[附件]' ? '' : text) + '[本群已禁用附件回传]';
-    if (!text.trim() && files.length) text = '[附件]';
+    if (!text.trim() && (files.length || filePaths?.length)) text = '[附件]';
     if (controls?.pass) text = '<ac-pass/>';
     if (!text.trim() || del.state === 'failed') return { ok: false, error: '无效的投递回复' };
     if (del.state === 'waiting_approval') return { ok: false, error: '尚未批准' };
@@ -240,6 +242,9 @@ export function publishDeliveryReply(
         return { ok: false, error: '引用超出本轮可见范围' };
       }
     }
+    const project = exportAllowed && member.allowNativeOutput && !binding.isDemo &&
+      this.nativeTarget(del.messageId, member.memberId) ? binding : undefined;
+    ({ text, files } = projectReply(this.db, project, text, files, filePaths));
     const inline=this.inlineRound(del.roundId);
     if (controls && !inline) return { ok: false, error: '当前投递不支持结构化群聊控制' };
     if (controls?.pass && files.length) return { ok: false, error: '有附件时不能跳过' };

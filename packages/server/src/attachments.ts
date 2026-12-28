@@ -1,4 +1,4 @@
-import { saveFile, verifiedBytes } from './file-store.ts';
+import { saveFile, currentSize, fileBytes } from './file-store.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Attachment } from '@agent-chat/shared';
@@ -8,7 +8,7 @@ export const toolPath = Symbol('native output');
 export type Upload = { name: string; data: string; [toolPath]?: string };
 export { MAX_FILES, MAX_BYTES } from '@agent-chat/shared/files';
 import { MAX_FILES, MAX_BYTES, validAttachmentName } from '@agent-chat/shared/files';
-function detect(bytes: Buffer) {
+export function detect(bytes: Buffer) {
   const head = bytes.subarray(0, 16).toString('hex');
   if (head.startsWith('255044462d')) return 'application/pdf';
   if (head.startsWith('89504e470d0a1a0a')) return 'image/png';
@@ -55,17 +55,19 @@ export function decodeFiles(raw: unknown) {
   });
 }
 
-export function attach(db: DatabaseSync, messageId: string, files: ReturnType<typeof decodeFiles>) {
+export type DecodedFile = ReturnType<typeof decodeFiles>[number] & { reference?: string };
+
+export function attach(db: DatabaseSync, messageId: string, files: DecodedFile[]) {
   if (!files.length) return;
   for (const f of files)
-    saveFile(db, messageId, randomUUID(), f.name, f.mime, f.bytes, f.sha256, false, f.origin);
+    saveFile(db, messageId, randomUUID(), f.name, f.mime, f.bytes, f.sha256, false, f.origin, f.reference);
 }
 
 export function attachments(db: DatabaseSync, ids: string[]) {
   const map = new Map<string, Attachment[]>();
   const rows = db
     .prepare(
-      'SELECT id,message_id,name,mime,size,path FROM message_files WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid',
+      'SELECT id,message_id,name,mime,size,path,native FROM message_files WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid',
     )
     .all(JSON.stringify(ids));
   for (const r of rows) {
@@ -75,7 +77,7 @@ export function attachments(db: DatabaseSync, ids: string[]) {
       id: String(r.id),
       name: String(r.name),
       mime: String(r.mime),
-      size: Number(r.size),
+      size: currentSize({path: String(r.path), size: Number(r.size), native: Number(r.native)}),
       path: String(r.path),
     });
     map.set(key, files);
@@ -88,11 +90,11 @@ export function forAdapter(db: DatabaseSync, messageId: string, product: string)
   const result: { name: string; uri: string }[] = [];
   let imageBytes = 0;
   // Retain transport fallback for sessions that cannot open a local file.
-  const files = db.prepare(`SELECT name,mime,path,size,sha256 FROM message_files
+  const files = db.prepare(`SELECT id,name,mime FROM message_files
     WHERE message_id=? AND (?='opencode' OR mime IN ('image/jpeg','image/png','image/webp'))
     ORDER BY rowid`);
-  for (const { path, size, sha256, mime, name } of files.iterate(messageId, product)) {
-    const content = verifiedBytes({ path: String(path), size: Number(size), sha256: String(sha256) });
+  for (const { id, mime, name } of files.iterate(messageId, product)) {
+    const content = fileBytes(db, String(id));
     if (!(content instanceof Uint8Array)) continue;
     if (product === 'codex') {
       if (imageBytes + content.byteLength > 8 * 1024 * 1024) continue;

@@ -1,4 +1,3 @@
-import {nativeHint} from '../native-exports.ts';
 import {openOutputs,discussionPrefix,type ToolPart} from '../outputs.ts';
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
 import { runTool } from './process.ts';
@@ -315,7 +314,7 @@ export class OpenCodeAdapter implements AgentAdapter {
         signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           id: msgId,
-          text: (input.outputDir?nativeHint(input.outputDir):discussionPrefix('opencode',input.allowExports))+input.envelopeText,
+          text: (input.nativeOutput?'':discussionPrefix('opencode',input.allowExports))+input.envelopeText,
           files:input.files?.length?input.files:undefined,
           metadata: {
             agentChatDeliveryId: input.deliveryId,
@@ -375,7 +374,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       const tools:ToolPart[]=[];
       const result=matchAnswer(entries,nativeRequestId,tools);
       if(result.state!=='candidate')return result;
-      // Files come from the dedicated folder. A generated image may exist
+      // Project files are named in the final reply. A generated image may exist
       // only as host media. Never treat a write tool's arguments as a file.
       const images=nativeOutput ? tools.filter(t=>['image_generation','generate_image','imagegen'].includes(t.name??'')) : [];
       const {body,uploads}=await openOutputs(images,result.replyText??'',hash=>

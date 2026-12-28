@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 
 // A host may write OCR scripts, extracted report pages or video frames as part
 // of answering. A temporary tool write alone does not indicate a handoff.
-// Explicit ac-file replies and authorized delivery folders are handled separately.
+// Explicit attachments are handled separately.
 function temporaryWrite(file: string) {
   if (/^\/(?:var\/)?tmp\//.test(file)) return true;
   if (!path.isAbsolute(file)) return false;
@@ -13,7 +13,11 @@ function temporaryWrite(file: string) {
 }
 
 export const outputHint =
-  '落盘成果可给路径。仅按需回传本轮可共享的新文件，每份独立三行，无围栏，二进制改用 base64。\n<ac-file name="example.txt" encoding="utf8">\n正文\n</ac-file>';
+  '落盘成果可给路径。需要内联附件时，每份独立三行，无围栏，二进制改用 base64。\n<ac-file name="example.txt" encoding="utf8">\n正文\n</ac-file>';
+
+export function sensitiveName(name: string) {
+  return /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(?:rsa|ed25519)|credentials\.json)$|\.(pem|pfx|key|p12)$/i.test(name);
+}
 
 // No file system reads or links from model-generated prose.
 export class Outputs {
@@ -22,12 +26,7 @@ export class Outputs {
   skipped = false;
   add(name: string, data: string, source?: string) {
     try {
-      if (
-        /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(?:rsa|ed25519)|credentials\.json)$|\.(pem|pfx|key|p12)$/i.test(
-          name,
-        )
-      )
-        throw Error();
+      if (sensitiveName(name)) throw Error();
       if (this.files.some((f) => f.name === name && f.data === data)) return;
       if (this.files.length >= MAX_FILES || data.length > Math.ceil((MAX_BYTES - this.size) / 3) * 4)
         throw Error();
@@ -129,7 +128,7 @@ export async function codexOutputs(
       }
   }
   if (nativeOutput) {
-    const note = outputs.skipped ? '[原生图片读取失败，请检查原会话和本轮产物目录]' : '';
+    const note = outputs.skipped ? '[原生图片读取失败，请检查原会话]' : '';
     return { body: (answer + '\n' + note).trim() || '[附件]', uploads: outputs.files };
   }
   return outputs.finish(answer);

@@ -501,10 +501,10 @@ function CleanupSettings() {
   return (
     <section>
       <div className="list-section-head">
-        本机交付与工作树
+        历史交付与工作树
         <span className="line-fill" />
       </div>
-      <p>跳过仍被群附件引用的原始目录。仅列出可安全清理的交付目录和已完成且无改动的工作树。每次最多 100 项。</p>
+      <p>仅列出未被引用的旧版交付目录和已完成且无改动的工作树。项目原文件不会被清理。每次最多 100 项。</p>
       <button disabled={busy} className="btn-outline" onClick={() => run()}>
         预览可清理目录
       </button>{' '}

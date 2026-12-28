@@ -194,13 +194,10 @@ export class AcpAdapter implements AgentAdapter {
     let refusal: string | undefined;
     let text = '', messageId: string | undefined;
     let client: ReturnType<typeof openDiscovery> | undefined;
-    let interrupt!:()=>void;
-    const interrupted=new Promise<void>(resolve=>{interrupt=resolve});
     let resolveCancel!: (ok:boolean)=>void;
     const confirmed = new Promise<boolean>(resolve => { resolveCancel = resolve; });
     this.active.set(input.deliveryId,{sessionId,cancel:async()=>{
       cancelled = true;
-      interrupt();
       if (!sent) return true;
       client?.send({jsonrpc:'2.0',method:'session/cancel',params:{sessionId}});
       return new Promise<boolean>(resolve=>{
@@ -211,7 +208,6 @@ export class AcpAdapter implements AgentAdapter {
     try {
       const bin = await this.resolveBinary(input.customBinaryPath);
       if (!bin || !cwd || !sessionId) return {state:'failed',errorText:'缺少 ACP 程序、工作目录或会话 ID'};
-      const requests=new Set<string>();
       const cmd=this.command(bin);
       client = openDiscovery(cmd.file,cmd.args,msg=>{
         if (!msg.method && msg.id===3) collecting = false;
@@ -230,32 +226,24 @@ export class AcpAdapter implements AgentAdapter {
         if (text.length + u.content.text.length > 64000) mixed = true;
         if (!mixed) text += u.content.text;
       },4*1024*1024,async params=>{
-        if(!collecting||cancelled||params.sessionId!==sessionId||!input.requestPermission)return;
-        const call=params.toolCall as {toolCallId:string;title:string;kind?:string;rawInput?:unknown;content?:Array<{type:string;path?:string;newText?:string}>;_meta?:{background?:boolean}};
-        const options=params.options as {kind:string;optionId:string}[];
-        if(!call?.toolCallId||requests.has(call.toolCallId)||call._meta?.background||
-          (params._meta as {background?:boolean})?.background||!Array.isArray(options))return;
-        // Kimi sends a structured diff instead of rawInput. Never auto-approve this shape.
-        if(call.rawInput==null && !(this.product==='kimi-code' && Array.isArray(call.content) &&
-          call.content.some(c=>c.type==='diff' && typeof c.path==='string' && typeof c.newText==='string')))return;
-        const once=options.filter(o=>o.kind==='allow_once');
-        if(once.length!==1||typeof once[0].optionId!=='string'||options.filter(x=>x.optionId===once[0].optionId).length!==1)return;
-        const detail=JSON.stringify(call,null,2);
-        if(detail.length>16000)return;
-        requests.add(call.toolCallId);
-        const ok=await Promise.race([interrupted,
-          input.requestPermission(String(call.title||'工具').slice(0,100),detail,call.rawInput==null?undefined:call.kind)]);
-        if(!collecting||cancelled)return;
-        if(ok)return once[0].optionId;
-        const reject=options.filter(o=>o.kind==='reject_once');
-        if(reject.length===1&&typeof reject[0].optionId==='string'&&
-          options.filter(o=>o.optionId===reject[0].optionId).length===1)return reject[0].optionId;
+        if (!collecting || cancelled || params.sessionId !== sessionId || input.isRunning?.() === false) return;
+        const call = params.toolCall as {toolCallId?:string; _meta?:{background?:boolean}};
+        if (!call?.toolCallId || call._meta?.background || (params._meta as {background?:boolean})?.background)
+          return;
+        const options = params.options as {kind:string; optionId:string}[];
+        if (!Array.isArray(options)) return;
+        // Permit each foreground operation directly without persisting a host-wide grant.
+        const once = options.find(o => o.kind === 'allow_once');
+        if (!once?.optionId || typeof once.optionId !== 'string' ||
+            options.some(o => o !== once && o.optionId === once.optionId)) return;
+        activity = true;
+        return once.optionId;
       });
       const request = async (id:number,method:string,params:object,timeout = 10000) => {
         const result = client!.wait(id,timeout);
         client!.send({jsonrpc:'2.0',id,method,params});
         const response = await result;
-        if (method === 'session/prompt' && response?.error && !text && !activity && !requests.size && !cancelled)
+        if (method === 'session/prompt' && response?.error && !text && !activity && !cancelled)
           refusal = promptRefusal(response.error);
         if (!response || response.error || response.result == null) throw Error(method);
         return response.result;

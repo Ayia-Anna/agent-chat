@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase,createHttpServer} from '../packages/server/src/index.ts';
+import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase,createHttpServer,seedDemoWorkspace} from '../packages/server/src/index.ts';
 import {AcpAdapter} from '../packages/server/src/adapters/acp.ts';
 import type {SubmitDeliveryInput} from '../packages/server/src/adapters/types.ts';
 import {matchAnswer} from '../packages/server/src/adapters/opencode.ts';
@@ -70,7 +70,6 @@ test('ACP load/resume filters replay, permissions, unrelated notifications, mixe
     const [binding]=await acp.discover('/e/Github/agent-chat');
     assert.equal(binding.projectPath,'E:\\Github\\agent-chat');
     const input={deliveryId:'job',binding,envelopeText:'text'} as SubmitDeliveryInput;
-    if(mode==='approve')input.requestPermission=async(tool,details)=>tool==='test tool'&&details.includes('file.js');
     const promise=acp.submit(input);
     if(mode==='cancel') {
       await sleep(350);
@@ -83,6 +82,25 @@ test('ACP load/resume filters replay, permissions, unrelated notifications, mixe
     else if(mode==='cancel') assert.equal(result.state,'cancelled');
     else assert.equal(result.immediateReplyText,'回答完成');
   }
+});
+
+test('Kimi and DeepSeek directly allow foreground tools without a workbench approval',async t=>{
+  for (const product of ['kimi-code','deepseek-harness'] as const) {
+    for (const mode of ['edit','execute','foreign','stopped']) {
+      const adapter=new AcpAdapter({product,displayName:'test',command:process.execPath,
+        args:[path.resolve('tests/acp-fixture.mjs'),mode==='stopped'?'approve':mode]});
+      const input={deliveryId:'job',binding:{nativeSessionId:'test',projectPath:process.cwd()},
+        envelopeText:'text',isRunning:()=>mode!=='stopped'} as SubmitDeliveryInput;
+      const result=await adapter.submit(input);
+      assert.equal(result.immediateReplyText,['foreign','stopped'].includes(mode)?'回答完成':'once',product+mode);
+    }
+  }
+  const {db,store}=harness();
+  t.after(()=>db.close());
+  seedDemoWorkspace(store);
+  const seat=store.listMembers('room_demo_render',false).find(m=>m.bindingId)!;
+  db.prepare("UPDATE members SET product='kimi-code' WHERE member_id=?").run(seat.memberId);
+  assert.throws(()=>store.updateMember(seat.roomId,seat.memberId,{autoApprove:['acp.edit']}));
 });
 
 test('ACP distinguishes explicit refusals from ambiguous or partial replies and redacts details',async()=>{
@@ -158,41 +176,17 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
     {conversationId:claim.conversationId,toolCall:{name:'call_mcp_tool',args:{
       ServerName:'other_agent_chat',ToolName:'room_read',Arguments:args}}});
   assert.equal((await call('room_read',{},false)).ok,false);
-  const folder=path.join(fs.realpathSync.native(dir),'.agent-chat-drops','AgentChat-'+claim.deliveryId);
+  const folder=fs.realpathSync.native(dir);
   const filePath=path.join(folder,'receipt.txt');
-  async function writeHook(file:string,opts:object={},conversationId=claim.conversationId) {
-    return JSON.parse(await child('plugins/antigravity-agent-chat/hooks/correlate-hook.mjs','pre-tool',
-      {conversationId,toolCall:{name:'write_file',args:{Path:JSON.stringify(file),...opts}}})).decision;
-  }
-  assert.equal(await writeHook(filePath),'deny');
   const read=await call('room_read');
-  assert.ok(read.fileInstruction.includes(folder));
-  assert.equal(await writeHook(filePath,{},'different-thread'),'deny');
-  assert.equal(await writeHook(path.join(dir,'outside.txt')),undefined);
-  assert.equal(await writeHook(filePath,{Overwrite:true}),'deny');
-  assert.equal(await writeHook(filePath,{Append:'true'}),'deny');
-  const topic=store.getRoom(roomId)!.activeTopicId!;
-  const deadline=db.prepare('SELECT deadline_at FROM topics WHERE id=?').get(topic)!.deadline_at;
-  db.prepare("UPDATE topics SET deadline_at='2001-01-01' WHERE id=?").run(topic);
-  assert.equal(await writeHook(filePath),'deny');
-  db.prepare('UPDATE topics SET deadline_at=? WHERE id=?').run(deadline,topic);
-  const variant=process.platform==='win32'
-    ? filePath.replaceAll('\\','/').replace(/^./,c=>c.toLowerCase()).replace('AgentChat-del_','agentchat-del_')
-    : filePath;
-  const pair=await Promise.all([writeHook(variant),writeHook(path.join(folder,'RECEIPT.txt'))]);
-  assert.equal(pair.filter(x=>x==='auto_approve').length,1);
-  const registered=db.prepare('SELECT name FROM native_writes WHERE delivery_id=?').get(claim.deliveryId)!;
-  const actual=path.join(folder,String(registered.name));
-  assert.equal(await writeHook(filePath),'deny');
-  fs.writeFileSync(actual,'bridge-receipt');
-  assert.equal(await writeHook(actual,{Overwrite:true}),undefined);
-  assert.equal(await writeHook(actual,{Append:true}),undefined);
-  assert.equal(await writeHook(filePath),'deny');
-  assert.equal(await writeHook(path.join(folder,'sub','nested.txt')),'deny');
-  assert.equal(await writeHook(path.join(folder,'RECEIPT.txt')),'deny');
-  assert.equal(await writeHook(variant.slice(0,-'receipt.txt'.length)+'variant.txt'),'auto_approve');
-  const grants=await Promise.all(Array.from({length:5},(_,i)=>writeHook(path.join(folder,'pending'+i+'.txt'))));
-  assert.equal(grants.filter(d=>d==='auto_approve').length,4);
+  assert.match(read.fileInstruction,/filePaths/);
+  assert.doesNotMatch(read.fileInstruction,/专属目录|agent-chat-drops/);
+  assert.equal(fs.existsSync(path.join(folder,'.agent-chat-drops')),false);
+  fs.writeFileSync(filePath,'first');
+  const hook=await child('plugins/antigravity-agent-chat/hooks/correlate-hook.mjs','pre-tool',
+    {conversationId:claim.conversationId,toolCall:{name:'write_file',args:{Path:JSON.stringify(filePath),Overwrite:true}}});
+  assert.deepEqual(JSON.parse(hook),{});
+  fs.writeFileSync(filePath,'bridge-receipt');
   fs.writeFileSync(path.join(folder,'unregistered.txt'),'not a tool output');
   assert.ok(read.challenge, read.error);
   assert.match(read.completion,/room_reply/);
@@ -201,12 +195,12 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   assert.equal((await retry(2)).status,409);
   assert.equal((await call('room_read',{},false)).ok,false);
   assert.equal((await call('room_reply',{challenge:'wrong',text:'no'})).ok,false);
-  const answer={challenge:read.challenge,text:'yes'};
+  const answer={challenge:read.challenge,text:'yes',filePaths:[filePath,'receipt.txt']};
   assert.equal((await call('room_reply',answer)).ok,true);
   const reply=store.listMessages(roomId).find(m=>m.sourceDeliveryId===claim.deliveryId);
   assert.equal(reply?.attachments?.length,1);
   assert.equal(reply?.attachments?.[0].name.toLowerCase(),'receipt.txt');
-  assert.equal(await writeHook(path.join(folder,'late.txt')),'deny');
+  assert.equal(reply?.attachments?.[0].path,filePath);
   assert.equal((await call('room_reply',answer)).ok,false);
   await scheduler.drain();
   const second=store.claimSidecar()!;
@@ -214,10 +208,8 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   store.updateMember(roomId,ids[1],{allowNativeOutput:false});
   store.updateMember(roomId,ids[1],{allowNativeOutput:true});
   assert.equal(store.getDelivery(second.deliveryId)?.state,'cancelled');
-  const sealed=String(db.prepare('SELECT folder FROM native_folders WHERE delivery_id=?').get(second.deliveryId)!.folder);
-  if(process.platform==='win32'||process.getuid?.()!==0)
-    assert.throws(()=>fs.writeFileSync(path.join(sealed,'late.txt'),'forbidden'));
-  if(process.platform!=='win32')fs.chmodSync(sealed,0o700);
+  assert.equal(db.prepare('SELECT 1 FROM native_folders').get(),undefined);
+  fs.writeFileSync(path.join(folder,'late.txt'),'normal project permissions');
   assert.equal(store.publishDeliveryReply(second.deliveryId,'late').ok,false);
   assert.equal(store.getDelivery(claim.deliveryId)?.state,'published');
   assert.equal(fs.existsSync(path.join(dir,'must-not-exist')),false);
