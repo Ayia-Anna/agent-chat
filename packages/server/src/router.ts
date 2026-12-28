@@ -136,8 +136,7 @@ export class RoomRouter {
           (m) =>
             m.memberId === sender.memberId ||
             m.nativeSessionKey === sender.nativeSessionKey ||
-            m.canWrite ||
-            (m.product === 'antigravity' && m.modelOverride),
+            m.canWrite,
         ))
     )
       return { ok: false, error: '管理员不能给自己或高权限会话派单' };
@@ -213,9 +212,6 @@ export class RoomRouter {
 
     // Ensure responders are inside visibleTo and not paused / disabled
     for (const r of responders) {
-      if (sender.memberType !== 'human' && r.product === 'antigravity' && r.modelOverride) {
-        return { ok: false, error: '成员提问不能以用户身份指定 Antigravity 模型' };
-      }
       if (!visibleTo.includes(r.memberId)) {
         return { ok: false, error: `成员「${r.displayName}」不在本条消息的可见范围内` };
       }
@@ -271,7 +267,8 @@ export class RoomRouter {
         responders.some(
           (r) =>
             r.canWrite ||
-            (sender.memberType === 'agent' && !req.managerOrder && sender.product !== r.product),
+            (sender.memberType === 'agent' && !req.managerOrder && sender.product !== r.product &&
+              !(r.product === 'antigravity' && sender.toolScope === 'collaborate')),
         ))
     ) {
       return { ok: false, error: '需由房主在工作台核对范围后确认发送' };
@@ -562,7 +559,6 @@ export class RoomRouter {
           m.leftAt ||
           m.canWrite ||
           m.onlineState === 'offline' ||
-          (m.product === 'antigravity' && m.modelOverride) ||
           !m.bindingId
         )
           continue;
@@ -654,7 +650,6 @@ export class RoomRouter {
           !m.paused &&
           !m.canWrite &&
           m.onlineState !== 'offline' &&
-          !(m.product === 'antigravity' && m.modelOverride) &&
           audience.includes(m.memberId),
       )
       .map((m) => [m.memberId, m.product, m.sessionTail, m.displayName.slice(0, 40)]);

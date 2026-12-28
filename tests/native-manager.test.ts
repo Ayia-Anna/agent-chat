@@ -67,9 +67,9 @@ test('single manager dispatches one ordered round, charging the room once per di
   const sent=scheduler.sendMessage({roomId,mode:'mention',text:'请安排评审',responderMemberIds:[a.memberId]});
   await scheduler.drain();
   assert.deepEqual(seen,[a.bindingId,c.bindingId,b.bindingId]);
-  assert.equal(store.getRoom(roomId)?.budgetRemaining,1);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,17);
   assert.equal(store.publishDeliveryReply(sent.deliveries![0].id,'duplicate').duplicate,true);
-  assert.equal(store.getRoom(roomId)?.budgetRemaining,1);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,17);
   const dispatch=store.listMessages(roomId).find(m=>m.text==='评审')!;
   assert.equal(dispatch.fromMemberId,a.memberId);
   assert.deepEqual(dispatch.responders,[c.memberId,b.memberId]);
@@ -86,7 +86,7 @@ test('reassignment revokes outstanding requests and no agent can enable native o
   store.updateMember(roomId,b.memberId,{isManager:true});
   assert.deepEqual(store.listMembers(roomId).filter(m=>m.isManager).map(m=>m.memberId),[b.memberId]);
   store.publishDeliveryReply(sent.deliveries![0].id,'<ac-dispatch mode="independent" to="'+b.memberId+'">test</ac-dispatch>');
-  assert.equal(store.getRoom(roomId)?.budgetRemaining,3);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,19);
   assert.equal(scheduler.sendMessage({roomId,mode:'mention',text:'test',fromMemberId:b.memberId,
     responderMemberIds:[a.memberId],nativeOutput:true,confirmedPreview:true}).ok,false);
   store.updateMember(roomId,b.memberId,{toolScope:'reply'});
@@ -117,7 +117,7 @@ test('manager dispatch enforces per-product reservations and task dependencies, 
   assert.equal(store.getTask(second.id)?.dispatches?.[0].state,'published');
   assert.match(send().error!,/额度不足/);
   assert.equal(dispatchPolicy(store,roomId).find(r=>r.product===worker.product)?.used,1);
-  assert.equal(store.getRoom(roomId)?.budgetRemaining,3);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,19);
   assert.ok(scheduler.sendMessage({roomId,text:'直接邀请',mode:'mention',responderMemberIds:[worker.memberId]}).ok);
   await scheduler.drain();
 });

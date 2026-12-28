@@ -131,7 +131,6 @@ export function seedDemoWorkspace(store: RoomStore): void {
     name: '渲染管线优化',
     description: '排查场景切换首帧时间从 16 ms 跳到 42 ms 的原因',
     mode: 'demo',
-    budgetTotal: 4,
   });
 
   const joined = store.addMembersBatch(room1.id, [
@@ -231,7 +230,6 @@ export function seedDemoWorkspace(store: RoomStore): void {
     name: '材质工具开发',
     description: '只读材质撤销行为与热重载讨论',
     mode: 'demo',
-    budgetTotal: 4,
   });
   const j2 = store.addMembersBatch(room2.id, [
     { bindingId: bFront.id, displayName: '前端', avatarColor: '#95BFEA', roleNote: '编辑器交互' },
@@ -244,7 +242,6 @@ export function seedDemoWorkspace(store: RoomStore): void {
     name: '项目架构评审',
     description: '跨应用会话协作与本地安全边界评审',
     mode: 'demo',
-    budgetTotal: 4,
   });
   store.addMembersBatch(room3.id, [
     { bindingId: bArch.id, displayName: '架构', avatarColor: '#FFBF48', roleNote: '渲染管线拆分' },

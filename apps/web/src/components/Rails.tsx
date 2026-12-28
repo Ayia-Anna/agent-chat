@@ -138,7 +138,7 @@ export function ModelSettings({seat,done,refresh}:{seat:Member;done:()=>void;ref
   },[seat,revision]);
   async function save(reset=false){
     const confirmed=profile?.kind==='opencode';
-    if(profile?.kind==='antigravity'&&model&&!reset&&!window.confirm('以后将以用户身份向该对话发送本群通知，可能改变原会话模型。继续吗？'))return;
+    if(profile?.kind==='antigravity'&&model&&!reset&&!window.confirm('房主或其他成员点名时，将以用户身份按此模型和思考深度发送通知，可能改变原会话模型。继续吗？'))return;
     if(confirmed&&!window.confirm('将改变 OpenCode 原会话，也会影响使用它的其他群。继续吗？'))return;
     setBusy(true);
     try{

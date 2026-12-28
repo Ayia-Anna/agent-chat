@@ -48,7 +48,7 @@ export function NewSessionForm({ room, mode, version, projectName, folders, busy
   async function submit(action: 'prepare' | 'join', targetModel = model) {
     if (busy || !profile || needsFolders) return;
     const confirmUserNotification=!!profile.capabilities?.userNotification;
-    if(confirmUserNotification&&!confirm('房主点名此成员时，允许以用户身份发送 Antigravity 桥接通知？群消息由该会话通过插件领取。'))return;
+    if(confirmUserNotification&&!confirm('房主或其他成员点名时，允许以用户身份向此 Antigravity 会话发送通知？将使用本群为它设置的模型和思考深度。'))return;
     setBusy(true);
     setChangingModel(action === 'prepare' && prepared);
     report('');

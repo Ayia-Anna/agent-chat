@@ -143,15 +143,15 @@ export function acknowledgeSidecar(
   });
 }
 
+// Model and effort come from the recipient's room settings, never from the sender or message.
 export function claimSidecar(this: RoomStore) {
   return this.transaction(() => {
     if (this.getConnectorConfig('antigravity')?.enabled === false) return null;
     const row = this.db
       .prepare(
         `
-        SELECT d.id, b.native_session_id, b.id AS binding, d.created_at,CASE WHEN author.member_type='human' THEN mm.model END AS model,mm.effort
+        SELECT d.id, b.native_session_id, b.id AS binding, d.created_at, mm.model, mm.effort
         FROM deliveries d JOIN bindings b ON d.binding_id=b.id
-        JOIN messages msg ON msg.id=d.message_id JOIN members author ON author.member_id=msg.from_member_id
         JOIN members m ON d.target_member_id=m.member_id LEFT JOIN member_models mm ON mm.member_id=m.member_id
         JOIN rooms r ON d.room_id=r.id JOIN rounds rd ON rd.id=d.round_id
         JOIN topics t ON t.id=rd.topic_id AND t.schedule_epoch=d.schedule_epoch AND (t.deadline_at IS NULL OR julianday(t.deadline_at)>julianday('now'))

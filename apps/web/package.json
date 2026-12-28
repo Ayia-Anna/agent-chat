@@ -14,11 +14,14 @@
     "dompurify": "^3.5.2",
     "fflate": "^0.8.4",
     "highlight.js": "^11.13.0",
+    "katex": "^0.19.4",
+    "mermaid": "^11.17.2",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

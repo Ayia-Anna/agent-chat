@@ -10,6 +10,7 @@ import {
   isSameWorkspacePath,
   normalizeWorkspacePath,
   type CapabilityDeclaration,
+  type RoomRecord,
 } from '../packages/shared/src/index.ts';
 import {
   AdapterRegistry,
@@ -137,7 +138,8 @@ test('T20: Product-group expansion dedups overlaps and blocks when budget is sho
   try {
     seedDemoWorkspace(store);
     const room = store.getRoom('room_demo_render')!;
-    assert.equal(room.budgetRemaining, 4);
+    assert.equal(room.budgetRemaining, 20);
+    store.updateRoom(room.id, {budgetTotal:4, budgetRemaining:4});
     const agents = store.listMembers(room.id, false).filter((m) => m.memberType === 'agent');
     assert.equal(agents.length, 5);
 
@@ -448,6 +450,8 @@ function seeded(t: import('node:test').TestContext) {
   seedDemoWorkspace(h.store);
   t.after(async () => { await h.scheduler.drain(); h.db.close(); });
   const roomId = 'room_demo_render';
+  // Deliberately small budget for shortfall and refund cases.
+  h.store.updateRoom(roomId, {budgetTotal:4, budgetRemaining:4});
   const agents = h.store.listMembers(roomId).filter(m => m.memberType === 'agent');
   return { ...h, roomId, agents, ids: agents.map(m => m.memberId) };
 }
@@ -588,6 +592,14 @@ test('HTTP: isolated workspaces, aggregate-only export, malformed JSON and SSE r
   const get = (path: string) => fetch(url + '/v1/' + path, {headers, signal: AbortSignal.timeout(5000)});
   const post = (path: string, body: string) => fetch(url + '/v1/' + path, {method:'POST',headers,body});
   assert.equal((await post('rooms', '{')).status,400);
+  for (const budgetTotal of [undefined, 7]) {
+    const result = await post('rooms', JSON.stringify({name:'New room '+budgetTotal, mode:'live', budgetTotal}));
+    assert.equal(result.status,201);
+    const {room} = await result.json() as {room:RoomRecord};
+    assert.equal(room.budgetTotal, budgetTotal ?? 20);
+    assert.equal(room.budgetRemaining, room.budgetTotal);
+  }
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
   assert.equal((await post('rooms', '{"name":"x","budgetTotal":-1}')).status,400);
   assert.equal((await post('rooms/'+roomId+'/budget','{"delta":0.5}')).status,400);
   assert.deepEqual(await (await get('tasks?mode=live')).json(), { tasks: [], conclusions: [] });

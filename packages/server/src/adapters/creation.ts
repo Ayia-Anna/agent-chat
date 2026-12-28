@@ -81,7 +81,7 @@ export function sessionCreator(store:RoomStore, a:AdapterRegistry, product:Produ
       overrideFirstTurn:true,
       capabilities:{...directory,userNotification:true,maxRoots:null,projectStrategy:folders.length?'exact':'unassigned'},
       detail:(folders.length?'按全部源文件夹匹配 Antigravity 本地项目，找不到时自动创建。旧版 Codex 桌面侧栏可能需要重启后刷新。':'创建无项目对话。')+
-        '由房主点名时，以用户身份发送桥接通知。默认使用 flash，需启用桥接插件。',
+        '房主或其他成员点名时，按本群设置以用户身份发送桥接通知。默认使用 flash，需启用桥接插件。',
       models:async()=>{
         if (!await a.antigravity.canCreate()) throw new RangeError('未连接 Antigravity 会话服务，请从宿主启动服务或邀请已有对话');
         return antigravityModels(store);

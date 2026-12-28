@@ -139,22 +139,25 @@ export function MessageTimeline({
 
               {msg.deliveries && msg.deliveries.length > 0 && (
                 <div className="delivery-bar">
-                  {msg.deliveries.map((d) => (
-                    <span key={d.id} className={`del-chip ${d.state}`} title={d.errorText || d.id}>
-                      @{d.targetDisplayName ?? d.targetMemberId} ·{' '}
-                      {d.errorText === '选择不发言' ? '未发言' : (DELIVERY_STATE_LABELS[d.state] ?? d.state)}
-                      {room?.mode === 'live' &&
-                        room.status === 'active' &&
-                        d.targetProduct === 'antigravity' &&
-                        d.state === 'accepted' && (
-                          <button
+                  {msg.deliveries.map((d) => {
+                    const name=d.targetDisplayName ?? seats.get(d.targetMemberId)?.displayName ?? '原成员';
+                    const retryable=room?.mode==='live' && room.status==='active' &&
+                      d.targetProduct==='antigravity' && d.state==='accepted' && d.nativeRequestId===d.id;
+                    const status=d.errorText==='选择不发言' ? '未发言' : (DELIVERY_STATE_LABELS[d.state] ?? d.state);
+                    return (
+                      <span key={d.id} className="delivery-item">
+                        <span className={`del-chip ${d.state}`}
+                          title={d.errorText || (retryable ? '通知已发给 Antigravity，尚未收到回复。' : undefined)}>
+                          @{name} · {status}
+                        </span>
+                        {retryable && (
+                          <button type="button" className="retry-notice"
+                            title={`仅提醒 ${name} 读取这条消息。正常等待回复时无需点击。`}
+                            aria-label={`再次通知 ${name}`}
                             onClick={async () => {
-                              if (
-                                !window.confirm(
-                                  '确认原通知未被读取？将再次通知同一 Antigravity 会话，可能产生模型费用。',
-                                )
-                              )
-                                return;
+                              if (!window.confirm(
+                                `再次通知 ${name} 的 Antigravity 会话读取这条消息？\n仅在原通知未被读取时使用。不重复扣除群发言额度，可能产生模型费用。`,
+                              )) return;
                               try {
                                 await api.retryNotice(d.id, d.attemptCount);
                                 onMutated();
@@ -163,12 +166,12 @@ export function MessageTimeline({
                               }
                             }}
                           >
-                            {' '}
-                            · 再次通知
+                            再次通知
                           </button>
                         )}
-                    </span>
-                  ))}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
             </div>

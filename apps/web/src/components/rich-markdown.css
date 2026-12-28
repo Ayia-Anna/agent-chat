@@ -1,0 +1,21 @@
+.markdown .md-inline-math{white-space:normal;overflow-wrap:normal}
+.markdown .md-equation{display:block;max-width:100%;overflow:auto;white-space:normal;padding:.35em 0}
+.markdown .md-equation .katex-display{margin:0;padding:.35em 0;width:max-content;min-width:100%}
+.markdown .katex{font-size:1.13em}
+.markdown .md-diagram{margin:.8em 0;background:#191918;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.md-diagram figcaption,.diagram-dialog header{display:flex;align-items:center;gap:4px;padding:5px 10px;font-size:12px;background:var(--panel);color:var(--dim)}
+.md-diagram figcaption span,.diagram-dialog header strong{margin-right:auto}
+.md-diagram figcaption span:before{content:'';display:inline-block;width:7px;height:7px;border:1px solid var(--accent);transform:rotate(45deg);margin:0 9px 0 3px}
+.md-diagram figcaption button,.diagram-dialog header button{font-size:13px;padding:4px 9px;border-radius:4px}
+.md-diagram button:hover:not(:disabled){color:var(--accent);background:var(--shade)}
+.md-diagram .diagram-image{display:flex;width:100%;padding:14px;cursor:zoom-in}
+.md-diagram .diagram-image:hover:not(:disabled){background:#ffffff03}
+.md-diagram .diagram-image img{display:block;max-width:100%;max-height:min(62vh,640px);object-fit:contain}
+.markdown .md-diagram pre{margin:0;border:none}
+.diagram-dialog{padding:0;color:var(--fg);width:94vw;height:92dvh;border:1px solid var(--line);border-radius:8px;background:#191918;overflow:hidden}
+.diagram-dialog[open]{display:flex;flex-direction:column}
+.diagram-dialog::backdrop{background:#070706c9}
+.diagram-dialog header{padding:8px 12px;border-bottom:1px solid var(--line)}
+.diagram-dialog header button{min-width:34px;font-variant-numeric:tabular-nums}
+.diagram-scroll{flex:1;overflow:auto;padding:18px;display:flex}
+.diagram-scroll img{display:block;margin:auto;flex:none}

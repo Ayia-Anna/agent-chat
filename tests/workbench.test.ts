@@ -479,6 +479,50 @@ test('T07 T11 T12 expiry blocks MCP even before sweep, artifact scope rechecked 
   assert.equal(mcp.callTool('room_read',{bindingId:bindings[0].id,nativeSessionId:'a',deliveryId:delivery.id}).ok,false);
 });
 
+test('a peer can mention a configured Antigravity seat without inheriting owner tools or changing its model',async t=>{
+  const {store,db,scheduler,roomId,bindings,ids,adapters}=fixture(t);
+  const b=store.upsertBinding({...bindings[0],id:undefined,product:'antigravity',nativeSessionId:'relay-test',displayName:'氖基米'});
+  const seat=store.addMembersBatch(roomId,[{bindingId:b.id}])[0].member!;
+  db.prepare('INSERT INTO member_models VALUES (?,?,?)').run(seat.memberId,'gemini-4-neon','high');
+  async function ask(reply:string) {
+    adapters.codex.submit=async()=>({state:'candidate',immediateReplyText:reply});
+    const sent=scheduler.sendMessage({roomId,mode:'mention',inline:true,text:'@a 请核对',responderMemberIds:[ids[0]]});
+    assert.ok(sent.ok,sent.error);
+    await scheduler.drain();
+    return store.listMessages(roomId).at(-1)!;
+  }
+  const plain=await ask('仔细看了 `@氖基米` 的文档，等 `@你` 定夺。');
+  assert.deepEqual(plain.mentions,[]);
+  assert.equal(store.claimSidecar(),null);
+  const reply=await ask('@氖基米 请复核。@氖基米 --model=flash');
+  assert.deepEqual(reply.responders,[seat.memberId]);
+  const claim=store.claimSidecar()!;
+  assert.equal(claim.model,'gemini-4-neon-high');
+  assert.equal(claim.deliveryId,reply.deliveries![0].id);
+  assert.equal(store.claimSidecar(),null);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,9);
+  assert.equal(db.prepare('SELECT 1 FROM native_targets WHERE message_id=?').get(reply.id),undefined);
+});
+
+test('manager delegation and direct questions use the target Antigravity settings, including follow mode',async t=>{
+  const {store,db,scheduler,roomId,bindings,ids}=fixture(t);
+  const b=store.upsertBinding({...bindings[0],id:undefined,product:'antigravity',nativeSessionId:'delegation-test',displayName:'接收人'});
+  const seat=store.addMembersBatch(roomId,[{bindingId:b.id}])[0].member!;
+  db.prepare('INSERT INTO member_models VALUES (?,?,?)').run(seat.memberId,'gemini-4-neon','medium');
+  store.updateMember(roomId,ids[0],{isManager:true});
+  for (const [sender,expected] of [[ids[0],'gemini-4-neon-medium'],[ids[1],'gemini-4-neon-medium'],[ids[1],undefined]] as const) {
+    if (!expected) db.prepare('DELETE FROM member_models WHERE member_id=?').run(seat.memberId);
+    const sent=scheduler.sendMessage({roomId,mode:sender===ids[0]?'independent':'mention',fromMemberId:sender,managerOrder:sender===ids[0],
+      text:'请核对',responderMemberIds:[seat.memberId]});
+    assert.ok(sent.ok,sent.error);
+    await scheduler.drain();
+    const claim=store.claimSidecar()!;
+    assert.equal(claim.model,expected);
+    assert.ok(store.acknowledgeSidecar(claim.deliveryId,claim.receipt,true,0));
+    assert.ok(store.publishDeliveryReply(claim.deliveryId,'收到').ok);
+  }
+});
+
 test('T03 T08 same Antigravity conversation cannot take another notification while awaiting an answer',async t=>{
   const {store,scheduler,roomId,bindings}=fixture(t);
   const b=store.upsertBinding({...bindings[0],id:undefined,product:'antigravity',nativeSessionId:'native-session'});
@@ -741,7 +785,7 @@ for(const last of ['未点名的开发意见','<ac-pass/>','@a 请确认']){
     adapters.codex.submit=async input=>{
       const seat=input.recipientDisplayName;
       calls.push(seat);
-      assert.match(input.envelopeText,/正文明确写 @昵称/);
+      assert.match(input.envelopeText,/正文直接写 @昵称，不要用反引号包裹/);
       if(seat==='a'&&calls.length===1)return {state:'candidate',immediateReplyText:'@b @c 请提建议'};
       if(seat==='a'){
         assert.match(input.envelopeText,/第一条验收意见/);

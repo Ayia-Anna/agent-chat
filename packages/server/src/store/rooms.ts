@@ -1,6 +1,6 @@
 import type { RoomStore } from '../store.ts';
 import { projectFolderName, type RoomRecord } from '@agent-chat/shared';
-import { uid, nowIso } from './shared.ts';
+import { DEFAULT_ROOM_BUDGET, uid, nowIso } from './shared.ts';
 import { projectFolders } from '../project-folders.ts';
 // ==================== Rooms & Members ====================
 
@@ -197,7 +197,7 @@ export function createRoom(
 ): RoomRecord {
   const id = input.id ?? uid('room');
   const ts = nowIso();
-  const budget = input.budgetTotal ?? 4;
+  const budget = input.budgetTotal ?? DEFAULT_ROOM_BUDGET;
   return this.transaction(() => {
     const mode = input.mode ?? 'live';
     const project = projectName(this, mode, input.projectName.trim() || defaultProject);

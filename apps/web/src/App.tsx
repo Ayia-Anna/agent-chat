@@ -136,7 +136,7 @@ export function App() {
     if (!newRoomName.trim()||creating) return;
     const confirmUserNotification=workspaceMode==='live'&&!exclusive&&!isolateHosts&&
       templates.some(t=>roles.includes(t.id)&&t.product==='antigravity');
-    if(confirmUserNotification&&!confirm('房主点名 Antigravity 角色时，允许以用户身份发送桥接通知？'))return;
+    if(confirmUserNotification&&!confirm('房主或其他成员点名 Antigravity 角色时，允许以用户身份按该角色的模型和思考深度发送通知？'))return;
     lock(true);setCreationError('');
     try{
     const res = await api.createRoom({
@@ -145,7 +145,6 @@ export function App() {
       projectName: project,
       mode: workspaceMode,
       bindingIds: newRoomBindings,
-      budgetTotal: 4,
     });
     setShowNewRoomModal(false);
     setNewRoomName('');

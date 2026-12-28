@@ -1,8 +1,20 @@
-import { MentionEditor } from './MentionEditor';
+import {useEffect, useState} from 'react';
+import {MentionEditor, type Draft} from './MentionEditor';
 import { Icon } from './Icon';
 import { Markdown } from './DeferredMarkdown';
 import { DraftFiles } from './DraftFiles';
 import type { useChatDraft } from './useChatDraft';
+function LiveMarkdown({value,openMember}:{value:Draft;openMember:(id:string,x:number,y:number)=>void}) {
+  const [snapshot,setSnapshot]=useState(value);
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>setSnapshot(value),320);
+    return ()=>clearTimeout(timer);
+  },[value]);
+  return <div className="draft-live" aria-label="实时预览">
+    <Markdown text={snapshot.text} tokens={snapshot.tokens} openMember={openMember}/>
+  </div>;
+}
+
 export function ChatComposer({
   state,
   openMember,
@@ -51,6 +63,8 @@ export function ChatComposer({
     missing,
     requiredSlots,
   } = state;
+  const [live,setLive]=useState(true);
+  const richDraft=/(?:`{3,}|~{3,})\s*(?:mermaid|mmd|flowchart|graph|math|latex|tex)\b|\\[([]|\$\$|\$[^\s$][^$\n]*\$/i.test(draft);
   return (
     <div className="composer">
       {menuOpen && (
@@ -107,15 +121,18 @@ export function ChatComposer({
             </button>
           </span>
         )}
+        {!preview && richDraft && <button type="button" className="live-switch"
+          aria-pressed={live} onClick={()=>setLive(!live)}>实时预览</button>}
         <button className="md-switch" aria-pressed={preview} onClick={() => switchPreview(!preview)}>
           {preview ? '继续编辑' : 'Markdown 预览'}
         </button>
       </div>
 
+      {!preview && richDraft && live && <LiveMarkdown key={room?.id} value={value} openMember={openMember}/>}
       {preview && (
         <div
           className="md-preview"
-          style={{height:state.previewHeight}}
+          style={richDraft ? {height:'min(40vh,420px)',maxHeight:'none'} : {height:state.previewHeight}}
           ref={previewRef}
           tabIndex={0}
           aria-label="草稿预览"

@@ -1,6 +1,7 @@
 import {fileBytes} from '../file-store.ts';
 import { memberProfile, nativeRules } from '../profiles.ts';
 import type { ProductId } from '@agent-chat/shared';
+import { DEFAULT_ROOM_BUDGET } from '../store/shared.ts';
 import { newProjectName, projectVersion } from '../store/rooms.ts';
 import { roles, saveRole, planSeats } from '../role-templates.ts';
 import { dispatchPolicy,setDispatchPolicy } from '../dispatch.ts';
@@ -115,7 +116,7 @@ export async function workspaceRoute({
       sendJson(res, 400, { error: '群名称不能为空' });
       return;
     }
-    const budget = Number(body.budgetTotal ?? 4);
+    const budget = Number(body.budgetTotal ?? DEFAULT_ROOM_BUDGET);
     if (body.mode !== undefined && body.mode !== 'demo' && body.mode !== 'live')
       throw new RangeError('无效工作区');
     const ids = Array.isArray(body.bindingIds) ? body.bindingIds.map(String) : [];

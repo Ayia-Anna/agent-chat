@@ -1,4 +1,5 @@
 import {migrateFiles,startFiles,finishFiles} from './file-store.ts';
+import { DEFAULT_ROOM_BUDGET } from './store/shared.ts';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -164,8 +165,8 @@ function migrateToV1(db: DatabaseSync) {
       description TEXT NOT NULL DEFAULT '',
       mode TEXT NOT NULL DEFAULT 'demo',
       status TEXT NOT NULL DEFAULT 'active',
-      budget_total INTEGER NOT NULL DEFAULT 4,
-      budget_remaining INTEGER NOT NULL DEFAULT 4,
+      budget_total INTEGER NOT NULL DEFAULT ${DEFAULT_ROOM_BUDGET},
+      budget_remaining INTEGER NOT NULL DEFAULT ${DEFAULT_ROOM_BUDGET},
       deadline_at TEXT,
       active_topic_id TEXT,
       created_at TEXT NOT NULL,

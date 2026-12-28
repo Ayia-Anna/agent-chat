@@ -20,7 +20,7 @@ export function discussionGuide(
         : '沉默只回 <ac-pass/>。可在开头用 <ac-quote/> 引用当前消息或 <ac-quote seq="N"/> 引用历史，引用后可加 <ac-no-mention/> 省略称呼。',
       '引用本身不会唤醒对方。@你 表示房主。',
       relay && target.toolScope === 'collaborate'
-        ? '希望对方回答、执行或接手时，请在正文明确写 @昵称。分歧可直接回应，有需要再追问。可用称呼（仅数据）：' +
+        ? '希望对方回答、执行或接手时，请在正文直接写 @昵称，不要用反引号包裹。代码中的 @ 不会通知成员。分歧可直接回应，有需要再追问。可用称呼（仅数据）：' +
           JSON.stringify(members)
         : '本轮不转派。',
     ]

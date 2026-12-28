@@ -199,7 +199,7 @@ def verify(url):
         expect(page.get_by_text("确认增加",exact=True)).to_be_disabled()
         qty.fill("8")
         click("确认增加")
-        expect(page.locator(".room-budget b")).to_have_text("12")
+        expect(page.locator(".room-budget b")).to_have_text("28")
         quotes=page.locator(".quote-box")
         expect(quotes.first).to_be_visible()
         expect(quotes.first.locator(".quote-source")).to_have_text("#02 架构")
@@ -497,6 +497,7 @@ def verify(url):
         import base64
         image=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         expect(page.locator(".room-overview h1")).to_have_text("附件测试")
+        expect(page.locator(".room-budget span")).to_have_text("20 / 20 次")
         expect(page.locator(".rail-head .invite-inline")).to_be_visible()
         person=page.locator(".person button").first
         person.click()
@@ -641,8 +642,32 @@ def verify(url):
         paper.set_content("<h1>Sample</h1>")
         pdf=paper.pdf()
         paper.close()
+        rich_md=r"""
+```mermaid
+flowchart TD
+ UI["交互层\n导入选轨 · 进度监控"] <--> SCH["本地调度器"]
+ SCH --> W1 & W2 & W3 & W4
+ W1 & W2 & W3 & W4 --> DB[("SQLite 项目库")]
+```
+
+能量 $E=mc^2$ 和 \(a+b\)
+
+$$
+\int_0^1 x^2\,dx=\frac{1}{3}
+$$
+
+\[\sum_{i=1}^{n}i\]
+
+$$x^2+y^2=r^2$$
+"""
+        def verify_rich(root):
+            graph=root.locator(".diagram-image img")
+            expect(graph).to_be_visible()
+            assert graph.evaluate("async el=>{await el.decode();return el.naturalWidth>100&&el.naturalHeight>100}")
+            expect(root.locator(".katex")).to_have_count(5)
+            expect(root.locator(".katex-display")).to_have_count(3)
         previews={
-          "方案.md":"# 方案正文\n\n**加粗**".encode(),
+          "方案.md":("# 方案正文\n\n**加粗**\n"+rich_md).encode(),
           "字幕.csv":"时间,字幕\n00:01,第一句".encode(),
           "版面.html":b"<h1>HTML Content</h1><script>document.body.innerHTML='bad'</script>",
           "文档.docx":doc.getvalue(),"示例.pdf":pdf,"程序.exe":b"MZ"
@@ -659,7 +684,17 @@ def verify(url):
             expect(viewer).to_be_visible()
             if name.endswith(".md"):
                 expect(viewer.locator("h1")).to_have_text("方案正文")
-                viewer.get_by_text("源码",exact=True).click()
+                verify_rich(viewer)
+                viewer.locator(".diagram-image").click()
+                zoom=viewer.locator(".diagram-dialog[open]")
+                zoom.get_by_role("button",name="放大",exact=True).click()
+                expect(zoom).to_contain_text("125%")
+                page.keyboard.press("Escape")
+                expect(zoom).to_have_count(0)
+                expect(viewer).to_be_visible()
+                viewer.locator(".md-diagram figcaption").get_by_text("源码",exact=True).click()
+                expect(viewer.locator(".md-diagram pre")).to_contain_text("W1 & W2 & W3")
+                viewer.locator(".viewer-box>header").get_by_text("源码",exact=True).click()
                 expect(viewer.locator("code")).to_contain_text("**加粗**")
             if name.endswith(".csv"):
                 expect(viewer.locator("table")).to_contain_text("第一句")
@@ -672,6 +707,42 @@ def verify(url):
                 page.wait_for_function("document.querySelector('.attachment-viewer canvas')?.width>320")
             page.keyboard.press("Escape")
             expect(viewer).to_have_count(0)
+        chat.fill(rich_md)
+        verify_rich(page.locator(".draft-live"))
+        click("实时预览")
+        expect(page.locator(".draft-live")).to_have_count(0)
+        click("实时预览")
+        click("Markdown 预览")
+        verify_rich(page.locator(".md-preview"))
+        click("继续编辑")
+        expect(chat).to_have_text(rich_md)
+        chat.press("Control+Enter")
+        verify_rich(page.locator(".msg-text").filter(has_text="能量").last)
+        chat.fill(r"""```mermaid
+sequenceDiagram
+    A->>B: 消息
+```
+
+```mermaid
+invalid diagram
+```
+
+```math
+\frac{a}{b}
+```
+
+`$x$` 和 `\(a\)` 以及 `@你`
+
+$\includegraphics{https://example.invalid/tracker.png}$""")
+        draft_view=page.locator(".draft-live")
+        expect(draft_view.locator(".diagram-image img")).to_have_count(1)
+        assert draft_view.locator(".diagram-image img").evaluate("async el=>{await el.decode();return el.naturalWidth>0}")
+        expect(draft_view).to_contain_text("图表解析失败")
+        expect(draft_view.locator("pre")).to_contain_text("invalid diagram")
+        expect(draft_view.locator(".katex-display")).to_have_count(1)
+        expect(draft_view.locator("img")).to_have_count(2) # diagram and its zoom view only
+        expect(draft_view.locator("code").filter(has_text=r"\(a\)")).to_have_count(1)
+        expect(draft_view.locator("code").filter(has_text="@你")).to_have_attribute("title","代码中的 @ 只显示文字，不会通知成员。")
         md = "**粗体**\n\n|a|b|\n|---|---|\n|1|2|\n\n```js\nconst x = 1\n```\n\n![pic](https://example.org/img) [x](javascript:alert) <img src=x>"
         chat.fill(md)
         click("Markdown 预览")
@@ -914,11 +985,31 @@ def verify(url):
                 response=route.fetch()
                 data=response.json()
                 data["room"].update(mode="live",status="active",budgetRemaining=10)
+                if data["messages"]:
+                    data["messages"][-1]["deliveries"]=[
+                        dict(id="del_test",nativeRequestId="del_test",targetDisplayName="小安",targetProduct="antigravity",
+                             state="accepted",attemptCount=1),
+                        dict(id="del_other",nativeRequestId="del_other",targetDisplayName="小林",targetProduct="codex",
+                             state="published",attemptCount=1)]
                 route.fulfill(response=response,json=data)
         page.route("**/v1/rooms/room_demo_render/messages*",live_composer)
         page.on("dialog",lambda d:(dialogs.append(d.message),d.dismiss()))
         with page.expect_response(lambda r:"/room_demo_render/messages?" in r.url):
             page.locator(".room-row .room-item").filter(has_text="渲染管线优化").click()
+        retry=page.get_by_role("button",name="再次通知 小安")
+        expect(retry).to_be_visible()
+        expect(page.locator(".retry-notice")).to_have_count(1)
+        expect(retry).to_have_attribute("title","仅提醒 小安 读取这条消息。正常等待回复时无需点击。")
+        status=page.locator(".del-chip",has_text="小安")
+        expect(status).to_have_attribute("title","通知已发给 Antigravity，尚未收到回复。")
+        assert status.bounding_box()["x"]+status.bounding_box()["width"]<retry.bounding_box()["x"]
+        bounds=[el.bounding_box() for el in (status,retry,page.locator(".del-chip",has_text="小林"))]
+        assert len({b["y"] for b in bounds})==1 and all(b["height"]==24 for b in bounds),bounds
+        status.click()
+        assert not dialogs
+        retry.click()
+        assert len(dialogs)==1 and "小安" in dialogs[0] and "del_test" not in dialogs[0]
+        dialogs.clear()
         for shortcut in (False,True):
             chat.fill("")
             chat.press_sequentially("@")
