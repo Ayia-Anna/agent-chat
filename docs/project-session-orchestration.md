@@ -1,10 +1,10 @@
 # 项目文件夹、原生对话邀请与多 Agent 编排
 
-这份文档区分本次已实现的行为、各宿主的能力限制和实测范围。适用于 v0.3.0 和配套 Windows x64 安装包。
+这份文档区分本次已实现的行为、各宿主的能力限制和实测范围。适用于 v0.3.1 和配套 Windows x64 构建。
 
 ## 1. 使用流程
 
-1. 在左栏「项目」右侧点「＋」，填写项目名称。Windows 桌面版点「选择文件夹」，重复操作可以加入多个目录。也可以粘贴绝对路径，按 Enter 或点「添加」。浏览器版使用路径输入框。
+1. 在左栏「项目」右侧点「＋」。项目名称可留空，此时使用主目录的文件夹名。创建前切换主目录会更新默认名称，手动填写的名称保持不变。Windows 桌面版点「选择文件夹」，在资源管理器样式的窗口中输入地址或搜索目录。按住 Ctrl 或 Shift 可多选，也可以分次添加。也可以粘贴绝对路径，按 Enter 或点「添加」。浏览器版使用路径输入框。
 2. 第一个文件夹是主目录。可以将其他目录「设为主目录」，也可以点路径右边的「×」移除。自建项目至少保留一个文件夹。「默认项目」由系统管理。
 3. 在项目行的「… → 编辑文件夹」调整目录并保存。已有对话保留自己的项目、工作目录和历史。修改只影响下一次创建的对话。
 4. 在项目下建群，或把群移动到该项目。右栏点「邀请成员 → 新建对话」，展开源文件夹确认工作范围，选择 Agent、模型、推理强度，可选填对话名称，再点「创建并加入本群」。
@@ -25,13 +25,13 @@
 | OpenCode v2 | 优先使用 scratch。宿主关闭该能力或旧版不支持时使用内部目录 | 一个目录。由宿主解析并创建或复用，核对规范目录和项目 ID | 从 `/api/model` 读取可用模型和 variant，随创建请求写入并检查返回值 |
 | DeepSeek Harness | 内部目录 | 一个目录。ACP 用 `cwd` 确定会话所属工作区 | 从空对话的分组配置中读取模型，切换后重新读取当前模型支持的推理强度 |
 | Kimi Code | 内部目录 | 一个目录。依赖 ACP v1 可持久化且可恢复的会话 | 读取宿主公布的标准配置。若明确返回当前模型为空，需选择或配置模型 |
-| Antigravity | 已连接 ConversationService 时可创建空闲的无项目对话 | 当前接口无法可靠枚举和创建具有完整根目录集合的项目，界面会说明原因 | 复用本地模型预设、已观察到的模型及自定义配置。具体可用性由宿主决定 |
+| Antigravity | 已连接 ConversationService 时可创建空闲的无项目对话 | 一个或多个本地目录，完整集合相同则复用，否则创建项目后新建对话。需启用桥接插件 | 复用本地模型预设、已观察到的模型及自定义配置。具体可用性由宿主决定 |
 | 演示区 | 本地模拟 | 支持多目录模拟，允许虚拟绝对路径 | 本地模拟模型及 low、medium、high，不访问真实连接器 |
 
 **边界条件**
 
 - 默认内部目录为 Windows 的 `%LOCALAPPDATA%\AgentChat\DefaultWorkspace`，缺少该环境变量时使用 `~/.local/share/AgentChat/DefaultWorkspace`。各默认群可能共用这个目录。不要把它当作群之间的文件隔离边界。
-- 多根项目使用 Codex。单目录连接器遇到多根时会在创建之前停止。OpenCode 若将 Git 子目录归入父仓库，或另一份克隆和所选目录共享项目 ID 且规范目录不同，也会停止。此时选对应项目根目录或使用支持完整集合的连接器。
+- 多根项目使用 Codex 或 Antigravity。单目录连接器遇到多根时会在创建之前停止。OpenCode 若将 Git 子目录归入父仓库，或另一份克隆和所选目录共享项目 ID 且规范目录不同，也会停止。此时选对应项目根目录或使用支持完整集合的连接器。
 - Codex 需要支持 `project/list`、`project/create`、`project/read` 和 `runtimeWorkspaceRoots` 的 App Server。新建还需要 `account/read` 返回可核对的用户标识。仅返回登录类型的 API Key 模式无法确认首轮归属，可改用 ChatGPT 登录或邀请已有会话。
 - 对话名称最多 48 个字符。未填写时使用产品名和「新对话」。ACP 的名称保存在工作台，原生端可能显示自己的标题。重名成员沿用现有的会话尾号区分规则。
 - 旧测试项目未配置目录时不推断仓库，不修改本机旧数据。若要继续使用其中一个，可手动编辑文件夹或重新建项目。删除项目和移除目录均不会删除磁盘上的源文件，也不会删除原生项目和会话。
@@ -46,15 +46,24 @@
 
 | Chat 项目根目录 | Agent 已有项目 | 处理结果 |
 | --- | --- | --- |
-| `[A, B]` | 名称不同，目录为 `[B, A]` | 复用该项目，新对话从 A 启动 |
-| `[A, B]` | 同名项目仅含 A，另一项目含 A、B、C | 两者均不匹配。Codex 新建含 A、B 的项目 |
+| `[A, B]` | 名称不同，目录为 `[B, A]` | 复用该项目。工作台记录 A 为主目录，Antigravity 保留原生项目目录顺序 |
+| `[A, B]` | 同名项目仅含 A，另一项目含 A、B、C | 两者均不匹配。Codex 或 Antigravity 新建含 A、B 的项目 |
 | `[A]` | 目录为 A 的父级或子级 | 不复用。宿主无法精确区分时提示原因 |
 | `[A, A]` | 目录为 A | 保存时去重为 `[A]` |
 | 默认项目 | 有同名原生项目 | 跳过同名查找，使用无项目或内部目录 |
 
 Codex 按宿主列表顺序取第一个完整匹配。新建时传入随机幂等键，检查返回的全部根目录。相同账号、相同目录集合的并发邀请共用进行中的项目查找，每次独立邀请都创建新线程。该协调范围为单个服务进程，不涵盖其他独立客户端同时创建的情况。
 
-### 3.2 创建与后续投递
+### 3.2 Antigravity 本地项目
+
+Antigravity 的[项目说明](https://antigravity.google/docs/projects/)支持单个或多个文件夹。以下调用来自 Windows 桌面端 2.43.1 的本机验证，依赖该版本的本地接口。从 Agent Chat v0.3.1 起支持自建项目，v0.3.0 仅支持默认项目。
+
+1. [项目适配器](../packages/server/src/adapters/antigravity-projects.ts) 通过已连接的本机服务调用 `ListProjects`，仅列出本地项目。按每批 50 个 ID 调用 `ReadProjects`，在宿主列表顺序中选择首个完整匹配。普通文件夹从 `folderUri` 读取，Git 仓库从 `gitFolder.folderUri` 读取。遇到远程资源、已归档项目、工作区占位项或多余目录时不会复用。批量读取缺项则停止。
+2. 没有匹配项时生成新项目 ID，用工作台项目名和所有源文件夹调用 `CreateProject`。Git 仓库根目录按 `.git` 文件或文件夹识别。创建请求不指定工具权限。并发邀请共享同一宿主、同一目录集合的查找与创建，各自新建对话。
+3. `ReadProject` 回读完整目录后，`CreateConversation` 携带项目 ID，不发送首条消息。对话回执先落库，再按 ID 调用 `GetConversation` 验证根对话、项目和空闲状态。默认项目跳过项目读写，按原来的无项目流程处理。
+4. `antigravity_session_projects` 按绑定持久化原生项目 ID 与目录快照。恢复待确认的邀请和每次投递前重新检查项目及对话。发现项目移动、目录变化、环境不符或宿主不可用时停止投递。工作台编辑目录不会改动已存在的原生项目。Antigravity 管理实际工作目录，复用时不重排其目录。
+
+### 3.3 创建与后续投递
 
 ```mermaid
 sequenceDiagram
@@ -67,8 +76,8 @@ sequenceDiagram
     S-->>U: 模型、推理强度、能力说明
     U->>S: 提交请求编号、项目快照和选择
     S->>DB: 预留本次邀请
-    alt Codex 自建项目
-        S->>A: 按页查找完整目录集合
+    alt Codex 或 Antigravity 自建项目
+        S->>A: 查找完整目录集合
         opt 无匹配
             S->>A: 创建并核对原生项目
         end
@@ -96,7 +105,7 @@ Codex 空对话在首条消息前可能不出现在 `thread/list` 中。工作�
 
 | 职责 | 入口 | 关键行为 |
 | --- | --- | --- |
-| Windows 桌面桥 | [Desktop.cs](../apps/desktop/Desktop.cs) | 只接受工作台来源，退出 WebView 消息回调后启动系统文件夹选择器，取消不改变列表 |
+| Windows 桌面桥 | [Desktop.cs](../apps/desktop/Desktop.cs) | 只接受工作台来源，退出 WebView 消息回调后启动[系统文件夹选择器](../apps/desktop/ProjectFolderPicker.cs)，取消不改变列表 |
 | 项目导航 | [Projects.tsx](../apps/web/src/components/Projects.tsx)、[ProjectFolders.tsx](../apps/web/src/components/ProjectFolders.tsx) | 创建与编辑共用对话框，管理目录顺序、重复路径与保存失败 |
 | 邀请交互 | [Rails.tsx](../apps/web/src/components/Rails.tsx)、[NewSessionForm.tsx](../apps/web/src/components/NewSessionForm.tsx) | 切换 Agent 清空旧选择，取消过期的加载请求，配置 ACP 时固定对话身份 |
 | 项目数据 | [db.ts](../packages/server/src/db.ts)、[rooms.ts](../packages/server/src/store/rooms.ts)、[project-folders.ts](../packages/server/src/project-folders.ts) | 保存路径，区分默认与自建项目，按真实或演示工作区校验 |
@@ -110,7 +119,7 @@ Codex 空对话在首条消息前可能不出现在 `thread/list` 中。工作�
 
 | 请求 | 约定 |
 | --- | --- |
-| `POST /v1/projects` | `mode`、`name` 和至少一个 `folders`，返回规范化后的列表、稳定的 `projectId` 和 `revision`。同名返回 409 |
+| `POST /v1/projects` | `mode` 和至少一个 `folders`，`name` 留空使用主目录名，返回规范化后的列表、稳定的 `projectId` 和 `revision`。同名返回 409 |
 | `PATCH /v1/projects` | 携带 `mode`、`name`、`projectId`、`revision` 和完整新 `folders`。重命名、置顶和 DELETE 同样检查版本，冲突返回 409 |
 | `GET /v1/rooms?mode=live` | `projectFolders` 按项目名索引，默认项目为 `[]`。`projectVersions` 给出对应的项目 ID 和修订号 |
 | `POST /v1/rooms` | 指定已存在的 `projectName`。省略或空白时使用默认项目，未知项目名会被拒绝 |
@@ -174,7 +183,7 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 
 - `GET /v1/rooms/{id}/invites` 查询未完成记录。`POST` 提交 `{id,action}`，操作为 `resume` 或 `abandon`。只能使用服务器保存的原生 ID。放弃保留已占用的请求编号，不删除原生项目或对话。
 - Codex 在拿到线程后、设置名称前记录回执。恢复会核对账号摘要、项目、主目录、空轮次和队列。OpenCode 在发出创建请求前保存客户端生成的编号，恢复时 GET 核对目录、项目、模型、历史和收件箱。
-- ACP 先从 `session/list` 核对 ID 和目录，再恢复已有会话读取配置。恢复不调用 `session/new`、不设置模型、不发消息。若宿主未列出该会话或目录，自动绑定会停止。Antigravity 仅核对宿主列表中可见的空闲、无项目对话。部分宿主无法提供完整历史或账号证明。
+- ACP 先从 `session/list` 核对 ID 和目录，再恢复已有会话读取配置。恢复不调用 `session/new`、不设置模型、不发消息。若宿主未列出该会话或目录，自动绑定会停止。Antigravity 按原生会话编号核对空闲状态及项目快照。部分宿主无法提供完整历史或账号证明。
 - 丢失回执且缺少编号时只能在宿主检查或放弃。项目、账号或连接无法核对时不会继续绑定。手动开启另一笔邀请会使用新编号，因此应先处理未完成记录。删除整个群会级联删除本地邀请记录。
 - [恢复测试](../tests/session-invites.test.ts) 在回执写入后中断，再关闭并重开磁盘数据库。并发恢复只加入一次，核对失败和放弃都不会生成新会话。
 
@@ -184,7 +193,7 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 
 #### 3. 固定版本验收
 
-[验收入口](../tests/connector-acceptance.mjs) 核对 Codex CLI `0.180.0-alpha.5.1` 和 OpenCode `2.5.1`。版本缺失或不符会报错，不会套用旧版本结论。协议测试覆盖账号变化、登录过期、模型撤销、项目变化和重启。Chrome 用 WebView 消息模拟选择器取消。验收报告分别列出空会话、首次真实回复和多轮恢复。第 6 节记录本次环境。
+[验收入口](../tests/connector-acceptance.mjs) 核对 Codex CLI `0.180.0-alpha.5.1` 和 OpenCode `2.5.1`。版本缺失或不符会报错，不会套用旧版本结论。协议测试覆盖账号变化、登录过期、模型撤销、项目变化和重启。Chrome 用 WebView 消息验证多选、取消、去重与旧版单路径回执。验收报告分别列出空会话、首次真实回复和多轮恢复。第 6 节记录本次环境。
 
 #### 4. 连接器扩展
 
@@ -228,7 +237,7 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 
 本次在 Windows 上为每个 Agent 单独建一个临时测试群，使用真实账号和原生会话。每个群的房主先点名新成员，要求它只回复一个随机码。收到回复后，测试关闭工作台数据库及监听服务，启动全新 Node 进程，重新打开数据库并执行启动恢复。第二轮只要求回忆上次的码并追加 `-OK`。脚本关闭群聊历史，检查第二次发送的正文不含原码，并检查原生会话标识没有变化。
 
-五个通过的组合共得到 10 条已发布的回复。[脱敏验收记录](live-session-acceptance.json) 从各群的独立测试数据库核对生成，其中 `turnToReplyMs` 是每轮从创建投递到发布的毫秒数，包含等待时间，仅代表本次运行。逐条核对了投递编号、正文和数量，每次点名只发布一条。此次重启覆盖 Agent Chat 服务进程，ACP 会为每次请求启动独立子进程。OpenCode 服务和 Antigravity 桌面端保持在线。没有重启 Windows，也没有在推理中途强制终止服务。
+首轮五个通过的组合共得到 10 条已发布的回复。[脱敏验收记录](live-session-acceptance.json) 从各群的独立测试数据库核对生成，其中 `turnToReplyMs` 是每轮从创建投递到发布的毫秒数，包含等待时间，仅代表本次运行。逐条核对了投递编号、正文和数量，每次点名只发布一条。此次重启覆盖 Agent Chat 服务进程，ACP 会为每次请求启动独立子进程。OpenCode 服务和 Antigravity 桌面端保持在线。没有重启 Windows，也没有在推理中途强制终止服务。
 
 | 原生客户端 | 测试项目和模型 | 创建并入群 | 首轮 | 重启后回忆 |
 | --- | --- | --- | --- | --- |
@@ -238,6 +247,12 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 | Kimi Code 2.11.1 | 单目录，ACP，方舟 `ark-code-latest` | 通过 | 通过 | 通过 |
 | Antigravity 2.43.1 | 默认项目，指定 `flash`，Sidecar 通知和 MCP 回传 | 通过 | 通过 | 通过 |
 | Kimi Code 2.11.1 官方服务 | 单目录，Kimi Code 登录，账号默认模型 | 通过 | HTTP 403，验证模型访问被拒时的提示 | 首轮被拒，未执行 |
+
+**Antigravity 项目功能复测**
+
+默认、单目录、双目录各在独立群内完成一次新建和两轮真实回复。双目录用例把一个随机码拆成两段，分别保存在两个临时目录的 `project-proof.txt` 中，首轮请求不包含随机码。成员读取两份文件并按顺序拼接正确，服务进程重启后再次正确回忆。另用带中文、空格、`#` 的普通目录与 Git 仓库，反转顺序、更换工作台项目名称后仍复用同一原生项目，产生独立对话，原生项目数量未增加。新增数据在验收 JSON 的 `antigravityProjects` 中。
+
+首个双目录用例已经发布两轮回复，但退出时仍有宿主连接，脚本判定超时。后续复测正常退出。服务关闭时先等待活跃响应结束，再清理空闲连接。
 
 **测试环境与账号范围**
 
@@ -249,14 +264,14 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 
 **本次修复**
 
-1. Antigravity 会将无项目对话标记为 `outside-of-project`。创建和恢复识别这个标记，同时拒绝有项目或上级会话的回执。Windows 桌面服务按安装路径、进程号和环回监听端口核实唯一的宿主。没有匹配项时仍可通过原有配对方式连接。
+1. Antigravity 会将无项目对话标记为 `outside-of-project`。默认项目识别这个标记。自建项目要求项目编号一致，子会话不能用于新建邀请。Windows 桌面服务按安装路径、进程号和环回监听端口核实唯一的宿主。没有匹配项时仍可通过原有配对方式连接。
 2. 只排队通知有时无法唤醒 Antigravity。新建邀请和角色模板建群会请求房主确认。房主点名时通过 Sidecar 以用户身份发送桥接通知，未选模型时用 `flash`，正文由插件领取。自动转发仍遵守以用户身份发言的限制。宿主可能在 `room_reply` 后仍显示忙碌，下一轮最多等约 12 秒并复查取消状态，期间不重复发送通知。
 3. Windows 上的 DSH 通过 npm 安装时，连接器定位官方 `@deepseek-ai/dsh/lib/bin.js` 再交给 Node 执行。桌面打包将运行时更新到 24.24.0。用打包所用的 Node 和 npm 的 `dsh.cmd` 入口复测，成功恢复同一测试会话和模型。ACP 若报告模型为空，加入群聊和恢复邀请时会要求先配置模型。登录、订阅和模型配置拒绝给出固定提示，不回显服务端错误正文。已有部分输出或工具活动的失败继续按不确定状态处理。
 4. [真机测试脚本](../tests/session-live.mjs) 只有收到 `--live` 才会运行，要求精确版本并保留隔离测试目录。测试会调用真实推理服务，可能消耗额度。
 
 ### 6.2 隔离测试与复现
 
-本次通过 147 项 Node 测试、两套 TypeScript 检查、Vite 构建、Chrome 端到端和 Windows 隔离安装维护测试。[隔离验收记录](connector-acceptance.json) 对应不调用模型的脚本。其中的 `not run` 仅描述该脚本，真实模型结果见上表。
+本次通过 151 项 Node 测试、两套 TypeScript 检查、Vite 构建、Chrome 端到端和 Windows 隔离安装维护测试。[隔离验收记录](connector-acceptance.json) 对应不调用模型的脚本。其中的 `not run` 仅描述该脚本，真实模型结果见上表。
 
 | 验证范围 | 本次证据 | 尚未覆盖 |
 | --- | --- | --- |
@@ -264,7 +279,7 @@ Agent Chat 负责跨产品的项目选择、会话身份、群内路由、权限
 | Codex | [协议测试](../tests/codex-projects.test.ts)、[本机隔离测试](../tests/codex-projects-isolated.mjs)。真实 App Server 验证同目录不同顺序复用、无项目、新建后重启恢复、零轮次 | 隔离脚本模拟账号身份，个人账号另做真机验证 |
 | OpenCode | [HTTP 协议测试](../tests/opencode-create.test.ts)、[隔离服务](../tests/opencode-isolated.py)。本机 2.5.1 验证同目录复用、默认目录和空历史 | 2.6.7 scratch 仅做协议模拟 |
 | DSH 和 Kimi | [ACP 进程测试](../tests/acp-create.test.ts)、服务端两步邀请测试 | DeepSeek 官方推理服务、Kimi 官方服务成功推理 |
-| Antigravity | 本地 HTTP 模拟验证不发 prompt、不带项目 ID，拒绝错误的项目回执 | 自建项目的原生项目管理 |
+| Antigravity | [项目测试](../tests/antigravity-projects.test.ts) 覆盖精确匹配、并发复用、拒绝不完整列表、恢复与目录变更 | 远程资源、独立工作树与其他宿主版本 |
 | Windows | 配套桌面壳和服务打包，隔离安装、维护、回滚、卸载、隐藏窗口与托盘测试 | Windows Authenticode 代码签名 |
 
 在仓库根目录运行。前两项只依赖工作区里的 Node 和 TypeScript。Chrome 测试另需 Python、Playwright 与 Chrome。原生隔离脚本依赖本机安装的对应产品。
@@ -280,10 +295,10 @@ python -X utf8 tests/startup.py
 
 如需对比两个前端构建，可在 `tests/startup.py` 后追加两个 dist 目录的绝对路径。旧版基准是实施本节七项改进前的构建。
 
-真机验收使用 `node tests/session-live.mjs --live <产品ID> <程序绝对路径> "<完整版本输出>" <目录个数>`。产品可选 `codex`、`opencode`、`deepseek-harness`、`kimi-code`、`antigravity`。0 表示默认项目，1 表示单目录，2 仅用于 Codex。可用 `AC_TEST_MODEL` 与 `AC_TEST_EFFORT` 指定能力列表中的实际值。先在各自宿主完成账号和提供商配置。
+真机验收使用 `node tests/session-live.mjs --live <产品ID> <程序绝对路径> "<完整版本输出>" <目录个数>`。产品可选 `codex`、`opencode`、`deepseek-harness`、`kimi-code`、`antigravity`。0 表示默认项目，1 表示单目录，2 用于 Codex 或 Antigravity。可用 `AC_TEST_MODEL` 与 `AC_TEST_EFFORT` 指定能力列表中的实际值。先在各自宿主完成账号和提供商配置。
 
 - OpenCode 使用 `AC_TEST_LOCAL_PAIR=1` 读取本机已有配对。也可用 `AC_TEST_ENDPOINT` 指定独立的 127.0.0.1 HTTP 源，在进程环境中提供 `AC_TEST_AUTH` 认证头。请勿把凭据写进脚本、命令历史或报告。
 - DSH 可传 npm 包中 `lib/bin.js` 的绝对路径。Kimi 传 `kimi.exe`。
-- Antigravity 传 `language_server.exe` 的绝对路径、运行中宿主的版本和 0。需要已启用的 Sidecar、Hook、MCP、已有本地服务配置和空闲的 43120 端口。运行此项会以用户身份向新建测试对话发送两轮桥接通知。
+- Antigravity 传 `language_server.exe` 的绝对路径、运行中宿主的版本和目录个数。需要已启用的 Sidecar、Hook、MCP、已有本地服务配置和空闲的 43120 端口。运行此项会以用户身份向新建测试对话发送两轮桥接通知。将最后的目录个数设为 1 或 2 可测试自建项目。双目录另设 `AC_TEST_PROJECT_FILES=1` 可验证实际读取两个目录的临时文件。
 
 Windows 桌面打包使用 `pwsh -NoProfile -File apps/desktop/build.ps1`，打包后运行 `python -X utf8 tests/desktop-smoke.py`。构建会写入 `dist/windows`。更新包由维护工具验签。安装器未做 Windows Authenticode 代码签名。

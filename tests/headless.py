@@ -402,20 +402,48 @@ def verify(url):
           window.chrome.webview={
             addEventListener:(_,cb)=>listeners.add(cb), removeEventListener:(_,cb)=>listeners.delete(cb),
             postMessage:cmd=>{
-              const data=cmd==='folders:probe'?{type:'folders:available'}:{type:'folders:result',path:null};
+              const data=cmd==='folders:probe'?{type:'folders:available'}:{type:'folders:result',...window.pickResult};
               if(cmd==='folders:pick') window.picked=true;
               for (const cb of listeners) cb({data});
             }
           };
         }""")
+        page.evaluate("window.pickResult={paths:[]}")
         page.get_by_title("新增项目").click()
         folder_editor.get_by_placeholder("项目名称").fill("取消选择")
         folder_editor.locator(".choose-folder").click()
         assert page.evaluate("window.picked")
         expect(folder_editor.get_by_role("button",name="创建项目",exact=True)).to_be_disabled()
         expect(folder_editor.locator("li")).to_have_count(0)
-        folder_editor.get_by_role("button",name="取消").click()
+        first, second = r"C:\demo\甲 项目", r"C:\demo\乙 项目"
+        def pick_result(result, expected):
+            page.evaluate("result=>window.pickResult=result", result)
+            folder_editor.locator(".choose-folder").click()
+            expect(folder_editor.locator("li span[title]")).to_have_text(expected)
+            expect(folder_editor.locator("li").first).to_contain_text("主目录")
+        pick_result({"paths":[first,second]}, [first,second])
+        pick_result({"paths":[]}, [first,second])
+        pick_result({"paths":[second,first]}, [first,second])
+        pick_result({"path":r"C:\demo\旧版"}, [first,second,r"C:\demo\旧版"])
+        name_field=folder_editor.locator(".project-name input")
+        expect(name_field).to_have_value("取消选择")
+        name_field.fill("")
+        expect(name_field).to_have_attribute("placeholder","甲 项目")
+        folder_editor.get_by_role("button",name="设为主目录 "+second,exact=True).click()
+        expect(name_field).to_have_attribute("placeholder","乙 项目")
+        name_field.fill("自定义项目名")
+        folder_editor.get_by_role("button",name="移除 "+second,exact=True).click()
+        expect(name_field).to_have_value("自定义项目名")
+        name_field.fill("")
+        expect(name_field).to_have_attribute("placeholder","甲 项目")
+        folder_editor.get_by_role("button",name="创建项目",exact=True).click()
+        expect(page.get_by_title("项目「甲 项目」更多操作")).to_be_visible()
         page.evaluate("delete window.chrome.webview")
+        page.get_by_title("新增项目").click()
+        folder_editor.get_by_label("文件夹绝对路径",exact=True).fill('"C:\\demo\\手动目录\\"')
+        expect(name_field).to_have_attribute("placeholder","手动目录")
+        folder_editor.get_by_role("button",name="创建项目",exact=True).click()
+        expect(page.get_by_title("项目「手动目录」更多操作")).to_be_visible()
         def add_folder(path):
             folder_editor.get_by_label("文件夹绝对路径",exact=True).fill(path)
             folder_editor.get_by_role("button",name="添加",exact=True).click()

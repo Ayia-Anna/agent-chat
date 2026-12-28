@@ -8,6 +8,7 @@ import type {
 
 export interface DiscoveredSession {
   openProjectId?:string;
+  antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
   codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   nativeSessionId: string;
   nativeTitle: string;
@@ -23,6 +24,7 @@ export interface DiscoveredSession {
 }
 
 export interface SubmitDeliveryInput {
+  antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
   codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   customBinaryPath?: string | null;
   deliveryId: string;

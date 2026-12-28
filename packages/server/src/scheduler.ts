@@ -446,9 +446,15 @@ export class RoomScheduler {
       const created = binding.product === 'codex' && !binding.isDemo
         ? this.store.db.prepare('SELECT * FROM codex_session_projects WHERE binding_id=?').get(binding.id)
         : undefined;
+      const agProject=binding.product==='antigravity' && !binding.isDemo
+        ? this.store.db.prepare('SELECT project_id,roots FROM antigravity_session_projects WHERE binding_id=?').get(binding.id)
+        : undefined;
       const finish=timer(this.store,'delivery',binding.product);
       const res = await adapter.submit({
         customBinaryPath: this.store.getConnectorConfig(binding.product, binding.isDemo)?.customBinaryPath,
+        antigravityProject:agProject ? {
+          projectId:agProject.project_id as string|null,roots:JSON.parse(String(agProject.roots)),
+        } : undefined,
         codexProject: created ? {
           projectId: created.project_id as string | null,
           roots: JSON.parse(String(created.roots)),

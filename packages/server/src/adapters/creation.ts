@@ -79,15 +79,16 @@ export function sessionCreator(store:RoomStore, a:AdapterRegistry, product:Produ
     }),
     antigravity:()=>({
       overrideFirstTurn:true,
-      capabilities:{...directory,userNotification:true,maxRoots:0,projectStrategy:'unassigned',recovery:'list'},
-      detail:'创建无项目对话。由房主点名时，以用户身份发送桥接通知。默认使用 flash，需启用桥接插件。',
+      capabilities:{...directory,userNotification:true,maxRoots:null,projectStrategy:folders.length?'exact':'unassigned'},
+      detail:(folders.length?'按全部源文件夹匹配 Antigravity 本地项目，找不到时自动创建。':'创建无项目对话。')+
+        '由房主点名时，以用户身份发送桥接通知。默认使用 flash，需启用桥接插件。',
       models:async()=>{
         if (!await a.antigravity.canCreate()) throw new RangeError('未连接 Antigravity 会话服务，请从宿主启动服务或邀请已有对话');
         return antigravityModels(store);
       },
-      create:input=>a.antigravity.createSession({...input,folders}),
-      verify:async (id,receipt)=>receipt && (await a.antigravity.discover(undefined,true))
-        .some(s=>s.nativeSessionId===id && !s.projectPath && s.onlineState!=='waiting_human') ? receipt : undefined,
+      create:input=>a.antigravity.createSession({...input,folders,projectName}),
+      verify:async (id,receipt)=>receipt?.nativeSessionId===id &&
+        await a.antigravity.verifyCreated(receipt,folders) ? receipt : undefined,
     }),
   };
   const creator=creators[product]?.();

@@ -111,5 +111,67 @@
       "firstRealTurn": "access denied (HTTP 403)",
       "multiTurnResume": "not run"
     }
+  ],
+  "antigravityProjects": [
+    {
+      "version": "2.43.1",
+      "roots": 0,
+      "model": "flash",
+      "session": {
+        "model": "gemini-4-hydrogen-tiered",
+        "effort": "high"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "proof": "code in first message",
+      "turnToReplyMs": [
+        14553,
+        13888
+      ]
+    },
+    {
+      "version": "2.43.1",
+      "roots": 1,
+      "model": "flash",
+      "session": {
+        "model": "gemini-4-hydrogen-tiered",
+        "effort": "high"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "proof": "code in first message",
+      "turnToReplyMs": [
+        11857,
+        10851
+      ]
+    },
+    {
+      "version": "2.43.1",
+      "roots": 2,
+      "model": "flash",
+      "session": {
+        "model": "gemini-4-hydrogen-tiered",
+        "effort": "high"
+      },
+      "empty": "pass",
+      "firstRealTurn": "pass",
+      "multiTurnResume": "pass",
+      "published": 2,
+      "sameNativeSession": true,
+      "recallCodeIncludedInSecondRequest": false,
+      "proof": "one fragment read from each project root",
+      "turnToReplyMs": [
+        13893,
+        12144
+      ]
+    }
   ]
 }

@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as folder:
     # Do not create a visible window, tray icon, dialog or real shortcut.
     csc=pathlib.Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     def compile_test(src,body,extra):
-        more=['InstallLayout.cs','InstallDialog.cs'] if src=='Setup.cs' else ['TrayMenu.cs']
+        more=['InstallLayout.cs','InstallDialog.cs'] if src=='Setup.cs' else ['TrayMenu.cs','ProjectFolderPicker.cs']
         inputs=[]
         for unit in [src,*more]:
             text=(root/'apps/desktop'/unit).read_text(encoding='utf8')

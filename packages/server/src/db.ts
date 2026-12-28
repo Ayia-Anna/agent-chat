@@ -53,6 +53,10 @@ export function initSchema(db: DatabaseSync): void {
       fingerprint TEXT NOT NULL, state TEXT NOT NULL, native_id TEXT,
       member_id TEXT, selection TEXT, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS antigravity_session_projects (
+      binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
+      project_id TEXT, roots TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS codex_session_projects (
       binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
       project_id TEXT, roots TEXT NOT NULL, account_key TEXT NOT NULL

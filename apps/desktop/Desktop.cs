@@ -133,16 +133,16 @@ class Desktop:Form {
         }
     }
     void PickProjectFolder(){
-        string path=null,error=null;
+        string[] paths=null;
+        string error=null;
         try{
             if(closing||browser.Source==null||!IsWorkbench(Url,browser.Source.AbsoluteUri))return;
-            using(var picker=new FolderBrowserDialog{Description="选择项目源文件夹",ShowNewFolderButton=true}){
-                if(picker.ShowDialog(this)==DialogResult.OK)path=picker.SelectedPath;
-            }
+            // The Shell uses the owning Agent Chat window's icon in its title bar.
+            paths=ProjectFolderPicker.Show(Handle);
         }catch(Exception){error="无法打开文件夹选择器，请输入绝对路径。";}
         finally{pickingFolder=false;}
         if(!closing&&!browser.IsDisposed&&browser.CoreWebView2!=null&&browser.Source!=null&&IsWorkbench(Url,browser.Source.AbsoluteUri))
-            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:result",path,error}));
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:result",paths,error}));
     }
     void Notice(string text){tray.ShowBalloonTip(4000,"Agent Chat",text,ToolTipIcon.Info);}
     static Uri UpdateAddress(string input){

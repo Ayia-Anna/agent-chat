@@ -1,7 +1,7 @@
 import {fileBytes} from '../file-store.ts';
 import { memberProfile, nativeRules } from '../profiles.ts';
 import type { ProductId } from '@agent-chat/shared';
-import { projectVersion } from '../store/rooms.ts';
+import { newProjectName, projectVersion } from '../store/rooms.ts';
 import { roles, saveRole, planSeats } from '../role-templates.ts';
 import { dispatchPolicy,setDispatchPolicy } from '../dispatch.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -47,7 +47,7 @@ export async function workspaceRoute({
   }
   if (pathname === '/v1/projects' && method === 'POST') {
     const body = await readJsonBody(req);
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const name = newProjectName(body.name, body.folders);
     const mode = body.mode;
     if (mode !== 'demo' && mode !== 'live') throw new RangeError('无效工作区');
     if (!store.createProject(mode, name, body.folders)) {

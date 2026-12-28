@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { projectFolderName } from '@agent-chat/shared/paths';
 import { Icon } from './Icon';
 import './project-folders.css';
 
@@ -36,7 +37,11 @@ export function ProjectFolders({ project, folders, busy, error, cancel, save }: 
   const path = input.trim().replace(/^"(.*)"$/, '$1');
   const duplicate = paths.includes(path);
   const disabled = busy || picking;
-  const canSave = !disabled && !!name.trim() && (paths.length > 0 || !!path) && !duplicate;
+  const suggestedName = projectFolderName(paths[0] ?? path);
+  const projectName = name.trim() || suggestedName;
+  const nameError = !name.trim() && (suggestedName.length > 48 || suggestedName === '默认项目')
+    ? '主目录名过长或为保留名称，请填写其他项目名称。' : '';
+  const canSave = !disabled && !!projectName && !nameError && (paths.length > 0 || !!path) && !duplicate;
 
   useLayoutEffect(() => {
     const el = dialog.current!;
@@ -53,7 +58,10 @@ export function ProjectFolders({ project, folders, busy, error, cancel, save }: 
       if (data?.type === 'folders:result') {
         setPicking(false);
         if (data.error) setPickError(data.error);
-        if (typeof data.path === 'string') setPaths(current => append(current, data.path));
+        // Older desktop builds return one path. Cancellation contributes no paths.
+        const picked: unknown[] = Array.isArray(data.paths) ? data.paths : [data.path];
+        const folders = picked.filter((p): p is string => typeof p === 'string' && !!p);
+        if (folders.length) setPaths(current => [...new Set([...current, ...folders])]);
       }
     }
     bridge.addEventListener('message', receive);
@@ -95,17 +103,17 @@ export function ProjectFolders({ project, folders, busy, error, cancel, save }: 
         e.preventDefault();
         if (!canSave) return;
         setPickError('');
-        save(name.trim(), append(paths, path));
+        save(projectName, append(paths, path));
       }}>
         <header>
           <h2 id="project-folders-title">{project ? '编辑文件夹' : '创建项目'}</h2>
           <button type="button" aria-label="关闭" disabled={disabled} onClick={dismiss}><Icon name="close"/></button>
         </header>
         <label className="project-name">
-          项目名称
+          项目名称{!project && '（选填）'}
           <span>
             <Icon name="folder" size={18}/>
-            <input placeholder="项目名称" maxLength={48} readOnly={!!project} disabled={disabled}
+            <input placeholder={suggestedName || '项目名称留空时使用主目录名'} maxLength={48} readOnly={!!project} disabled={disabled}
               value={name} onChange={e => setName(e.target.value)}/>
           </span>
         </label>
@@ -127,7 +135,7 @@ export function ProjectFolders({ project, folders, busy, error, cancel, save }: 
               </li>
             ))}
           </ul>}
-          {canPick && <button type="button" className="btn-outline choose-folder" disabled={disabled} onClick={pick}>
+          {canPick && <button type="button" className="btn-outline choose-folder" title="按住 Ctrl 或 Shift 可多选文件夹" disabled={disabled} onClick={pick}>
             <Icon name="folder"/>{picking ? '选择中…' : '选择文件夹'}
           </button>}
           <div className="path-entry">
@@ -145,8 +153,8 @@ export function ProjectFolders({ project, folders, busy, error, cancel, save }: 
           </div>
         </section>
         <p>至少添加一个文件夹。新对话从主目录开始，已有对话不受影响。</p>
-        {(duplicate || pickError || error) && <p className="rail-error" role="alert">
-          {duplicate ? '已添加此文件夹' : pickError || error}
+        {(duplicate || nameError || pickError || error) && <p className="rail-error" role="alert">
+          {duplicate ? '已添加此文件夹' : nameError || pickError || error}
         </p>}
         <footer className="modal-actions">
           <button type="button" className="btn-outline" disabled={disabled} onClick={dismiss}>取消</button>

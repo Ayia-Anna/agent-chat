@@ -101,7 +101,16 @@ export function createHttpServer(
     return auth === `Bearer ${bearerToken}`;
   };
 
+  // Desktop hosts can preconnect to the bridge and leave a socket open without
+  // ever sending HTTP headers. Drain actual responses, then close those sockets.
+  let closing=false, activeResponses=0;
   const server = http.createServer(async (req, res) => {
+    if(closing){res.destroy();return;}
+    activeResponses++;
+    res.once('close',()=>{
+      activeResponses--;
+      if(closing && !activeResponses)server.closeAllConnections();
+    });
     try {
       // 1. Strict Host header check (anti-DNS Rebinding, Section 11 & T12)
       if (!isAllowedHost(req.headers.host)) {
@@ -255,8 +264,12 @@ export function createHttpServer(
       });
     },
     close(): Promise<void> {
+      closing=true;
       for (const stream of streams) stream.end();
-      return new Promise((resolve) => server.close(() => resolve()));
+      return new Promise(resolve=>{
+        server.close(()=>resolve());
+        if(!activeResponses)server.closeAllConnections();
+      });
     },
   };
 }

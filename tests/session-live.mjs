@@ -14,11 +14,11 @@ import {inviteNewSession,newSessionOptions} from '../packages/server/src/session
 
 const [flag,product,binary,version,count='1']=process.argv.slice(2);
 if(flag!=='--live'||!['antigravity','codex','opencode','deepseek-harness','kimi-code'].includes(product)||
-   !binary||!path.isAbsolute(binary)||!version||!['0','1',...(product==='codex'?['2']:[])].includes(count))
+   !binary||!path.isAbsolute(binary)||!version||!['0','1',...(['codex','antigravity'].includes(product)?['2']:[])].includes(count))
   throw Error('Requires --live PRODUCT ABSOLUTE_CLI_PATH EXACT_VERSION [ROOT_COUNT]');
 const agy=product==='antigravity';
+const verifyRoots=agy && count==='2' && process.env.AC_TEST_PROJECT_FILES==='1';
 if(agy){
-  assert.equal(count,'0');
   assert.equal((await desktopConversationService())?.version,version);
 }else assert.equal(execFileSync(product==='deepseek-harness'&&binary.endsWith('.js')?process.execPath:binary,
   product==='deepseek-harness'&&binary.endsWith('.js')?[binary,'--version']:['--version'],{encoding:'utf8',windowsHide:true,timeout:10000}).trim(),version);
@@ -75,23 +75,36 @@ try{
     assert.ok(member && !member.canWrite && !member.autoApprove?.length);
     assert.equal(app.store.listMessages(roomId).length,0);
     const token='AC-'+randomUUID().slice(0,8);
+    if(verifyRoots){
+      for(const [i,folder] of folders.entries()){
+        fs.writeFileSync(path.join(folder,'project-proof.txt'),i===0?token.slice(0,7):token.slice(7));
+      }
+    }
     fs.writeFileSync(receipt,JSON.stringify({memberId:member.memberId,nativeKey:member.nativeSessionKey,roomId,token,product}));
   }
   const {memberId,nativeKey,roomId,token,product:original}=JSON.parse(fs.readFileSync(receipt,'utf8'));
   assert.equal(original,product);
   const member=app.store.getMember(memberId);
   assert.ok(member.nativeSessionKey===nativeKey);
+  if(agy){
+    const saved=app.store.db.prepare('SELECT project_id,roots FROM antigravity_session_projects WHERE binding_id=?').get(member.bindingId);
+    assert.ok(saved && !!saved.project_id===!!folders.length);
+    assert.deepEqual(JSON.parse(saved.roots),folders);
+  }
   report.model=member.modelOverride||member.model;
   report.empty='pass';
   step=restart?'multiTurnResume':'firstRealTurn';
   const expected=restart?token+'-OK':token;
   const prompt=restart?'Repeat exactly your previous AC- code with -OK appended. No other text.':
     'Remember the test code '+token+'. Reply with only this exact code, no other text.';
+  const text=verifyRoots && !restart
+    ? 'In your two project roots work-0 and work-1, read only project-proof.txt in each with the file reader. Concatenate their contents in that order. Reply with only the resulting AC- code. No shell, writes, or other files.'
+    : prompt+' Do not use tools or access files.';
   const sent=app.scheduler.sendMessage({roomId,mode:'mention',confirmedPreview:true,
-    text:prompt+' Do not use tools or access files.',responderMemberIds:[memberId]});
+    text,responderMemberIds:[memberId]});
   if(!sent.ok)throw new RangeError(sent.error);
   const id=sent.deliveries[0].id;
-  if(restart)assert.ok(!app.store.getDelivery(id).envelopeText.includes(token));
+  if(restart||verifyRoots)assert.ok(!app.store.getDelivery(id).envelopeText.includes(token));
   await app.scheduler.drain();
   for(let n=0;n<90;n++){
     const state=app.store.getDelivery(id).state;

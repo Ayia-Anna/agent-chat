@@ -13,6 +13,14 @@ export interface NormalizedPath {
   raw: string;
 }
 
+// Use the chosen folder's display name even when it is a link to another directory.
+export function projectFolderName(folder: unknown): string {
+  if (typeof folder !== 'string') return '';
+  const path = folder.trim();
+  const leaf = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  return leaf?.trim() || (path === '/' ? '/' : '');
+}
+
 export function normalizeWorkspacePath(
   input: string,
   hintOrigin?: PathOrigin,

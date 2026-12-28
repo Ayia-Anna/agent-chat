@@ -30,7 +30,7 @@ function target(store: RoomStore, adapters: AdapterRegistry, roomId: string, pro
   const name=adapters.get(product,false).displayName;
   const {maxRoots}=creator.capabilities;
   if(maxRoots!==null && folders.length>maxRoots)
-    throw new RangeError(name+(maxRoots===0?' 仅支持默认项目':' 只支持一个工作目录，请选择单文件夹项目或改用 Codex'));
+    throw new RangeError(name+(maxRoots===0?' 仅支持默认项目':' 只支持一个工作目录，请选择单文件夹项目或改用 Codex、Antigravity'));
   const snapshot=JSON.stringify([roomId,demo,projectName,folders,product,config,creator.endpoint,version]);
   return {name,product,demo,creator,projectName,folders,version,snapshot};
 }
@@ -70,6 +70,11 @@ function join(store: RoomStore, roomId: string, scope: Target, session: Discover
   const binding = store.upsertBinding({
     ...session, product: scope.product, origin: 'new_session', displayName: title, isDemo: scope.demo,
   });
+  if (session.antigravityProject) {
+    const {projectId,roots}=session.antigravityProject;
+    store.db.prepare('INSERT INTO antigravity_session_projects(binding_id,project_id,roots) VALUES (?,?,?)')
+      .run(binding.id,projectId,JSON.stringify(roots));
+  }
   if (session.codexProject) {
     const { projectId, roots, accountKey } = session.codexProject;
     store.db.prepare('INSERT INTO codex_session_projects(binding_id,project_id,roots,account_key) VALUES (?,?,?,?)')

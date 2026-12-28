@@ -1,5 +1,5 @@
 import type { RoomStore } from '../store.ts';
-import { type RoomRecord } from '@agent-chat/shared';
+import { projectFolderName, type RoomRecord } from '@agent-chat/shared';
 import { uid, nowIso } from './shared.ts';
 import { projectFolders } from '../project-folders.ts';
 // ==================== Rooms & Members ====================
@@ -51,9 +51,14 @@ function validName(value: unknown, project: boolean) {
   return name;
 }
 
+export function newProjectName(input: unknown, folders: unknown) {
+  if (input != null && typeof input !== 'string') throw new RangeError('项目名称无效');
+  return validName(input?.trim() || projectFolderName(Array.isArray(folders) ? folders[0] : undefined), true);
+}
+
 export function createProject(this: RoomStore, mode: string, name: string, folders?: unknown) {
   if (!['demo', 'live'].includes(mode)) throw new RangeError('无效工作区');
-  name = validName(name, true);
+  name = newProjectName(name, folders);
   if (name === defaultProject) throw new RangeError('默认项目由系统管理');
   const roots = projectFolders(folders, mode === 'demo');
   return this.db.prepare('INSERT OR IGNORE INTO projects(mode,name,folders_json,project_id) VALUES (?,?,?,lower(hex(randomblob(16))))')

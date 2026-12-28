@@ -68,6 +68,16 @@ test('HTTP project validation, ordered folders, safe edits, and no implicit fold
     const index=await request('GET','rooms?mode=live',200);
     assert.deepEqual(index.projectFolders,{'默认项目':[],验收:folders,['__proto__']:[folders[1]]});
     assert.deepEqual(store.workspaceIndex('demo').projectFolders,{'默认项目':[]});
+    const auto = await request('POST','projects',201,{folders:[folders[0]+'/', folders[1]]});
+    assert.equal(auto.name,'源 目录');
+    assert.deepEqual(auto.folders,folders);
+    assert.equal(auto.projectId,store.workspaceIndex('live').projectVersions['源 目录'].projectId);
+    await request('POST','projects',409,{name:'   ',folders});
+    assert.equal((await request('POST','projects',201,{name:'  ',folders:[...folders].reverse()})).name,'docs');
+    await request('POST','projects',400,{name:3,folders});
+    await request('POST','projects',400,{mode:'demo',folders:['C:/demo/默认项目']});
+    await request('POST','projects',400,{mode:'demo',folders:['C:/demo/'+'a'.repeat(49)]});
+    assert.equal((await request('POST','projects',201,{mode:'demo',name:'',folders:['\\\\nas\\team\\共享目录\\']})).name,'共享目录');
     const room = store.createRoom({name:'测试',projectName:'',mode:'demo'});
     const entry = 'rooms/'+room.id+'/new-session';
     const result = await request('GET',entry+'?product=opencode',200);
@@ -112,7 +122,7 @@ test('rejections happen before native creation, including private rooms and miss
   await assert.rejects(invite({effort:'high'}),/不可用/);
   for (const product of ['opencode','deepseek-harness','kimi-code'] as const)
     await assert.rejects(invite({product}),/一个工作目录/);
-  await assert.rejects(invite({product:'antigravity'}),/默认项目/);
+  await assert.rejects(invite({product:'antigravity'}),/以用户身份/);
   await assert.rejects(invite({product:'mock'}),/Agent/);
   store.setConnectorConfig('codex',false);
   assert.throws(()=>options('codex'),/禁用/);
@@ -241,7 +251,7 @@ test('Antigravity uses the injected service for idle unassigned conversations an
       return;
     }
     if(req.url?.endsWith('/GetConversation')){
-      res.end(JSON.stringify({id:'test-id',state:{runState:checks++?'RUN_STATE_IDLE':'RUN_STATE_RUNNING'}}));
+      res.end(JSON.stringify({id:'test-id',metadata:{projectId:'outside-of-project'},state:{runState:checks++===1?'RUN_STATE_RUNNING':'RUN_STATE_IDLE'}}));
       return;
     }
     if (req.headers['x-antigravity-csrf-token'] !== 'fixture' ||
@@ -270,7 +280,7 @@ test('Antigravity uses the injected service for idle unassigned conversations an
   const binding=store.listBindings().find(b=>b.nativeSessionId==='test-id')!;
   assert.equal((await registry.antigravity.submit({deliveryId:'check',binding,roomId:id,isDemo:false,
     envelopeText:'test',promptText:'test',authorDisplayName:'owner',recipientDisplayName:'test'})).state,'queued_not_woken');
-  assert.equal(checks,2);
+  assert.equal(checks,3);
   assert.deepEqual(requests,[{title:'测试',model:'flash'}]);
   await assert.rejects(request(),/项目不匹配/);
   assert.equal(store.listBindings().length,1);

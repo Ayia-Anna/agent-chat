@@ -1,4 +1,6 @@
 import http from 'node:http';
+import {createConnection} from 'node:net';
+import {once} from 'node:events';
 import { openDiscovery } from '../packages/server/src/adapters/process.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -18,6 +20,25 @@ import {
   RoomStore,
   seedDemoWorkspace,
 } from '../packages/server/src/index.ts';
+
+test('desktop bridge shutdown closes a preconnected socket without waiting for request headers',async()=>{
+  const {store,scheduler,adapters,mcp,db}=setupHarness();
+  const app=createHttpServer(store,scheduler,adapters,mcp,{port:0});
+  const {port}=await app.listen();
+  const incoming=once(app.server,'connection');
+  const socket=createConnection(port,'127.0.0.1');
+  let timer:NodeJS.Timeout|undefined;
+  try{
+    await incoming;
+    await Promise.race([app.close(),new Promise<never>((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error('shutdown stalled')),2000);
+    })]);
+  }finally{
+    clearTimeout(timer);
+    socket.destroy();
+    db.close();
+  }
+});
 
 const TEST_CAP: CapabilityDeclaration = {
   discover: 'list',
