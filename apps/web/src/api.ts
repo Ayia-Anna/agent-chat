@@ -1,15 +1,14 @@
 import type {
   ApprovalRecord, ModelOption,
   BindingRecord,
-  ConclusionRecord,
   ConnectorStatusRecord,
+  DeliveryRecord,
   DiscussionMode,
   MessageRecord,
   PairingRecord,
   ProductId,
   RoomMemberRecord,
   RoomRecord,
-  TaskRecord,
 } from '@agent-chat/shared';
 
 export interface RoomWithMembers extends RoomRecord {
@@ -74,7 +73,10 @@ export async function apiFetch<T>(url: string, init?: RequestInit, retryAuth = t
     if (cachedToken === token) cachedToken = null;
     return apiFetch<T>(url, init, false);
   }
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (res.status === 204 ? {} : await res.json().catch(error => {
+    if (res.ok || init?.signal?.aborted) throw error;
+    return {};
+  })) as T & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
   }
@@ -108,6 +110,9 @@ export const api = {
     apiFetch<{ room: RoomWithMembers; seats:{title:string;error?:string}[] }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),
   openCodeAccess: (method = 'GET', body?: object) => apiFetch<{endpoint:string; configured:boolean}>(
     '/v1/opencode/access',{method, body:body && JSON.stringify(body)}),
+  reviewDelivery: ({roomId,id,state,updatedAt}: DeliveryRecord, action:'close'|'adopt') =>
+    apiFetch<{ok:boolean}>(`/v1/rooms/${roomId}/deliveries/${id}/review`,
+      {method:'POST',body:JSON.stringify({action,state,updatedAt})}),
   retryNotice: (id: string, attemptCount: number) =>
     apiFetch<{ok:boolean}>(`/v1/deliveries/${id}/retry-notice`,
       {method:'POST',body:JSON.stringify({attemptCount,confirmed:true})},false),
@@ -165,7 +170,7 @@ export const api = {
   updateMember: (roomId: string, memberId: string, patch: { displayName?: string; paused?: boolean; muted?: boolean;avatar?:string;toolScope?:string;isManager?:boolean;allowExports?:boolean;allowNativeOutput?:boolean;autoApprove?:string[] }) =>
     apiFetch(`/v1/rooms/${roomId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   removeMember: (roomId: string, memberId: string) =>
-    apiFetch<{ ok: boolean; cancelledDeliveries: number; openTaskCount: number }>(
+    apiFetch<{ ok: boolean; cancelledDeliveries: number }>(
       `/v1/rooms/${roomId}/members/${memberId}`,
       { method: 'DELETE' },
     ),
@@ -196,27 +201,6 @@ export const api = {
   listApprovals: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ approvals: ApprovalRecord[] }>(`/v1/approvals?mode=${mode}`,{signal}),
   resolveApproval: (id: string, decision: 'allowed' | 'denied', note?: string) =>
     apiFetch(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
-  listTasks: (mode: 'demo' | 'live', roomId?:string) => apiFetch<{ tasks: TaskRecord[]; conclusions: ConclusionRecord[] }>(`/v1/tasks?mode=${mode}` + (roomId ? "&roomId="+encodeURIComponent(roomId) : "")),
-  createTask: (body: {
-    dependencies?:string[];dispatchGate?:boolean;
-    roomId: string;
-    sourceMessageId?: string | null;
-    sourceSeq?: number | null;
-    title: string;
-    goal: string;
-    assigneeMemberId: string;
-    reviewerMemberId: string;
-  }) => apiFetch('/v1/tasks', { method: 'POST', body: JSON.stringify(body) }),
-  updateTask: (id: string, patch: { status?: TaskRecord['status']; evidence?: string; reviewNote?: string }) =>
-    apiFetch(`/v1/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-  createConclusion: (body: {
-    roomId: string;
-    title: string;
-    summary: string;
-    sourceMessageIds: string[];
-    sourceSeqs: number[];
-    openQuestions: string[];
-  }) => apiFetch('/v1/conclusions', { method: 'POST', body: JSON.stringify(body) }),
   listConnectors: (mode: 'demo' | 'live') =>
     apiFetch<{ connectors: ConnectorStatusRecord[] }>(`/v1/connectors?mode=${mode}`),
   updateConnector: (product: ProductId, enabled: boolean, mode: 'demo' | 'live') =>

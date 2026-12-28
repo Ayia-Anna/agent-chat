@@ -200,7 +200,7 @@ export async function inviteNewSession(
     db.prepare("UPDATE session_invites SET state=? WHERE request_id=? AND state='creating'")
       .run(creator.configure && nativeId?'prepared':'unconfirmed',requestId);
     if(e instanceof RangeError) throw e;
-    throw new RangeError('创建结果未确认，请到讨论与恢复核对邀请，未自动重试');
+    throw new RangeError('创建结果未确认，请到未完成邀请核对邀请，未自动重试');
   }finally{running(store).delete(requestId)}
 }
 

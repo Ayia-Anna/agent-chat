@@ -1,3 +1,4 @@
+import {runTurn} from './turn-jobs.ts';
 import {RoomJournal} from './journal.ts';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -16,6 +17,7 @@ const defaultWebDist = path.join(repoRoot, 'apps', 'web', 'dist');
 
 async function main() {
   const cmd = process.argv[2] || 'server';
+  if (cmd === 'turn') return runTurn();
   if (cmd === 'mcp') return forwardMcp();
   const dbPath = process.env.AGENT_CHAT_DB || defaultDb;
   if(cmd==='backup'){
@@ -45,7 +47,7 @@ async function main() {
   const {ANTIGRAVITY_LS_ADDRESS:address, ANTIGRAVITY_CSRF_TOKEN:csrf}=process.env;
   const adapters = new AdapterRegistry(address&&csrf?{address,csrf}:null,true);
   const journal=new RoomJournal(store,path.resolve(dbPath)+'.history');
-  const scheduler = new RoomScheduler(store, adapters,journal);
+  const scheduler = new RoomScheduler(store, adapters,journal,true);
   const mcp = new AgentChatMcpHandler(store, scheduler);
 
   if (cmd === 'probe') {
@@ -76,6 +78,7 @@ async function main() {
   seedDemoWorkspace(store);
   await journal.start();
   const rec = scheduler.reconcileOnStartup();
+  mcp.collectReplies(dir,info.port);
   console.log(`[Agent Chat Server] Listening on ${info.url}`);
   console.log(`[Agent Chat Server] SQLite WAL DB: ${dbPath}`);
   console.log(`[Agent Chat Server] Startup reconciled unknown deliveries: ${rec.markedUnknown}`);
@@ -92,6 +95,7 @@ async function main() {
   function poll(){
     if(polling||exiting)return;
     dirty=false;
+    mcp.collectReplies(dir,info.port);
     polling=scheduler.pollNativeReplies().then(active=>{
       // Keep a slower sweep for deadlines and receipts from other processes.
       schedule(active||dirty?3000:15000);
@@ -109,6 +113,7 @@ async function main() {
   const shutdown = async () => {
     if(exiting)return;
     exiting=true;
+    scheduler.detach();
     unsubscribe();
     clearTimeout(timer);
     await polling;

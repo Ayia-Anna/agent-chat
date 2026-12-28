@@ -200,7 +200,7 @@ function DeleteProjectDialog({project,count,busy,error,cancel,remove}:{
           <Icon name="swap" size={20}/>
           <span>
             <strong id="keep-rooms">仅删除项目</strong>
-            <small id="keep-rooms-detail">{count ? '群聊移到「默认项目」，保留消息、成员和任务。' : '这是空项目，删除不会影响其他群聊。'}</small>
+            <small id="keep-rooms-detail">{count ? '群聊移到「默认项目」，保留消息、成员和工作树。' : '这是空项目，删除不会影响其他群聊。'}</small>
           </span>
           <Icon name="right"/>
         </button>
@@ -209,7 +209,7 @@ function DeleteProjectDialog({project,count,busy,error,cancel,remove}:{
           <Icon name="trash" size={20}/>
           <span>
             <strong id="delete-rooms">删除项目及全部群聊</strong>
-            <small id="delete-rooms-detail">同时删除 {count} 个群聊及其消息、任务和结论，无法撤销。原生对话、本地归档和文件会保留。</small>
+            <small id="delete-rooms-detail">同时删除 {count} 个群聊及其消息和工作树记录，无法撤销。原生对话、本地归档和文件会保留。</small>
           </span>
           <Icon name="right"/>
         </button>}
@@ -288,7 +288,7 @@ function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move,e
         <button className="btn-primary" disabled={busy||!value.trim()||value.trim()===current}>保存</button></footer>
     </form>}
     {step==='delete' && <>
-      <p>删除「{current}」？群内消息、任务和结论将从工作台移除，无法撤销。原生对话、本地归档和文件会保留。</p>
+      <p>删除「{current}」？群内消息和工作树记录将从工作台移除，无法撤销。原生对话、本地归档和文件会保留。</p>
       <footer><button onClick={close}>取消</button>
         <button disabled={busy} className="remove-entry" onClick={remove}>确认删除</button></footer>
     </>}

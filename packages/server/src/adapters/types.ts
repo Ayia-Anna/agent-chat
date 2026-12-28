@@ -69,6 +69,6 @@ export interface AgentAdapter {
   discover(projectPath?: string): Promise<DiscoveredSession[]>;
   verify(binding: BindingRecord): Promise<{ ok: boolean; onlineState: BindingRecord['onlineState']; reason?: string }>;
   submit(input: SubmitDeliveryInput): Promise<SubmitDeliveryResult>;
-  reconcile(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null,nativeOutput?:boolean): Promise<ReconcileResult>;
+  reconcile(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null,nativeOutput?:boolean,customBinaryPath?:string|null): Promise<ReconcileResult>;
   cancel(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null): Promise<{ cancelled: boolean; detail: string }>;
 }

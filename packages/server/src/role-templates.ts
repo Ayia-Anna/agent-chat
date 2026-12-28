@@ -52,7 +52,7 @@ export function planSeats(store:RoomStore,room:RoomRecord,body:Record<string,unk
         }
         await inviteNewSession(store,adapters,room.id,{...input,model:model??undefined,effort:effort??undefined});
         seats.push({title});
-      }catch(error){seats.push({title,error:error instanceof RangeError?error.message:'请在讨论与恢复中核对邀请'})}
+      }catch(error){seats.push({title,error:error instanceof RangeError?error.message:'请在未完成邀请中核对邀请'})}
     }
     return seats;
   };

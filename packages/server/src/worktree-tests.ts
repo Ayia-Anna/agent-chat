@@ -5,7 +5,7 @@ const OUTPUT_LIMIT=256*1024;
 
 // Only the test process we start owns this group. Don't kill just the runner:
 // node --test executes suites in children that can otherwise outlive it.
-export function runTaskTests(cwd:string,file:string,timeout=30_000){
+export function runWorktreeTests(cwd:string,file:string,timeout=30_000){
   const windows=process.platform==='win32';
   return new Promise<string>((resolve,reject)=>{
     const child=spawn(process.execPath,['--test',file],{

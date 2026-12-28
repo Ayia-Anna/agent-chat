@@ -9,7 +9,6 @@ import * as members from './store/members.ts';
 import * as messages from './store/messages.ts';
 import * as deliveries from './store/deliveries.ts';
 import * as approvals from './store/approvals.ts';
-import * as tasks from './store/tasks.ts';
 import * as hosts from './store/hosts.ts';
 import * as settings from './store/settings.ts';
 export class RoomStore {
@@ -152,14 +151,6 @@ export class RoomStore {
   readonly createApproval = approvals.createApproval;
   readonly listApprovals = approvals.listApprovals;
   readonly resolveApproval = approvals.resolveApproval;
-
-  // tasks
-  readonly createTask = tasks.createTask;
-  readonly getTask = tasks.getTask;
-  readonly listTasks = tasks.listTasks;
-  readonly updateTask = tasks.updateTask;
-  readonly createConclusion = tasks.createConclusion;
-  readonly listConclusions = tasks.listConclusions;
 
   // hosts
   readonly createArtifact = hosts.createArtifact;

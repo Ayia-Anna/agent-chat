@@ -24,7 +24,7 @@ export function initSchema(db: DatabaseSync): void {
   startFiles(db);
   try {
     const version=Number(db.prepare('PRAGMA user_version').get()!.user_version);
-    if(version>3)throw new Error('数据库版本高于当前程序，请更新 Agent Chat');
+    if(version>4)throw new Error('数据库版本高于当前程序，请更新 Agent Chat');
     if(version===0){
       migrateToV1(db);
       db.exec('PRAGMA user_version = 1');
@@ -39,9 +39,12 @@ export function initSchema(db: DatabaseSync): void {
     db.exec(`CREATE TABLE IF NOT EXISTS chat_rounds(
       round_id TEXT PRIMARY KEY REFERENCES rounds(id) ON DELETE CASCADE,
       policy TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)`);
+    db.exec(`CREATE TABLE IF NOT EXISTS turn_jobs(
+      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+      pid INTEGER NOT NULL, response TEXT, notified INTEGER NOT NULL DEFAULT 0)`);
     migrateFiles(db);
     db.exec('CREATE TABLE IF NOT EXISTS inline_files (message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)');
-    db.exec('PRAGMA user_version=3');
+    if (version < 4) migrateWorktrees(db);
     for (const table of ['projects', 'rooms']) {
       if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='pin_order'`).get())
         db.exec(`ALTER TABLE ${table} ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`);
@@ -63,7 +66,6 @@ export function initSchema(db: DatabaseSync): void {
       project_id TEXT, roots TEXT NOT NULL, account_key TEXT NOT NULL
     );`);
     for (const [table, column, type] of [
-      ['tasks','dependencies',"TEXT NOT NULL DEFAULT '[]'"],['tasks','dispatch_gate','INTEGER NOT NULL DEFAULT 0'],
       ['projects','project_id','TEXT'], ['projects','revision','INTEGER NOT NULL DEFAULT 1'],
       ...['product','title','role_note','receipt','project_id','revision'].map(key=>['session_invites',key,'TEXT']),
     ]) {
@@ -73,12 +75,6 @@ export function initSchema(db: DatabaseSync): void {
     db.exec(`UPDATE projects SET project_id=lower(hex(randomblob(16))) WHERE project_id IS NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS project_identity ON projects(project_id);
       CREATE INDEX IF NOT EXISTS pending_invites ON session_invites(room_id,state);
-      CREATE TABLE IF NOT EXISTS task_dispatches(
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        round_id TEXT NOT NULL REFERENCES rounds(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
-        member_id TEXT NOT NULL,PRIMARY KEY(round_id,member_id)
-      );
-      CREATE INDEX IF NOT EXISTS task_dispatch_history ON task_dispatches(task_id);
       CREATE TABLE IF NOT EXISTS dispatch_limits(
         room_id TEXT REFERENCES rooms(id) ON DELETE CASCADE,product TEXT,ceiling INTEGER,used INTEGER NOT NULL,
         PRIMARY KEY(room_id,product)
@@ -117,8 +113,8 @@ export function initSchema(db: DatabaseSync): void {
     `);
     // Retire per-tool and model grants without changing isolated worktree preferences.
     db.exec(`UPDATE members SET auto_approve=(
-      SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value='task.write'
-    ) WHERE auto_approve NOT IN ('[]','["task.write"]');
+      SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value='worktree.write'
+    ) WHERE auto_approve NOT IN ('[]','["worktree.write"]');
     UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE tool_name='acp.allow_once' AND status='pending';`);
     db.exec('COMMIT');
@@ -135,8 +131,6 @@ function migrateToV1(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS private_sessions(native_key TEXT PRIMARY KEY,room_id TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS delivery_approvals(delivery_id TEXT PRIMARY KEY, approval_id TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS reviews(delivery_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, resolved_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS task_trees(task_id TEXT PRIMARY KEY, repo TEXT NOT NULL, folder TEXT NOT NULL, base TEXT NOT NULL, allowed TEXT NOT NULL, verified TEXT, report TEXT);
-    CREATE TABLE IF NOT EXISTS task_writes(approval_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, filename TEXT NOT NULL, content TEXT NOT NULL, baseline TEXT NOT NULL, receipt TEXT);
     CREATE TABLE IF NOT EXISTS bindings (
       id TEXT PRIMARY KEY,
       native_session_key TEXT NOT NULL,
@@ -336,33 +330,6 @@ function migrateToV1(db: DatabaseSync) {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS tasks (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      source_message_id TEXT,
-      source_seq INTEGER,
-      title TEXT NOT NULL,
-      goal TEXT NOT NULL DEFAULT '',
-      assignee_member_id TEXT NOT NULL REFERENCES members(member_id),
-      reviewer_member_id TEXT NOT NULL REFERENCES members(member_id),
-      status TEXT NOT NULL DEFAULT 'todo',
-      evidence TEXT NOT NULL DEFAULT '',
-      review_note TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS conclusions (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      source_message_ids_json TEXT NOT NULL DEFAULT '[]',
-      source_seqs_json TEXT NOT NULL DEFAULT '[]',
-      open_questions_json TEXT NOT NULL DEFAULT '[]',
-      created_at TEXT NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS session_leases (
       native_session_key TEXT PRIMARY KEY,
       holder_id TEXT NOT NULL,
@@ -475,4 +442,43 @@ function migrateToV1(db: DatabaseSync) {
   if(!columns.includes('auto_approve'))db.exec("ALTER TABLE members ADD COLUMN auto_approve TEXT NOT NULL DEFAULT '[]'");
   if(!columns.includes('approval_epoch'))db.exec("ALTER TABLE members ADD COLUMN approval_epoch INTEGER");
   if(!columns.includes('allow_exports'))db.exec("ALTER TABLE members ADD COLUMN allow_exports INTEGER NOT NULL DEFAULT 1");
+}
+
+// Keep existing checkouts and pending write approvals tied to their original room and member.
+function migrateWorktrees(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS worktrees (
+      id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      member_id TEXT NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
+      repo TEXT NOT NULL, folder TEXT NOT NULL UNIQUE, base TEXT NOT NULL,
+      allowed TEXT NOT NULL, verified TEXT, report TEXT, archived INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS worktrees_room ON worktrees(room_id);
+    CREATE TABLE IF NOT EXISTS worktree_writes (
+      approval_id TEXT PRIMARY KEY REFERENCES approvals(id) ON DELETE CASCADE,
+      tree_id TEXT NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+      filename TEXT NOT NULL, content TEXT NOT NULL, baseline TEXT NOT NULL, receipt TEXT
+    );
+  `);
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_trees'").get()) {
+    db.exec(`
+      INSERT INTO worktrees(id,room_id,member_id,repo,folder,base,allowed,verified,report,archived)
+        SELECT w.task_id,t.room_id,t.assignee_member_id,w.repo,w.folder,w.base,w.allowed,w.verified,w.report,t.status='done'
+        FROM task_trees w JOIN tasks t ON t.id=w.task_id;
+      INSERT INTO worktree_writes
+        SELECT w.approval_id,w.task_id,w.filename,w.content,w.baseline,w.receipt
+        FROM task_writes w JOIN worktrees t ON t.id=w.task_id
+        JOIN approvals a ON a.id=w.approval_id AND a.member_id=t.member_id AND a.room_id=t.room_id;
+    `);
+  }
+  db.exec(`
+    UPDATE members SET auto_approve=replace(auto_approve,'"task.write"','"worktree.write"');
+    UPDATE approvals SET tool_name='worktree.write' WHERE tool_name='task.write';
+    DROP TABLE IF EXISTS task_dispatches;
+    DROP TABLE IF EXISTS task_writes;
+    DROP TABLE IF EXISTS task_trees;
+    DROP TABLE IF EXISTS tasks;
+    DROP TABLE IF EXISTS conclusions;
+    PRAGMA user_version=4;
+  `);
 }

@@ -65,7 +65,8 @@ export function acquireSessionLease(
       .prepare('SELECT holder_id, lease_epoch, expires_at FROM session_leases WHERE native_session_key = ?')
       .get(nativeSessionKey) as { holder_id: string; lease_epoch: number; expires_at: string } | undefined;
 
-    if (cur && cur.holder_id !== holderId && Date.now() < Date.parse(cur.expires_at)) {
+    if (cur && cur.holder_id !== holderId && (Date.now() < Date.parse(cur.expires_at) ||
+        this.db.prepare('SELECT 1 FROM turn_jobs WHERE delivery_id=?').get(cur.holder_id))) {
       return { ok: false, leaseEpoch: Number(cur.lease_epoch) };
     }
     const nextEpoch = cur ? Number(cur.lease_epoch) + 1 : 1;

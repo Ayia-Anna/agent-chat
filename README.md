@@ -4,6 +4,8 @@
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
 
+**v0.3.5**　五种 Agent 支持[退出后的回复补收和继续等待](docs/offline-recovery.md)，取消 30 分钟自动核对限制。异常处理移至原消息的成员状态标签，群聊设置和隔离工作树独立保留。升级会移除旧版「本群任务」和「讨论结论」数据，请提前保存需要的内容。
+
 **v0.3.4**　成员可在项目中直接新建和修改文件，[群附件引用原文件](docs/chat-layout.md#生成文件和图片)，重新打开即可查看最新内容。成员权限页统一为三个开关。Kimi Code 和 DeepSeek Harness 的前台工具请求直接放行，仅写入隔离工作树保留审批。
 
 **v0.3.3**　聊天消息、输入框和 Markdown 附件支持[Mermaid 图表与数学公式](docs/chat-layout.md#图表与数学公式)。新群默认有 20 次发言额度。成员点名 Antigravity 时，沿用房主给接收方选择的模型和思考深度。
@@ -30,7 +32,7 @@
 - `packages/server`：本地 SQLite WAL 房间服务、多会话群聊调度器、MCP 服务端（兼容 MCP 2026-07-28 无状态调用与传统 stdio 握手）、加固 HTTP + Fetch SSE 接口，以及 Codex / Antigravity / OpenCode / 通用 ACP / Mock 适配器。
 - `packages/probes/m0-probe.mjs`：M0 只读与隔离目录本机探测脚本（输出 `docs/M0-probe-report.md`）。
 - `plugins/antigravity-agent-chat`：Antigravity 全局桥接插件脚手架（`plugin.json`、固定参数通知 Sidecar、`PreToolUse` / 防死循环 `Stop` Hook）。
-- `apps/web`：按第 15 节定稿 C 版视觉规范实现的 React + TypeScript + Vite 桌面工作台（群聊、成员库、审批中心、任务与结论、设置）。
+- `apps/web`：按第 15 节定稿 C 版视觉规范实现的 React + TypeScript + Vite 桌面工作台（群聊、成员库、审批中心、设置）。
 - `tests/contract.test.ts`：覆盖 T07、T08、T09、T11、T12、T17、T19–T22 核心不变量的自动化合约测试。
 
 ## 快速开始

@@ -231,7 +231,7 @@ export function seedDemoWorkspace(store: RoomStore): void {
     description: '只读材质撤销行为与热重载讨论',
     mode: 'demo',
   });
-  const j2 = store.addMembersBatch(room2.id, [
+  store.addMembersBatch(room2.id, [
     { bindingId: bFront.id, displayName: '前端', avatarColor: '#95BFEA', roleNote: '编辑器交互' },
     { bindingId: bReg.id, displayName: '回归', avatarColor: '#CCA8ED', roleNote: '回归测试计划' },
   ]);
@@ -254,7 +254,7 @@ export function seedDemoWorkspace(store: RoomStore): void {
     roomId: room1.id,
     memberId: mDebug.memberId,
     title: '写入隔离工作树 · 首帧采样数据',
-    toolName: 'task.write',
+    toolName: 'worktree.write',
     relativePath: 'captures/frame-001.csv',
     scopeSummary: '新建 1 个文件，保留原始采样',
     riskLevel: 'medium',
@@ -266,58 +266,10 @@ export function seedDemoWorkspace(store: RoomStore): void {
     roomId: room1.id,
     memberId: mReview.memberId,
     title: '写入隔离工作树 · 编译报告',
-    toolName: 'task.write',
+    toolName: 'worktree.write',
     relativePath: 'logs/shader-compile.log',
     scopeSummary: '在隔离工作树中更新 1 个编译报告',
     riskLevel: 'low',
     ttlMinutes: 60,
-  });
-
-  // Seed 3 tasks & 1 conclusion matching UI-tasks.png
-  store.createTask({
-    id: 'task_demo_01',
-    roomId: room1.id,
-    sourceMessageId: 'msg_demo_04',
-    sourceSeq: 4,
-    title: '隔离着色器预热的影响',
-    goal: '仅预热着色器并保持纹理冷启动，对比首次切场景帧时间',
-    assigneeMemberId: mDebug.memberId,
-    reviewerMemberId: mReview.memberId,
-    status: 'in_progress',
-  });
-
-  store.createTask({
-    id: 'task_demo_02',
-    roomId: room1.id,
-    sourceMessageId: 'msg_demo_01',
-    sourceSeq: 1,
-    title: '记录场景首次加载耗时',
-    goal: '在同一条时间线输出 CPU 上传与 GPU 着色器编译标记',
-    assigneeMemberId: mArch.memberId,
-    reviewerMemberId: mDebug.memberId,
-    status: 'in_review',
-    evidence: '已采集 3 组冷启动 trace：首次着色器编译占 21.4 ms，纹理上传占 4.8 ms。',
-  });
-
-  store.createTask({
-    id: 'task_demo_03',
-    roomId: room2.id,
-    sourceMessageId: null,
-    sourceSeq: 3,
-    title: '核对只读材质的撤销行为',
-    goal: '确认只读材质在 Undo 栈中不产生脏状态',
-    assigneeMemberId: j2[1].member!.memberId,
-    reviewerMemberId: j2[0].member!.memberId,
-    status: 'todo',
-  });
-
-  store.createConclusion({
-    id: 'conc_demo_01',
-    roomId: room1.id,
-    title: '首帧尖峰优先排查着色器编译与纹理驻留',
-    summary: '首次加载 42 ms 对比二次加载 18 ms，需通过着色器预热 + 纹理冷启动对照实验区分主因。',
-    sourceMessageIds: ['msg_demo_02', 'msg_demo_03', 'msg_demo_04'],
-    sourceSeqs: [2, 3, 4],
-    openQuestions: ['纹理冷启动单独耗时尚未定量测量', '驱动级管线缓存是否跨进程共享待确认'],
   });
 }

@@ -87,7 +87,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
   const [scope,setScope]=useState(seat.toolScope??'collaborate');
   const [allow,permit]=useState(seat.allowExports!==false);
   const [native,setNative]=useState(seat.allowNativeOutput);
-  const previousWrite=!!seat.autoApprove?.includes('task.write');
+  const previousWrite=!!seat.autoApprove?.includes('worktree.write');
   const [autoWrite,setAutoWrite]=useState(previousWrite);
   const [error,report]=useState('');
   const [busy,setBusy]=useState(false);
@@ -111,7 +111,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
   },[anchor]);
   async function apply(action='save'){
     if(action==='remove'&&!confirm('移出本群并取消尚未提交的派单？'))return;
-    if(live&&action==='save'&&autoWrite&&!previousWrite&&!confirm('允许本群的 '+seat.displayName+' 自动写入隔离工作树？仅限房主提交的任务草案和指定文件。'))return;
+    if(live&&action==='save'&&autoWrite&&!previousWrite&&!confirm('允许本群的 '+seat.displayName+' 自动写入隔离工作树？仅限房主提交的写入草案和指定文件。'))return;
     if(action==='save'&&manager&&!seat.isManager&&live&&!confirm('设为本群唯一管理员？它可主动参与可见讨论并向成员派单。判断后沉默也会消耗额度。原管理员将被替换。'))return;
     setBusy(true);
     try{
@@ -120,7 +120,7 @@ export function MemberPanel({seat,anchor,close,refresh,modelTab,live}:{live:bool
         isManager:manager!==!!seat.isManager?manager:undefined,
         displayName:name.trim(),avatar:avatar!==seat.avatar?avatar:undefined,toolScope:scope,allowExports:allow,
         allowNativeOutput:native!==seat.allowNativeOutput?native:undefined,
-        autoApprove:autoWrite===previousWrite?undefined:autoWrite?['task.write']:[],
+        autoApprove:autoWrite===previousWrite?undefined:autoWrite?['worktree.write']:[],
       });
       refresh();close();
     }catch(e){report((e as Error).message)}finally{setBusy(false)}

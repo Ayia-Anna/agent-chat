@@ -571,18 +571,6 @@ test('Claimed sessions stay inactive until confirmation, reject wrong paths, exp
   assert.equal(store.listBindings({ isDemo: false }).length, 1);
 });
 
-test('Tasks require in-room assignees, evidence and valid review transitions', t => {
-  const { store, ids, roomId } = seeded(t);
-  const input = { roomId, title: 'test', assigneeMemberId: ids[0], reviewerMemberId: ids[1] };
-  assert.equal(store.createTask({...input, reviewerMemberId:'other'}).ok, false);
-  const id = store.createTask(input).task!.id;
-  assert.equal(store.updateTask(id, { status: 'done' }).ok, false);
-  assert.ok(store.updateTask(id, { status: 'in_progress' }).ok);
-  assert.equal(store.updateTask(id, { status: 'in_review', evidence: '  ' }).ok, false);
-  assert.ok(store.updateTask(id, { status: 'in_review', evidence: 'test results' }).ok);
-  assert.ok(store.updateTask(id, { status: 'done' }).ok);
-});
-
 test('HTTP: isolated workspaces, aggregate-only export, malformed JSON and SSE replay beyond 100', async t => {
   const { store, scheduler, adapters, mcp, roomId } = seeded(t);
   const server = createHttpServer(store, scheduler, adapters, mcp, { port: 0 });
@@ -602,7 +590,8 @@ test('HTTP: isolated workspaces, aggregate-only export, malformed JSON and SSE r
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
   assert.equal((await post('rooms', '{"name":"x","budgetTotal":-1}')).status,400);
   assert.equal((await post('rooms/'+roomId+'/budget','{"delta":0.5}')).status,400);
-  assert.deepEqual(await (await get('tasks?mode=live')).json(), { tasks: [], conclusions: [] });
+  assert.equal((await get('tasks?mode=live')).status,404);
+  assert.equal((await post('conclusions','{}')).status,404);
   assert.deepEqual(await (await get('approvals?mode=live')).json(), { approvals: [] });
   assert.doesNotMatch(await (await get('export/sanitized')).text(), /渲染管线|sessionTail|messages|displayName/);
   store.setConnectorConfig('codex', false, null, null, true);

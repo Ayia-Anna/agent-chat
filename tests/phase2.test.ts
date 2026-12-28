@@ -131,10 +131,13 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   const msg=one.scheduler.sendMessage({roomId,mode:'debate',nativeOutput:true,text:'test',responderMemberIds:ids,confirmedPreview:true});
   assert.ok(msg.ok,msg.error);
   await one.scheduler.drain();
+  assert.equal(one.db.prepare('SELECT deadline_at FROM topics').get()?.deadline_at,null);
+  // Restart with a pending notification persisted by the previous release.
+  one.db.exec(`UPDATE topics SET created_at='2025-01-01T00:00:00.000Z',deadline_at='2025-01-01T00:10:00.002Z'`);
   one.db.close();
-  const {store,scheduler,app,db}=harness(file);
+  let {store,scheduler,app,db}=harness(file);
   scheduler.reconcileOnStartup();
-  const {url}=await app.listen();
+  let {url}=await app.listen();
   t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true})});
   const claim=store.claimSidecar()!;
   assert.ok(claim);
@@ -178,7 +181,33 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   assert.equal((await call('room_read',{},false)).ok,false);
   const folder=fs.realpathSync.native(dir);
   const filePath=path.join(folder,'receipt.txt');
+  assert.equal(store.getDelivery(claim.deliveryId)?.recipientRead,false);
   const read=await call('room_read');
+  assert.equal(db.prepare('SELECT deadline_at FROM topics').get()?.deadline_at,null);
+  assert.equal(store.getDelivery(claim.deliveryId)?.recipientRead,true);
+  assert.equal(store.listMessages(roomId)[0].deliveries?.[0].recipientRead,true);
+  // Simulate a long wait after pickup. The original challenge must still work.
+  db.exec("UPDATE deliveries SET created_at='2025-01-01T00:00:00.000Z',updated_at='2025-01-01T00:00:01.000Z'");
+  scheduler.sweep();
+  assert.equal(store.listMessages(roomId)[0].deliveries?.[0].review,'waiting');
+  const budget=store.getRoom(roomId)!.budgetRemaining;
+  await app.close();
+  db.close();
+  // An offline MCP call has no durable outbox. Reopen the database with a new
+  // service and verify that a later explicit reply can use the original challenge.
+  const offline=await child('packages/server/src/cli.ts','mcp',{id:2,jsonrpc:'2.0',method:'tools/call',
+    params:{name:'room_reply',arguments:{...args,challenge:read.challenge,text:'offline'}}});
+  assert.match(JSON.parse(offline).error.message,/未自动重试/);
+  ({store,scheduler,app,db}=harness(file));
+  ({url}=await app.listen());
+  scheduler.reconcileOnStartup();
+  await scheduler.pollNativeReplies();
+  assert.equal(store.getRoom(roomId)!.budgetRemaining,budget);
+  assert.equal(store.listMessages(roomId).length,1);
+  assert.equal(store.listMessages(roomId)[0].deliveries?.[0].recipientRead,true);
+  assert.equal(store.getDelivery(claim.deliveryId)?.state,'accepted');
+  assert.equal(store.getDelivery(claim.deliveryId)?.attemptCount,2);
+  assert.equal(store.claimSidecar(),null);
   assert.match(read.fileInstruction,/filePaths/);
   assert.doesNotMatch(read.fileInstruction,/专属目录|agent-chat-drops/);
   assert.equal(fs.existsSync(path.join(folder,'.agent-chat-drops')),false);

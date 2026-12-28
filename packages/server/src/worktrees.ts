@@ -1,4 +1,4 @@
-import { runTaskTests } from './task-tests.ts';
+import { runWorktreeTests } from './worktree-tests.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,7 +8,10 @@ import { promisify } from 'node:util';
 import type { RoomStore } from './store.ts';
 
 type Tree = {
-  task_id: string;
+  id: string;
+  room_id: string;
+  member_id: string;
+  archived: number;
   repo: string;
   folder: string;
   base: string;
@@ -34,7 +37,7 @@ const git = async (cwd: string, ...args: string[]) => {
   }
 };
 function tree(store: RoomStore, id: string) {
-  return store.db.prepare('SELECT * FROM task_trees WHERE task_id=?').get(id) as Tree | undefined;
+  return store.db.prepare('SELECT * FROM worktrees WHERE id=?').get(id) as Tree | undefined;
 }
 function target(folder: string, name: string) {
   if (
@@ -71,28 +74,50 @@ async function snapshot(t: Tree) {
     if (added.includes(name))
       diff += '+ 新文件 ' + name + '\n' + fs.readFileSync(items[i].file, 'utf8') + '\n';
   }
-  if (Buffer.byteLength(diff) > 1024 * 1024) throw new RangeError('补丁超过 1 MiB，请拆分任务');
+  if (Buffer.byteLength(diff) > 1024 * 1024) throw new RangeError('补丁超过 1 MiB，请缩小变更范围');
   return { diff, version: hash(JSON.stringify([t.base, names, items.map((x) => x.baseline), diff])) };
 }
 
-export async function workspace(store: RoomStore, id: string, body: Record<string, unknown>) {
-  const task = store.getTask(id);
-  if (!task || busy.has(id)) throw new RangeError('任务不存在或正在处理');
+export function listWorktrees(store: RoomStore, roomId: string) {
+  return store.db.prepare(`SELECT w.id,w.folder,w.base,w.repo,w.archived,m.display_name AS memberName
+    FROM worktrees w JOIN members m ON m.member_id=w.member_id
+    WHERE w.room_id=? ORDER BY w.archived,w.rowid DESC`).all(roomId);
+}
+
+function writableMember(store: RoomStore, roomId: string, memberId: string) {
+  const member = store.getMember(memberId);
+  if (!member || member.roomId !== roomId || member.memberType !== 'agent' || member.paused || member.leftAt ||
+      store.getRoom(roomId)?.status !== 'active')
+    throw new RangeError('请选择本群可用的成员，并确认群聊未暂停');
+  return member;
+}
+
+export async function workspace(store: RoomStore, roomId: string, body: Record<string, unknown>) {
+  const room = store.getRoom(roomId);
+  if (room?.mode !== 'live') throw new RangeError('仅真实群聊可使用隔离工作树');
+  const action = body.action;
+  if (typeof action !== 'string' || !['create','read','propose','verify','test','review','premerge','archive','restore'].includes(action))
+    throw new RangeError('未知的工作树操作');
+  const id = action === 'create' ? randomUUID() : String(body.id || '');
+  if (busy.has(id)) throw new RangeError('工作树正在处理');
   busy.add(id);
   try {
     let t = tree(store, id);
-    const action = body.action;
-    const assignee=store.getMember(task.assigneeMemberId);
-    if(action!=='read' && (!assignee || assignee.paused || assignee.leftAt || store.getRoom(task.roomId)?.status!=='active'))
-      throw new RangeError('任务负责人或群聊已停用');
+    if (action !== 'create' && (!t || t.room_id !== roomId)) throw new RangeError('本群没有此工作树');
+    if (action === 'archive' || action === 'restore') {
+      if (store.db.prepare(`SELECT 1 FROM worktree_writes w JOIN approvals a ON a.id=w.approval_id
+        WHERE w.tree_id=? AND a.status='pending' AND a.expires_at>?`).get(id,new Date().toISOString())) throw new RangeError('请先处理待审批的写入');
+      store.db.prepare('UPDATE worktrees SET archived=? WHERE id=?').run(action === 'archive' ? 1 : 0,id);
+      store.emitEvent(roomId, 'worktree.updated', {id});
+      return {tree:null};
+    }
+    const memberId = t?.member_id ?? String(body.memberId || '');
+    if (action !== 'read') {
+      if (t?.archived) throw new RangeError('工作树已归档，请先恢复');
+      writableMember(store,roomId,memberId);
+    }
     if (action === 'create') {
-      if (
-        t ||
-        task.status !== 'in_progress' ||
-        body.confirmed !== true ||
-        store.getRoom(task.roomId)?.mode !== 'live'
-      )
-        throw new RangeError('仅真实工作区进行中的任务可创建一次工作树');
+      if (body.confirmed !== true) throw new RangeError('请确认创建工作树');
       const root = String(body.repo || '');
       if (!path.isAbsolute(root) || !fs.existsSync(root) || root.startsWith('\\\\'))
         throw new RangeError('请选择本机可信 Git 仓库');
@@ -105,7 +130,6 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
         new Set(names.map((n) => n.toLowerCase())).size !== names.length
       )
         throw new RangeError('允许 1～16 个不同路径');
-      const room=store.getRoom(task.roomId)!;
       const folders=store.getProjectFolders(room.mode,room.projectName);
       if(room.projectName!=='默认项目' && !folders.includes(repo))
         throw new RangeError('请选择该项目的源文件夹作为仓库根目录');
@@ -117,11 +141,17 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
       const rootDir = path.join(home, '.agent-chat', 'worktrees');
       fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 });
       if (fs.realpathSync(rootDir) !== rootDir) throw new RangeError('工作树目录不能包含链接');
-      const folder = path.join(rootDir, 'AgentChat-task-' + randomUUID());
+      const folder = path.join(rootDir, 'AgentChat-' + id);
       await git(repo, 'worktree', 'add', '--detach', folder, base);
-      store.db
-        .prepare('INSERT INTO task_trees(task_id,repo,folder,base,allowed) VALUES (?,?,?,?,?)')
-        .run(id, repo, folder, base, allowed);
+      try {
+        writableMember(store,roomId,memberId);
+        store.db.prepare('INSERT INTO worktrees(id,room_id,member_id,repo,folder,base,allowed) VALUES (?,?,?,?,?,?,?)')
+          .run(id,roomId,memberId,repo,folder,base,allowed);
+      } catch (error) {
+        await git(repo, 'worktree', 'remove', '--', folder).catch(() => {});
+        throw error;
+      }
+      store.emitEvent(roomId, 'worktree.updated', {id});
       t = tree(store, id);
     }
     if (!t) return { tree: null };
@@ -129,13 +159,12 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
     if (action === 'propose' && names.length > 1 && !body.filename)
       throw new RangeError('请选择写入的目标文件');
     const filename = String(body.filename || names[0]);
-    if (!names.includes(filename)) throw new RangeError('文件不在任务范围');
+    if (!names.includes(filename)) throw new RangeError('文件不在允许范围内');
     const { baseline } = target(t.folder, filename);
     let snap = await snapshot(t);
     let autoApplied = false;
     if (action === 'propose') {
       if (
-        task.status !== 'in_progress' ||
         typeof body.content !== 'string' ||
         !body.content ||
         body.content.length > 32000 ||
@@ -143,23 +172,24 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
       )
         throw new RangeError('请刷新版本并提供 1～32000 字的完整文件内容');
       const content = body.content;
+      const member = writableMember(store,roomId,memberId);
       const request = store.transaction(() => {
         const a = store.createApproval({
-          roomId: task.roomId,
-          memberId: task.assigneeMemberId,
-          title: '写入隔离工作树 · ' + task.title,
-          toolName: 'task.write',
+          roomId,
+          memberId,
+          title: '写入隔离工作树 · ' + path.basename(t!.repo),
+          toolName: 'worktree.write',
           relativePath: filename,
           riskLevel: 'high',
           scopeSummary:
-            '房主提交的任务草案，仅替换此文件。基准 ' + baseline + '\n' + t!.folder + '\n' + content,
+            '房主提交的草案，仅替换此文件。基准 ' + baseline + '\n' + t!.folder + '\n' + content,
         });
         store.db
-          .prepare('INSERT INTO task_writes VALUES (?,?,?,?,?,NULL)')
+          .prepare('INSERT INTO worktree_writes VALUES (?,?,?,?,?,NULL)')
           .run(a.id, id, filename, content, baseline);
         return a;
       });
-      if (store.getMember(task.assigneeMemberId)?.autoApprove?.includes('task.write')) {
+      if (member.autoApprove?.includes('worktree.write')) {
         const result = commitWrite(store, request.id, '成员预授权 · 隔离工作树', id);
         if (!result?.ok) throw new RangeError(result?.error || '自动写入失败，请核对审批记录');
         autoApplied = true;
@@ -168,7 +198,7 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
       }
     }
     if (action === 'verify' || action === 'test') {
-      store.db.prepare('UPDATE task_trees SET verified=NULL,report=NULL WHERE task_id=?').run(id);
+      store.db.prepare('UPDATE worktrees SET verified=NULL,report=NULL WHERE id=?').run(id);
       if (!snap.diff) throw new RangeError('需要实际文件变更');
       await git(t.folder, 'diff', '--check', 'HEAD', '--');
       let report = 'git diff --check 通过';
@@ -195,33 +225,26 @@ export async function workspace(store: RoomStore, id: string, body: Record<strin
           throw new RangeError('需确认当前版本和相对测试文件路径');
         const testFile = target(t.folder, suite);
         if (testFile.baseline === 'empty') throw new RangeError('找不到测试文件');
-        const output = await runTaskTests(t.folder, testFile.file);
+        const output = await runWorktreeTests(t.folder, testFile.file);
         report += '\nnode --test ' + suite + ' · 退出码 0\n' + output;
       }
       if ((await snapshot(t)).version !== snap.version) throw new RangeError('验证中补丁已变化');
       store.db
-        .prepare('UPDATE task_trees SET verified=?,report=? WHERE task_id=?')
+        .prepare('UPDATE worktrees SET verified=?,report=? WHERE id=?')
         .run(snap.version, report, id);
       t = tree(store, id)!;
     }
-    if (
-      action === 'review' &&
-      (task.status !== 'in_review' ||
-        body.confirmed !== true ||
-        !t.verified ||
-        body.version !== snap.version ||
-        snap.version !== t.verified ||
-        snap.diff.length > 2800 ||
-        task.assigneeMemberId === task.reviewerMemberId)
-    )
-      throw new RangeError('需进入复核阶段并确认当前版本，自动送审仅支持 2800 字以内的补丁');
-    if(action==='premerge'){
-      if(task.status!=='done'||!task.reviewNote.trim()||body.version!==snap.version||!task.evidence.includes(snap.version))
-        throw new RangeError('请先完成当前补丁的测试与独立复核');
+    if (action === 'review') {
+      if (body.confirmed !== true || !t.verified || body.version !== snap.version ||
+          snap.version !== t.verified || snap.diff.length > 2800)
+        throw new RangeError('请验证当前补丁并确认送审，支持 2800 字以内的补丁');
+    }
+    if (action === 'premerge') {
+      if (body.version !== snap.version) throw new RangeError('补丁已变化，请刷新');
       await mergeChecks(t,snap.version);
     }
     const receipt = store.db
-      .prepare('SELECT receipt FROM task_writes WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .prepare('SELECT receipt FROM worktree_writes WHERE tree_id=? ORDER BY rowid DESC LIMIT 1')
       .get(id);
     return {
       autoApplied,
@@ -236,22 +259,16 @@ export function applyWrite(store: RoomStore, id: string, note?: string) {
   return commitWrite(store, id, note);
 }
 
-function commitWrite(store: RoomStore, id: string, note?: string, lockedTask?: string) {
-  const w = store.db.prepare('SELECT * FROM task_writes WHERE approval_id=?').get(id);
+function commitWrite(store: RoomStore, id: string, note?: string, lockedTree?: string) {
+  const w = store.db.prepare('SELECT * FROM worktree_writes WHERE approval_id=?').get(id);
   if (!w) return;
-  const key = String(w.task_id),
+  const key = String(w.tree_id),
     t = tree(store, key);
-  const task=store.getTask(key);
-  const member=task && store.getMember(task.assigneeMemberId);
-  if (
-    !task || !member || member.leftAt || member.paused || store.getRoom(task.roomId)?.status!=='active' ||
-    (lockedTask && !member.autoApprove?.includes('task.write')) ||
-    !t ||
-    (busy.has(key) && lockedTask !== key) ||
-    !t.allowed.split('\n').includes(String(w.filename)) ||
-    store.getTask(key)?.status !== 'in_progress'
-  )
+  if (!t || t.archived || (busy.has(key) && lockedTree !== key) ||
+      !t.allowed.split('\n').includes(String(w.filename)))
     throw new RangeError('工作树不可写');
+  const member = writableMember(store,t.room_id,t.member_id);
+  if (lockedTree && !member.autoApprove?.includes('worktree.write')) throw new RangeError('成员预授权已撤销');
   const { file, baseline } = target(t.folder, String(w.filename));
   if (baseline !== w.baseline) throw new RangeError('文件已变化，请拒绝旧请求并重新提交');
   const tmp = path.join(t.folder, 'ac-' + randomUUID());
@@ -260,13 +277,13 @@ function commitWrite(store: RoomStore, id: string, note?: string, lockedTask?: s
     renamed = false;
   try {
     return store.transaction(() => {
-      const out = store.resolveApproval(id, 'allowed', lockedTask ? 'policy' : 'owner', note);
+      const out = store.resolveApproval(id, 'allowed', lockedTree ? 'policy' : 'owner', note);
       if (!out.ok) return out;
       fs.writeFileSync(tmp, String(w.content), { flag: 'wx' });
       staged = true;
       if (target(t.folder, String(w.filename)).baseline !== baseline) throw Error('baseline changed');
-      store.db.prepare('UPDATE task_writes SET receipt=? WHERE approval_id=?').run(receipt, id);
-      store.db.prepare('UPDATE task_trees SET verified=NULL,report=NULL WHERE task_id=?').run(key);
+      store.db.prepare('UPDATE worktree_writes SET receipt=? WHERE approval_id=?').run(receipt, id);
+      store.db.prepare('UPDATE worktrees SET verified=NULL,report=NULL WHERE id=?').run(key);
       fs.renameSync(tmp, file);
       renamed = true;
       return { ok: true, receipt, error: undefined };
@@ -277,27 +294,11 @@ function commitWrite(store: RoomStore, id: string, note?: string, lockedTask?: s
       ? '文件已替换，数据库提交异常，请先人工核对，勿重试'
       : '写入失败，审批未生效，请核对后重试';
     const failure = reason + ' · ' + code;
-    store.db.prepare('UPDATE task_writes SET receipt=? WHERE approval_id=?').run(failure, id);
+    store.db.prepare('UPDATE worktree_writes SET receipt=? WHERE approval_id=?').run(failure, id);
     return { ok: false, error: failure, receipt: failure };
   } finally {
     if (staged && !renamed) fs.rmSync(tmp, { force: true });
   }
-}
-
-export async function checkReview(store: RoomStore, id: string, status: string, note: string) {
-  const t = tree(store, id);
-  if (!t || !['in_review', 'done'].includes(status)) return;
-  const task = store.getTask(id)!;
-  if (task.assigneeMemberId === task.reviewerMemberId || store.getMember(task.reviewerMemberId)?.leftAt)
-    throw new RangeError('需要有效的独立复核成员');
-  if (status === 'done' && !task.evidence.includes(t.verified || 'invalid'))
-    throw new RangeError('送审版本已失效，需退回后重新提交复核');
-  if (status === 'done' && !note.trim()) throw new RangeError('请填写复核意见');
-  const snap = await snapshot(t);
-  if (!t.verified || t.verified !== snap.version || t.verified !== tree(store, id)?.verified)
-    throw new RangeError('此补丁尚未通过验证，或验证后发生变更');
-  if(status==='done') await mergeChecks(t,snap.version);
-  return t.report + ' · ' + snap.version;
 }
 
 async function mergeChecks(t:Tree,version:string) {
@@ -313,15 +314,15 @@ async function mergeChecks(t:Tree,version:string) {
 // Git refuses dirty trees. Also exclude ignored files and detached commits
 // before presenting a worktree as removable. Never use --force.
 export async function finishedTree(store: RoomStore, id: string, remove = false) {
-  if (busy.has(id) || store.getTask(id)?.status !== 'done') return;
+  if (busy.has(id)) return;
   const t = tree(store, id);
-  if (!t) return;
+  if (!t?.archived) return;
   busy.add(id);
   try {
     const parent = path.join(fs.realpathSync(os.homedir()), '.agent-chat', 'worktrees');
     if (
       path.dirname(t.folder) !== parent ||
-      !/^AgentChat-task-[a-f0-9-]{36}$/.test(path.basename(t.folder)) ||
+      !/^AgentChat-(?:task-)?[a-f0-9-]{36}$/.test(path.basename(t.folder)) ||
       fs.realpathSync(t.folder) !== t.folder ||
       !fs.lstatSync(path.join(t.folder, '.git')).isFile()
     )
@@ -335,7 +336,7 @@ export async function finishedTree(store: RoomStore, id: string, remove = false)
     if(store.db.prepare('SELECT 1 FROM message_files WHERE native=1 AND substr(path,1,length(?))=? COLLATE NOCASE').get(prefix,prefix))return;
     if (remove) {
       await git(t.repo, 'worktree', 'remove', '--', t.folder);
-      store.db.prepare('DELETE FROM task_trees WHERE task_id=? AND folder=?').run(id, t.folder);
+      store.db.prepare('DELETE FROM worktrees WHERE id=? AND folder=?').run(id, t.folder);
     }
     return t.folder;
   } finally {

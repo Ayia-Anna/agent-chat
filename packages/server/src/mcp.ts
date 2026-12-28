@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { roomFiles, toolContent } from './mcp-files.ts';
 import { createHash } from 'node:crypto';
 import { nativeHint } from './native-exports.ts';
@@ -205,6 +207,7 @@ export class AgentChatMcpHandler {
     bindingId: string,
     nativeSessionId: string,
     toolName: string,
+    queued = false,
   ): { ok: true; binding: NonNullable<ReturnType<RoomStore['getBinding']>> } | { ok: false; error: string } {
     const binding = this.store.getBinding(bindingId);
     if (!binding || binding.status !== 'active') {
@@ -215,7 +218,10 @@ export class AgentChatMcpHandler {
     if (binding.nativeSessionId !== nativeSessionId) {
       return { ok: false, error: '会话身份不匹配，拒绝跨会话访问（T07）' };
     }
-    if (this.opts.requireHookEvidenceInSharedProcess ?? !binding.isDemo) {
+    if (queued) {
+      if(binding.product!=='antigravity'||binding.isDemo||toolName!=='room_reply')
+        return {ok:false,error:'无效的离线回复'};
+    } else if (this.opts.requireHookEvidenceInSharedProcess ?? !binding.isDemo) {
       const hasEvidence = this.store.consumeHookEvidence(binding.product, nativeSessionId, toolName);
       if (!hasEvidence) {
         return { ok: false, error: '共享 MCP 进程缺少宿主 Hook 会话关联证据，拒绝读取或自动发布（T07）' };
@@ -224,7 +230,56 @@ export class AgentChatMcpHandler {
     return { ok: true, binding };
   }
 
+  // The root hook and stdio peer must have agreed at capture time. A queued
+  // answer still needs the original, unspent DB challenge at publication time.
+  // Only the local service calls this method. It is not an MCP tool.
+  collectReplies(dir:string,port:number) {
+    const prefix='reply-'+port+'-';
+    const grants='reply-grant-'+port+'-';
+    let names:string[];
+    try { names=fs.readdirSync(dir); } catch { return; }
+    for(const name of names) {
+      const file=path.join(dir,name);
+      try {
+        if(name.startsWith(grants) && name.endsWith('.json')){
+          if(Date.now()-fs.statSync(file).mtimeMs>60000)fs.unlinkSync(file);
+          continue;
+        }
+        if(!name.startsWith(prefix)||!/^del_[a-f0-9]{12}\.json$/.test(name.slice(prefix.length)))continue;
+        const id=name.slice(prefix.length,-5);
+        const d=this.store.getDelivery(id);
+        if(!d)continue; // A separate database may use the same service port.
+        const stat=fs.lstatSync(file);
+        if(!stat.isFile()||stat.size>32*1024*1024)continue;
+        const {grant,at,args}=JSON.parse(fs.readFileSync(file,'utf8'));
+        const binding=this.store.getBinding(d.bindingId);
+        if(!binding || binding.product!=='antigravity' || binding.isDemo ||
+           args?.deliveryId!==id || args.bindingId!==d.bindingId || args.nativeSessionId!==binding.nativeSessionId ||
+           grant?.conversationId!==binding.nativeSessionId || !Number.isSafeInteger(at) ||
+           !Number.isSafeInteger(grant.at) || at<grant.at || at-grant.at>30000)continue;
+        if(d.state==='published'||d.state==='cancelled'||d.state==='failed'||d.review==='closed'||
+           binding.status!=='active'||binding.bindingEpoch!==d.bindingEpoch||this.store.getMember(d.targetMemberId)?.leftAt){
+          fs.unlinkSync(file);
+          continue;
+        }
+        if(this.store.getConnectorConfig('antigravity')?.enabled===false ||
+           this.store.getRoom(d.roomId)?.status!=='active'||this.store.getMember(d.targetMemberId)?.paused)continue;
+        if(!this.store.db.prepare('SELECT 1 FROM reply_challenges WHERE delivery_id=? AND challenge=?')
+          .get(id,String(args.challenge??''))){
+          fs.unlinkSync(file);
+          continue;
+        }
+        const result=this.invoke('room_reply',args,true);
+        if(result.ok)fs.unlinkSync(file);
+      }catch { /* A temporary lock must not lose a reply or block other rooms. */ }
+    }
+  }
+
   callTool(name: string, args: Record<string, unknown>): Record<string, unknown> {
+    return this.invoke(name,args,false);
+  }
+
+  private invoke(name:string,args:Record<string,unknown>,queued:boolean):Record<string,unknown> {
     if (name === 'room_join') {
       const defaultCap: CapabilityDeclaration = {
         discover: 'pair',
@@ -252,7 +307,7 @@ export class AgentChatMcpHandler {
 
     const bindingId = String(args.bindingId ?? '');
     const nativeSessionId = String(args.nativeSessionId ?? '');
-    const verified = this.verifyCaller(bindingId, nativeSessionId, name);
+    const verified = this.verifyCaller(bindingId, nativeSessionId, name, queued);
     if (!verified.ok) return { ok: false, error: verified.error };
     const { binding } = verified;
 
@@ -311,10 +366,13 @@ export class AgentChatMcpHandler {
         return { ok: false, error: '无法读取已终结或缺少宿主单次证据的投递' };
       }
       const challenge = live ? generateSecretToken(24) : undefined;
-      if (challenge)
+      if (challenge) {
         this.store.db
           .prepare('INSERT OR REPLACE INTO reply_challenges VALUES (?,?)')
           .run(deliveryId, challenge);
+        if (!del.recipientRead)
+          this.store.emitEvent(del.roomId, 'delivery.updated', { delivery: { ...del, recipientRead: true } });
+      }
       return {
         ok: true,
         challenge,
@@ -378,7 +436,7 @@ export class AgentChatMcpHandler {
       const res = this.store.transaction(() => {
         if (
           live &&
-          (!takeGrant(deliveryId) ||
+          ((!queued && !takeGrant(deliveryId)) ||
             !this.store.db
               .prepare('SELECT 1 FROM reply_challenges WHERE delivery_id=? AND challenge=?')
               .get(deliveryId, String(args.challenge ?? '')))

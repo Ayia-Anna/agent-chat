@@ -62,7 +62,32 @@ export function localService() {
   return url;
 }
 
-// A stdio peer holds no DB, adapter instances or UI token. Fail closed on outage.
+// The stdio process has no room DB. Only persist an explicit Antigravity
+// reply accompanied by a fresh root-conversation hook grant. Never queue asks.
+function saveReply(url:URL,line:string) {
+  try {
+    const req=JSON.parse(line);
+    if(req.method!=='tools/call'||req.params?.name!=='room_reply')return false;
+    const args=req.params.arguments;
+    if(!/^del_[a-f0-9]{12}$/.test(args?.deliveryId)||!args?.challenge||!args.bindingId||!args.nativeSessionId)return false;
+    const dir=privateDirectory();
+    const grantFile=path.join(dir,'reply-grant-'+url.port+'-'+args.deliveryId+'.json');
+    const grant=JSON.parse(fs.readFileSync(grantFile,'utf8'));
+    const at=Date.now();
+    if(!Number.isSafeInteger(grant.at)||grant.at>at||at-grant.at>30000||grant.conversationId!==args.nativeSessionId)return false;
+    const dest=path.join(dir,'reply-'+url.port+'-'+args.deliveryId+'.json');
+    const tmp=dest+'.'+randomUUID();
+    try {
+      fs.writeFileSync(tmp,JSON.stringify({grant,at,args}),{mode:0o600,flag:'wx'});
+      // A second attempt cannot replace the first accepted answer.
+      fs.linkSync(tmp,dest);
+    }finally{fs.rmSync(tmp,{force:true})}
+    fs.rmSync(grantFile,{force:true});
+    return true;
+  }catch{return false}
+}
+
+// A stdio peer holds no DB, adapter instances or UI token.
 export async function forwardMcp() {
   const url = localService();
   const file = path.join(privateDirectory(), 'service-' + url.port + '.json');
@@ -92,6 +117,12 @@ export async function forwardMcp() {
       }
       if (res.status !== 202) process.stdout.write(JSON.stringify(await res.json()) + '\n');
     } catch {
+      if(request?.id!==undefined && saveReply(url,line)) {
+        const queued={ok:true,queued:true,notice:'已在本机保存，群聊重连后补收。请勿再次发送。'};
+        process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,
+          result:{content:[{type:'text',text:JSON.stringify(queued)}]}})+'\n');
+        return;
+      }
       if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc:'2.0', id:request.id,
         error:{code:-32000, message:failure+'。未自动重试。'} }) + '\n');
     }

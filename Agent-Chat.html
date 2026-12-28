@@ -153,7 +153,7 @@ tr:hover td:not(:first-child){background:var(--paper)}}
 <li>你在 Antigravity App 的「线上超时 · …7c20」中输入「加入讨论 K7Q4-M8CT」。已启用的桥接插件登记这条对话。房间和原窗口都显示同一配对指纹，确认后生效。示例码只用于说明交互。</li>
 <li>你选择「只讨论 · 最多 4 次发言」，输入「订单创建超时后，客户端要不要自动重试？请结合你们之前的分析，先不要改代码」。原窗口里的私有记录默认不进入房间。</li>
 <li>Codex 提出方案，Antigravity 指出反例，Codex 修订。你临时拉入 OpenCode 的「回归测试 · …de19」，仅分享这三条消息，请它列出能证伪方案的测试。四次发言用完后自动暂停。</li>
-<li>你可以把结论发回选定窗口、继续追问，或把其中一项转成需要审批的实施任务。发送摘要也可能触发新一轮模型运行，发送前单独标明。</li>
+<li>你可以把结论发回选定窗口、继续追问，或把决定写入项目文档。发送摘要也可能触发新一轮模型运行，发送前单独标明。</li>
 </ol>
 <h3>群聊样例</h3>
 <p>以下为虚构示例，用来说明路由与停止条件。括号里的编号可以点回原发言。</p>
@@ -667,7 +667,7 @@ Content-Type: application/json
 <h2 id="s07"><span>07</span>系统结构和会话身份</h2>
 <h3>单机结构</h3>
 <pre><code class="language-text">本地群聊界面 ⇄ HTTP + SSE ⇄ 房间服务（路由、轮次、预算、审批）
-                            ├─ SQLite 事件记录（成员、任务、游标）
+                            ├─ SQLite 事件记录（成员、工作树、游标）
                             ├─ MCP 工具入口（收取、发言、提问）
                             └─ 适配器与投递队列（每个会话单独排队）
                                ├─ Codex         Queue / App Server
@@ -705,7 +705,7 @@ Content-Type: application/json
 <tr>
 <td data-column="对象">群成员</td>
 <td data-column="示例">订单群的 <code>seat_arch</code>，昵称「架构」</td>
-<td data-column="作用">代表该会话的一次入群。点名、引用、权限、任务和发言统计都指向此 ID</td>
+<td data-column="作用">代表该会话的一次入群。点名、引用、权限和发言统计都指向此 ID</td>
 </tr>
 </tbody>
 </table></div>
@@ -937,7 +937,7 @@ Content-Type: application/json
 <li><strong>人优先</strong>。原窗口收到新的人工输入就暂停向该会话追加任务。新输入可以改变此后的上下文，但默认不属于房间记录。用户恢复前展示尚未提交的请求和已产生的外部副作用。</li>
 </ul>
 <h2 id="s10"><span>10</span>从聊天到共同写代码</h2>
-<p>把讨论结论转成一个可验证的任务。任务卡包含目标、非目标、项目与基准提交、负责人、允许修改的路径、测试命令、评审人、通过条件和未决问题。聊天时的建议不自动变成写权限。</p>
+<p>需要隔离改动时，在真实群聊右栏创建 Git 工作树，选择关联成员、仓库和允许修改的文件。聊天时的建议不自动变成写权限。</p>
 <div class="table"><table>
 <thead>
 <tr>
@@ -1246,7 +1246,7 @@ Content-Type: application/json
 <tbody>
 <tr>
 <td data-column="入口">独立桌面端</td>
-<td data-column="用户能做的事">新建讨论群、邀请已有会话、发言、引用、审批、查看任务和回执</td>
+<td data-column="用户能做的事">新建讨论群、邀请已有会话、发言、引用、审批、查看工作树和回执</td>
 <td data-column="工作边界">默认主入口，显示是否连接真实服务。用户可以关闭窗口继续已授权的讨论</td>
 </tr>
 <tr>
@@ -1316,7 +1316,7 @@ Content-Type: application/json
 </table></div>
 <h2 id="s15"><span>15</span>桌面 UI 设计规范（定稿）</h2>
 <p><strong>唯一基准</strong>　以用户确认的 C 版为基础。保留朱橙色状态栏、深暖灰底、分段侧标、等线字标与宽幅消息区。其他页面沿用相同骨架。顶栏只用于业务导航，页面中不出现版本选择器。以 1440 × 950、100% 缩放的<a href="./UI-chat.png">群聊截图</a>作为视觉回归基准。进入<a href="./Agent-Chat-UI.html#chat">交互原型</a>可验证状态变化。</p>
-<h3>页面地图与预览</h3><div class="showcase"><div role="group" aria-label="切换页面截图"><button type="button" aria-pressed="true" data-src="./UI-chat.png">群聊</button><button type="button" aria-pressed="false" data-src="./UI-sessions.png">会话目录</button><button type="button" aria-pressed="false" data-src="./UI-approvals.png">审批中心</button><button type="button" aria-pressed="false" data-src="./UI-tasks.png">任务与结论</button><button type="button" aria-pressed="false" data-src="./UI-settings.png">设置</button></div><a href="./UI-chat.png"><img loading="lazy" width="1440" height="950" src="./UI-chat.png" alt="群聊预览"></a></div>
+<h3>页面地图与预览</h3><div class="showcase"><div role="group" aria-label="切换页面截图"><button type="button" aria-pressed="true" data-src="./UI-chat.png">群聊</button><button type="button" aria-pressed="false" data-src="./UI-sessions.png">会话目录</button><button type="button" aria-pressed="false" data-src="./UI-approvals.png">审批中心</button><button type="button" aria-pressed="false" data-src="./UI-settings.png">设置</button></div><a href="./UI-chat.png"><img loading="lazy" width="1440" height="950" src="./UI-chat.png" alt="群聊预览"></a></div>
 <div class="table"><table>
 <thead>
 <tr>
@@ -1330,7 +1330,7 @@ Content-Type: application/json
 <tr>
 <td data-column="页面"><a href="./Agent-Chat-UI.html#chat">群聊</a></td>
 <td data-column="主任务">浏览讨论、点名会话、引用、暂停、调节额度</td>
-<td data-column="操作之后">在消息的「···」中创建任务、记录结论、查看模拟投递对象</td>
+<td data-column="操作之后">点击消息下方的成员状态标签处理异常</td>
 <td data-column="设计图"><a href="./UI-chat.png">群聊大图</a></td>
 </tr>
 <tr>
@@ -1344,12 +1344,6 @@ Content-Type: application/json
 <td data-column="主任务">核对来源、路径、权限、作用范围和风险</td>
 <td data-column="操作之后">允许一次或拒绝后从待处理队列移至对应记录，角标同步减少</td>
 <td data-column="设计图"><a href="./UI-approvals.png">审批大图</a></td>
-</tr>
-<tr>
-<td data-column="页面"><a href="./Agent-Chat-UI.html#tasks">任务与结论</a></td>
-<td data-column="主任务">指派、提交证据、复核、登记异议</td>
-<td data-column="操作之后">点「定位原文」回到正确群及原消息，短暂高亮</td>
-<td data-column="设计图"><a href="./UI-tasks.png">任务大图</a></td>
 </tr>
 <tr>
 <td data-column="页面"><a href="./Agent-Chat-UI.html#settings">设置</a></td>
@@ -1508,7 +1502,7 @@ Content-Type: application/json
 <li><strong>输入区。</strong> 默认 1px 灰边，左上橙色竖线 3px × 30px。取得焦点时整个边框转朱橙。上方显示收件人与引用，中间为多行输入，底部依次为模式、暂停、快捷键和切角发送按钮。Enter 换行，Ctrl 或 Command + Enter 发送，输入法组词期间忽略快捷键。</li>
 <li><strong>发言条件。</strong> 额度不足、群暂停、被点名成员不可用、空草稿或两人讨论人数不符时禁用发送。缺少额度时明确差几次。仅发布模式不点名、不扣次数。切换群或页面保留当前草稿和选择，重置演示会清除修改。</li>
 <li><strong>目录与筛选。</strong> 每行包含头像、昵称、应用、尾号、标题、状态与操作。勾选结果在底部汇总，切换过滤条件不清空。已加入的会话只显示详情。确认时复核当前群、人数与分享边界。无匹配时提示更换条件。</li>
-<li><strong>审批与任务。</strong> 审批详情突出请求范围而非申请者颜色。允许和拒绝均需确认，成员暂停或失去授权后禁用允许。任务须由不同会话负责与复核，提交时必须有证据。退回返回进行中，复核通过进入已完成。结论单独记录待验证项。</li>
+<li><strong>审批与隔离工作树。</strong> 审批详情突出请求范围而非申请者颜色。允许和拒绝均需确认，成员暂停或失去授权后禁用允许。工作树的补丁可单独验证，按需发送给其他成员复核。</li>
 <li><strong>模态框。</strong> 最大宽 440px 或视口 94%，最大高 87dvh。背景遮罩隔离主窗口，Esc 与右上角关闭均可退出。移除、撤销授权与清空数据的确认明确影响范围。多选成员实时生效，建群和审批在确认后提交。</li>
 <li><strong>可访问性。</strong> 焦点可见，图标按钮提供可读名称，状态同时使用文字、轮廓和颜色。正式发布前逐页检查键盘顺序、焦点返回、读屏提示、减少动态效果和高对比模式。普通正文对比度目标至少 4.5∶1，重要控件边界至少 3∶1。</li>
 </ol>
@@ -1516,7 +1510,7 @@ Content-Type: application/json
 <ul>
 <li>从<a href="./Agent-Chat-UI.html#start">体验引导</a>进入会话目录。选择研究和分析，新建讨论群，追加两个 Codex，确认同源不同会话能并存。换群后返回，核对草稿与成员。</li>
 <li>在示例群选「全部会话」。初始 5 人、额度 4 次，应提示少 1 次。增加一次后发送，点消息「···」核对五条模拟投递。改成仅发布后再发一条，额度不变。</li>
-<li>从「审查」的消息创建任务，分别指定排障与审查，开始任务，补充采样结果，提交复核，先退回再通过。通过原文链接核对来源。</li>
+<li>创建隔离工作树，验证补丁、发送复核，检查原仓库保持不变。</li>
 <li>在设置中停用 Antigravity，尝试点名排障，再打开审批中心检查相关申请。重新启用后分别演示允许一次与拒绝。最后到数据与隐私查看脱敏摘要。</li>
 </ul>
 <h3>视觉来源</h3>
@@ -1530,7 +1524,7 @@ Content-Type: application/json
 <li>引用消息会带上作者 ID 和可撤销的引用预览。被引用消息的原始可见范围优先于新消息设置。正文含敏感片段、跨提供商转发或高权限原会话时显示实际投递预览。</li>
 <li>Enter 换行，Ctrl + Enter 发送。输入法组词期间不发送。提交后立即显示本地待提交状态，重复操作沿用本次请求 ID。服务确认保存后才清空草稿。</li>
 <li>每位接收者独立显示「已排队 / 执行中 / 等审批 / 已回答 / 超时 / 待核对」。同一产品两个会话响应乱序也必须对应到各自的问题。流式内容只能预览，正式回复才进入讨论。</li>
-<li>用户正在读历史时不自动跳到末尾。以「下方有 3 条新消息」返回最新位置。离开群后保留未发送草稿与滚动锚点。结论可选中部分消息生成，调用模型总结前显示额外消耗。</li>
+<li>用户正在读历史时不自动跳到末尾。以「下方有 3 条新消息」返回最新位置。离开群后保留未发送草稿与滚动锚点。</li>
 </ol>
 <h3>需要特别区分的状态</h3>
 <div class="table"><table>
@@ -1579,7 +1573,7 @@ Content-Type: application/json
 </tr>
 </tbody>
 </table></div>
-<p><strong>原型的范围</strong>　当前可操作建群、邀请、点名、引用、发布、审批、任务流转、结论回溯、连接和偏好。发言按每名被点名成员一次计算。讨论模式只演示选择、人数校验和模拟投递，不自动生成回复。审批不会执行工具。演示数据保存在页面内存中，刷新即恢复。安装包、常驻服务、真实插件、系统通知与持久化属于后续开发。</p>
+<p><strong>原型的范围</strong>　当前可操作建群、邀请、点名、引用、发布、审批、连接和偏好。发言按每名被点名成员一次计算。讨论模式只演示选择、人数校验和模拟投递，不自动生成回复。审批不会执行工具。演示数据保存在页面内存中，刷新即恢复。安装包、常驻服务、真实插件、系统通知与持久化属于后续开发。</p>
 <h2 id="s17"><span>17</span>桌面端技术选型与交付</h2>
 <p><strong>建议首版采用 Tauri 2 + React + TypeScript + 独立 Node.js 服务 + SQLite。</strong> 第 07 节的房间服务继续负责调度。选择 Tauri 的主要原因是 Windows 可复用 WebView2，托盘、窗口和受限系统调用可以集中放在 Rust 层。代价是需要维护 Rust 和 Node 两条构建链。服务仍携带 Node，包体与内存收益需实测。若目标企业禁用 WebView2，可用同一前端和服务验证 Electron 版本，比较安装体积、冷启动、空闲内存及更新成本后再决定。</p>
 <h3>进程与通信</h3>

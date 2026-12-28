@@ -175,8 +175,6 @@ export function deleteRoom(this: RoomStore, id:string, mode:Mode) {
       'DELETE FROM session_leases WHERE holder_id IN (SELECT id FROM deliveries WHERE room_id=?)',
       'DELETE FROM reviews WHERE delivery_id IN (SELECT id FROM deliveries WHERE room_id=?)',
       'DELETE FROM delivery_approvals WHERE delivery_id IN (SELECT id FROM deliveries WHERE room_id=?)',
-      'DELETE FROM task_writes WHERE task_id IN (SELECT id FROM tasks WHERE room_id=?)',
-      'DELETE FROM task_trees WHERE task_id IN (SELECT id FROM tasks WHERE room_id=?)',
       'DELETE FROM events WHERE room_id=?',
       'DELETE FROM rooms WHERE id=?',
     ]) this.db.prepare(sql).run(id);

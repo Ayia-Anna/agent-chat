@@ -212,7 +212,7 @@ export function updateMember(
         (cur.allowNativeOutput === undefined || typeof patch.allowNativeOutput !== 'boolean'))
       throw new RangeError('该成员不支持原生生成文件和图片');
     if (patch.autoApprove !== undefined) {
-      const allowed = ['task.write'];
+      const allowed = ['worktree.write'];
       if (
         cur.memberType !== 'agent' ||
         !Array.isArray(patch.autoApprove) ||
@@ -311,19 +311,13 @@ export function removeMember(
   this: RoomStore,
   roomId: string,
   memberId: string,
-): { ok: boolean; cancelledDeliveries: number; openTaskCount: number } {
+): { ok: boolean; cancelledDeliveries: number } {
   const ts = nowIso();
   return this.transaction(() => {
     const cur = this.getMember(memberId);
     if (!cur || cur.roomId !== roomId || cur.leftAt || cur.memberType === 'human') {
-      return { ok: false, cancelledDeliveries: 0, openTaskCount: 0 };
+      return { ok: false, cancelledDeliveries: 0 };
     }
-    const openTasks = this.db
-      .prepare(
-        "SELECT COUNT(*) AS c FROM tasks WHERE room_id = ? AND (assignee_member_id = ? OR reviewer_member_id = ?) AND status != 'done'",
-      )
-      .get(roomId, memberId, memberId) as { c: number };
-
     this.db.prepare('UPDATE members SET left_at = ?, paused = 1 WHERE member_id = ?').run(ts, memberId);
     const cancelled = this.db
       .prepare(
@@ -345,7 +339,6 @@ export function removeMember(
     return {
       ok: true,
       cancelledDeliveries: cancelled.length,
-      openTaskCount: Number(openTasks.c),
     };
   });
 }

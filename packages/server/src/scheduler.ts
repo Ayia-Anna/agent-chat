@@ -1,4 +1,6 @@
-import { assignmentOpen } from './dispatch.ts';
+import {setTimeout as delay} from 'node:timers/promises';
+import {decodeTurn,startTurn,processAlive,turnControls} from './turn-jobs.ts';
+import type {SubmitDeliveryInput,SubmitDeliveryResult} from './adapters/types.ts';
 import {timer} from './diagnostics.ts';
 import type { RoomJournal } from './journal.ts';
 import { RoomRouter } from './router.ts';
@@ -55,8 +57,12 @@ export class RoomScheduler {
   private readonly sessions = new Map<string, Promise<void>>();
   private readonly pools = new Map<string, { busy: number; waiters: Array<() => void> }>();
 
+  private readonly durable: boolean;
+  private detached = false;
+  detach() { this.detached = true; }
   readonly journal?: RoomJournal;
-  constructor(store: RoomStore, adapters: AdapterRegistry, journal?: RoomJournal) {
+  constructor(store: RoomStore, adapters: AdapterRegistry, journal?: RoomJournal, durable=false) {
+    this.durable=durable;
     this.journal = journal;
     this.store = store;
     this.adapters = adapters;
@@ -216,26 +222,13 @@ export class RoomScheduler {
     return result;
   }
 
-  review(roomId: string, id: string, adopt: boolean) {
+  review(roomId: string, id: string, adopt: boolean, expected?: {state:string; updatedAt:string}) {
     return this.store.transaction(() => {
       const d = this.store.getDelivery(id);
-      if (
-        !d ||
-        d.roomId !== roomId ||
-        ![
-          'unknown_submit',
-          'ambiguous',
-          'cancelled',
-          'failed',
-          'queued_not_woken',
-          'pending',
-          'running',
-          'accepted',
-          'candidate',
-        ].includes(d.state) ||
-        this.store.db.prepare('SELECT 1 FROM reviews WHERE delivery_id=?').get(id)
-      )
+      if (!d || d.roomId !== roomId || (d.review !== 'waiting' && d.review !== 'check'))
         throw new RangeError('该项已处理或不在本群');
+      if (expected && (d.state !== expected.state || d.updatedAt !== expected.updatedAt))
+        throw new RangeError('成员状态已更新，请重新查看这条消息');
       if (adopt) {
         if (!d.candidateText) throw new RangeError('没有可采纳的候选文本');
         const original = this.store.getMessage(d.messageId)!;
@@ -251,10 +244,11 @@ export class RoomScheduler {
         });
         if (!result.ok) throw new RangeError(result.error);
       }
-      this.store.updateDeliveryState(id, { state: 'cancelled', errorText: '人工结束等待' });
-      this.store.db
-        .prepare('INSERT INTO reviews VALUES (?,?,?)')
-        .run(id, adopt ? 'adopt' : 'close', nowIso());
+      this.store.db.prepare('INSERT INTO reviews VALUES (?,?,?)').run(id, adopt ? 'adopt' : 'close', nowIso());
+      // Terminal rows keep their original failure or cancellation reason.
+      if (d.state === 'failed' || d.state === 'cancelled')
+        this.store.emitEvent(roomId, 'delivery.reviewed', {id});
+      else this.store.updateDeliveryState(id, { state: 'cancelled', errorText: '人工结束等待' });
       return { ok: true };
     });
   }
@@ -301,7 +295,7 @@ export class RoomScheduler {
     isDemo: boolean,
   ): Promise<void> {
     const del = this.store.getDelivery(deliveryId);
-    if (!del || del.state !== 'pending') return;
+    if (this.detached || !del || del.state !== 'pending') return;
     const room = this.store.getRoom(del.roomId);
     const member = this.store.getMember(del.targetMemberId);
     const binding = this.store.getBinding(del.bindingId);
@@ -312,7 +306,6 @@ export class RoomScheduler {
     if (
       !room ||
       room.status !== 'active' ||
-      !assignmentOpen(this.store,del.roundId,del.targetMemberId) ||
       Number(epoch?.schedule_epoch) !== del.scheduleEpoch ||
       !member ||
       member.leftAt ||
@@ -380,22 +373,7 @@ export class RoomScheduler {
         ? this.store.db.prepare('SELECT project_id,roots FROM antigravity_session_projects WHERE binding_id=?').get(binding.id)
         : undefined;
       const finish=timer(this.store,'delivery',binding.product);
-      const active = (state: 'submitting' | 'running') => {
-        const current = this.store.getBinding(binding.id);
-        const seat = this.store.getMember(member.memberId);
-        return assignmentOpen(this.store,del.roundId,del.targetMemberId) &&
-          !this.router.expired(origMessage.topicId) &&
-          this.store.getDelivery(deliveryId)?.state === state &&
-          this.store.getRoom(del.roomId)?.status === 'active' &&
-          current?.status === 'active' &&
-          current.bindingEpoch === del.bindingEpoch &&
-          !!seat &&
-          !seat.leftAt &&
-          !seat.paused &&
-          (!nativeOutput || seat.allowNativeOutput === true) &&
-          this.store.getConnectorConfig(binding.product, binding.isDemo)?.enabled !== false;
-      };
-      const res = await adapter.submit({
+      const input:SubmitDeliveryInput = {
         customBinaryPath: this.store.getConnectorConfig(binding.product, binding.isDemo)?.customBinaryPath,
         antigravityProject:agProject ? {
           projectId:agProject.project_id as string|null,roots:JSON.parse(String(agProject.roots)),
@@ -425,55 +403,22 @@ export class RoomScheduler {
         authorDisplayName: origMessage.fromDisplayName,
         recipientDisplayName: member.displayName,
         isDemo: isDemo || binding.isDemo,
-        canSubmit: () => {
-          const valid = active('submitting');
-          if (valid && preflight) {
-            const advanced = this.store.db
-              .prepare(
-                `UPDATE deliveries SET native_request_id=?
-              WHERE id=? AND state='submitting' AND native_request_id=?`,
-              )
-              .run('agent-chat-' + deliveryId, deliveryId, 'preflight-' + deliveryId);
-            return advanced.changes === 1;
-          }
-          return valid;
-        },
-        isRunning: () => !isDemo && active('running'),
-        onRunning: (nativeTurnId) => {
-          if (this.store.getDelivery(deliveryId)?.state === 'submitting') {
-            this.store.updateDeliveryState(deliveryId, { state: 'running', nativeTurnId });
-          }
-        },
-      }).catch(error=>{finish('unknown',error);throw error});
+      };
+      if (this.durable && !input.isDemo && ['codex','deepseek-harness','kimi-code'].includes(binding.product)) {
+        startTurn(this.store,input);
+        while (!this.detached && this.hasJob(deliveryId)) {
+          await delay(400);
+          if(!this.detached)this.collectTurns(deliveryId);
+        }
+        finish(this.detached?'pending':this.store.getDelivery(deliveryId)?.state==='published'?'confirmed':'unknown');
+        return;
+      }
+      const res = await adapter.submit({...input,...turnControls(this.store,input)})
+        .catch(error=>{finish('unknown',error);throw error});
       finish(res.state==='failed'?'rejected':res.state==='unknown_submit'||res.state==='ambiguous'?'unknown':
         res.state==='candidate'?'confirmed':'pending',res.errorText?new Error(res.errorText):undefined);
 
-      const beforeResult = this.store.getDelivery(deliveryId);
-      if (beforeResult?.state === 'cancelled' && res.immediateReplyText)
-        this.store.publishDeliveryReply(deliveryId, res.immediateReplyText);
-      if (!beforeResult || !['submitting', 'running'].includes(beforeResult.state)) return;
-      this.store.transaction(() => {
-        // Unsupported recovery never entered session/prompt. Restore this seat's reservation.
-        if (
-          !isDemo &&
-          res.state === 'failed' &&
-          beforeResult.state === 'submitting' &&
-          ['codex', 'antigravity', 'deepseek-harness', 'kimi-code'].includes(binding.product)
-        ) {
-          this.store.refundBudget(del.roomId);
-        }
-        this.store.updateDeliveryState(deliveryId, {
-          state: res.state,
-          nativeRequestId: res.nativeRequestId ?? null,
-          nativeTurnId: res.nativeTurnId ?? null,
-          candidateText: res.immediateReplyText ?? null,
-          errorText: res.errorText ?? null,
-        });
-      });
-
-      if (res.immediateReplyText && res.state === 'candidate') {
-        this.complete(deliveryId, res.immediateReplyText, res.uploads);
-      }
+      this.finishDelivery(deliveryId,res);
     } catch (err) {
       if (this.store.getDelivery(deliveryId)?.state === 'cancelled') return;
       this.store.updateDeliveryState(deliveryId, {
@@ -481,8 +426,85 @@ export class RoomScheduler {
         errorText: `提交异常（需先对账，禁止盲重发）：${String(err)}`,
       });
     } finally {
-      this.store.releaseSessionLease(binding.nativeSessionKey, deliveryId);
+      if (!this.hasJob(deliveryId)) this.store.releaseSessionLease(binding.nativeSessionKey, deliveryId);
     }
+  }
+
+  private hasJob(id:string) {
+    return !!this.store.db.prepare('SELECT 1 FROM turn_jobs WHERE delivery_id=?').get(id);
+  }
+
+  private finishDelivery(id:string,res:SubmitDeliveryResult) {
+    this.store.transaction(()=>{
+      const d=this.store.getDelivery(id);
+      if(!d)return;
+      if(d.state==='cancelled' && res.immediateReplyText)
+        this.store.publishDeliveryReply(id,res.immediateReplyText);
+      if(!['submitting','running'].includes(d.state))return;
+      const b=this.store.getBinding(d.bindingId);
+      if(b && !b.isDemo && res.state==='failed' && d.state==='submitting' &&
+          ['codex','antigravity','deepseek-harness','kimi-code'].includes(b.product))
+        this.store.refundBudget(d.roomId);
+      this.store.updateDeliveryState(id,{
+        state:res.state,nativeRequestId:res.nativeRequestId??d.nativeRequestId,
+        nativeTurnId:res.nativeTurnId??d.nativeTurnId,candidateText:res.immediateReplyText??null,
+        errorText:res.errorText??null,
+      });
+      if(res.state==='candidate' && (res.immediateReplyText||res.uploads?.length))
+        this.complete(id,res.immediateReplyText||'[附件]',res.uploads);
+    });
+  }
+
+  // Consume a completed process result and publish it in one transaction.
+  // A reboot may remove the process, but never authorizes another prompt.
+  private collectTurns(only?:string) {
+    const db=this.store.db;
+    const jobs=db.prepare(`SELECT j.delivery_id,j.pid,j.notified,j.response IS NOT NULL AS done,d.state
+      FROM turn_jobs j JOIN deliveries d ON d.id=j.delivery_id WHERE ? IS NULL OR j.delivery_id=?`)
+      .all(only??null,only??null);
+    for(const job of jobs) {
+      const id=String(job.delivery_id);
+      if(!job.done && processAlive(Number(job.pid))) {
+        if(!job.notified && job.state==='running'){
+          db.prepare('UPDATE turn_jobs SET notified=1 WHERE delivery_id=?').run(id);
+          this.store.emitEvent(this.store.getDelivery(id)!.roomId,'turn.started',{id});
+        }
+        continue;
+      }
+      try {
+        this.store.transaction(()=>{
+          const row=db.prepare('SELECT response FROM turn_jobs WHERE delivery_id=?').get(id);
+          if(!row)return;
+          const d=this.store.getDelivery(id)!;
+          const b=this.store.getBinding(d.bindingId);
+          if(b && row.response && ['running','submitting'].includes(d.state) &&
+            (this.store.getRoom(d.roomId)?.status==='paused' || this.store.getMember(d.targetMemberId)?.paused || this.store.getConnectorConfig(b.product)?.enabled===false))return;
+          db.prepare('DELETE FROM turn_jobs WHERE delivery_id=?').run(id);
+          db.prepare('DELETE FROM session_leases WHERE holder_id=?').run(id);
+          if(row.response) this.finishDelivery(id,decodeTurn(String(row.response)));
+          else if(d.state==='submitting'||d.state==='running')
+            this.store.updateDeliveryState(id,{state:'unknown_submit',errorText:'执行进程已断开，未重复发送'});
+        });
+      } catch(error) {
+        // Roll back the entire publication before dealing with an invalid result.
+        // Transient storage errors leave the mailbox untouched for the next poll.
+        if(!(error instanceof RangeError || error instanceof SyntaxError || error instanceof TypeError)) {
+          console.error('暂时无法收取本轮回复',id);
+          continue;
+        }
+        this.store.transaction(()=>{
+          const row=db.prepare('DELETE FROM turn_jobs WHERE delivery_id=? RETURNING response').get(id);
+          db.prepare('DELETE FROM session_leases WHERE holder_id=?').run(id);
+          const d=this.store.getDelivery(id);
+          if(!row || !d || !['running','submitting'].includes(d.state))return;
+          let text;
+          try { text=JSON.parse(String(row.response))?.immediateReplyText; } catch { /* invalid mailbox */ }
+          this.store.updateDeliveryState(id,{state:'ambiguous',candidateText:typeof text==='string'?text:null,
+            errorText:'无法解析离线回复或附件，请核对原会话'});
+        });
+      }
+    }
+    return jobs.length>0;
   }
 
   /**
@@ -613,7 +635,7 @@ export class RoomScheduler {
     const ready = this.store.transaction(() => {
       const now = nowIso();
       db.prepare(
-        `DELETE FROM session_leases WHERE expires_at<=? OR EXISTS
+        `DELETE FROM session_leases WHERE (expires_at<=? AND NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=holder_id)) OR EXISTS
         (SELECT 1 FROM deliveries WHERE id=session_leases.holder_id AND state='published')`,
       ).run(now);
       const rows = db
@@ -638,6 +660,7 @@ export class RoomScheduler {
   }
 
   async pollNativeReplies() {
+    const jobs=this.collectTurns();
     this.sweep();
     this.resumeLeaseWaiters();
 
@@ -662,17 +685,10 @@ export class RoomScheduler {
         const d = this.store.getDelivery(String(row.id))!;
         const binding = this.store.getBinding(d.bindingId)!;
         if (this.store.getConnectorConfig(binding.product)?.enabled === false) return;
-        if (Date.now() - Date.parse(d.createdAt) > 30 * 60_000) {
-          this.store.updateDeliveryState(d.id, {
-            state: 'ambiguous',
-            errorText: '超过 30 分钟未确认原会话回答，请核对原会话',
-          });
-          return;
-        }
         const nativeOutput = this.store.nativeTarget(d.messageId, d.targetMemberId);
         const result = await this.adapters
           .get(binding.product, false)
-          .reconcile(binding, d.id, d.nativeRequestId, nativeOutput);
+          .reconcile(binding, d.id, d.nativeRequestId, nativeOutput, this.store.getConnectorConfig(binding.product)?.customBinaryPath);
         if (binding.product === 'codex' && result.state === 'running') return;
         if (d.state === 'ambiguous' && result.state !== 'candidate') {
           if (result.state === 'ambiguous' && this.store.getDelivery(d.id)?.state === d.state)
@@ -698,18 +714,36 @@ export class RoomScheduler {
         }
       }),
     );
-    return rows.length > 0;
+    return jobs || rows.length > 0;
   }
 
   reconcileOnStartup(): { markedUnknown: number } {
     const ts = nowIso();
+    this.store.db.prepare(`UPDATE deliveries SET state='unknown_submit',error_text=NULL
+      WHERE state='ambiguous' AND error_text='超过 30 分钟未确认原会话回答，请核对原会话'
+        AND candidate_text IS NULL AND NOT EXISTS (SELECT 1 FROM reviews WHERE delivery_id=deliveries.id)
+        AND (native_request_id='agent-chat-'||id OR native_request_id='msg_'||id)`).run();
+    // Before sweeping, remove the old generated ten-minute deadline from
+    // current topics. Never reopen a delivery or issue another notification.
+    this.store.db.prepare(`
+      UPDATE topics SET deadline_at=NULL
+      WHERE id IN (SELECT active_topic_id FROM rooms)
+        AND ROUND((julianday(deadline_at)-julianday(created_at))*86400000) BETWEEN 600000 AND 600999
+        AND (deadline_at>? OR EXISTS (
+          SELECT 1 FROM rounds r JOIN deliveries d ON d.round_id=r.id
+          WHERE r.topic_id=topics.id AND d.state IN
+            ('pending','waiting_approval','submitting','accepted','running','queued_not_woken','unknown_submit')
+        ))
+    `).run(ts);
     this.sweep();
+    this.collectTurns();
     this.store.transaction(() => {
       const db = this.store.db;
       const probes = db
         .prepare(
           `SELECT d.id,d.round_id,d.target_member_id FROM deliveries d
         JOIN bindings b ON b.id=d.binding_id WHERE b.product='codex' AND d.state='submitting'
+        AND NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=d.id)
         AND d.attempt_count=1 AND d.native_request_id='preflight-'||d.id AND d.native_turn_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id)`,
         )
@@ -726,7 +760,7 @@ export class RoomScheduler {
     });
     const res = this.store.db
       .prepare(
-        "UPDATE deliveries SET state = 'unknown_submit', error_text = 'recovered_after_crash_needs_reconcile', updated_at = ? WHERE state = 'submitting' OR (state='running' AND (native_request_id='agent-chat-'||id OR binding_id IN (SELECT id FROM bindings WHERE product IN ('kimi-code','deepseek-harness'))))",
+        "UPDATE deliveries SET state = 'unknown_submit', error_text = 'recovered_after_crash_needs_reconcile', updated_at = ? WHERE NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=deliveries.id) AND (state = 'submitting' OR (state='running' AND (native_request_id='agent-chat-'||id OR binding_id IN (SELECT id FROM bindings WHERE product IN ('kimi-code','deepseek-harness')))))",
       )
       .run(ts);
     this.resumeCommittedWork();

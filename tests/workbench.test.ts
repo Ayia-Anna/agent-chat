@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase,createHttpServer} from '../packages/server/src/index.ts';
-import {workspace,applyWrite,checkReview} from '../packages/server/src/task-tree.ts';
+import {workspace,applyWrite,listWorktrees} from '../packages/server/src/worktrees.ts';
 
 import {RoomJournal} from '../packages/server/src/journal.ts';
 function fixture(t:import('node:test').TestContext,extra=false,log=false){
@@ -30,7 +30,7 @@ function fixture(t:import('node:test').TestContext,extra=false,log=false){
   return {store,scheduler,adapters,db,roomId,ids,bindings,calls,cwd,createJournal};
 }
 
-test('visibility, private session exclusivity and operations readback',async t=>{
+test('visibility, private session exclusivity and delivery status on each message',async t=>{
   const {store,scheduler,adapters,roomId,ids,bindings,calls}=fixture(t,true);
   const app=createHttpServer(store,scheduler,adapters,new AgentChatMcpHandler(store,scheduler),{port:0});
   const {url}=await app.listen();
@@ -61,14 +61,74 @@ test('visibility, private session exclusivity and operations readback',async t=>
   scheduler.sendMessage({...post,visibleToMemberIds:ids,text:'public',responderMemberIds:[ids[1]]});
   await scheduler.drain();
   assert.ok(!calls.at(-1)!.includes(post.text));
-  const state=await request('rooms/'+roomId+'/operations');
-  assert.equal(state.status,200);
-  const body=await state.json() as {seats:{text:string}[]};
-  assert.equal(body.seats[0].text,'相同意见');
-  const prev=await request('rooms/'+roomId+'/operations?round='+secret.message!.roundId);
-  const summary=await prev.json() as {round:{seq:number;status:string}};
-  assert.equal(summary.round.seq,1);
-  assert.equal(summary.round.status,'complete');
+  const page=await request('rooms/'+roomId+'/messages');
+  const {messages}=await page.json() as {messages:import('@agent-chat/shared').MessageRecord[]};
+  assert.equal(messages[0].deliveries?.[0].state,'published');
+  assert.equal(messages[0].deliveries?.[0].review,undefined);
+  assert.equal(messages[1].sourceDeliveryId,messages[0].deliveries?.[0].id);
+  assert.equal(messages[1].text,'相同意见');
+});
+
+test('inline review is scoped to one delivery, refreshes late replies and persists the outcome',async t=>{
+  const {store,scheduler,adapters,roomId,ids}=fixture(t);
+  const app=createHttpServer(store,scheduler,adapters,new AgentChatMcpHandler(store,scheduler),{port:0});
+  const {url}=await app.listen();
+  t.after(()=>app.close());
+  const headers={Authorization:'Bearer '+app.bearerToken,'Content-Type':'application/json'};
+  adapters.codex.submit=async()=>({state:'accepted'});
+  const msg=scheduler.sendMessage({roomId,mode:'independent',text:'question',responderMemberIds:ids});
+  await scheduler.drain();
+  const [a,b,c]=msg.deliveries!.map(d=>d.id);
+  store.updateDeliveryState(a,{state:'cancelled',errorText:'stopped_by_user'});
+  store.updateDeliveryState(b,{state:'failed',errorText:'offline'});
+  assert.equal(store.getDelivery(c)?.state,'accepted');
+  const review=(id:string,action:string,room=roomId,updatedAt=store.getDelivery(id)!.updatedAt)=>
+    fetch(url+'/v1/rooms/'+room+'/deliveries/'+id+'/review',{method:'POST',headers,
+      body:JSON.stringify({action,state:store.getDelivery(id)!.state,updatedAt})});
+  const watch=async()=>{
+    const res=await fetch(url+'/v1/rooms/'+roomId+'/messages?afterSeq=99&watch='+msg.message!.id,{headers});
+    const data=await res.json() as {deliveryUpdates:Record<string,import('@agent-chat/shared').DeliveryRecord[]>};
+    return new Map(data.deliveryUpdates[msg.message!.id].map(d=>[d.id,d]));
+  };
+  assert.equal((await watch()).get(a)?.review,undefined);
+  assert.equal(store.publishDeliveryReply(a,'late text').ok,false);
+  const pending=await watch();
+  assert.equal(pending.get(a)?.review,'check');
+  assert.equal(pending.get(a)?.candidateText,'late text');
+  assert.equal(pending.get(b)?.review,'check');
+  assert.equal(pending.get(c)?.review,'waiting');
+  assert.equal((await review(a,'adopt','other')).status,400);
+  assert.equal((await review(a,'close',roomId,'stale')).status,400);
+  assert.equal((await review(a,'adopt')).status,200);
+  assert.equal((await review(a,'adopt')).status,400);
+  assert.equal((await watch()).get(b)?.review,'check');
+  assert.equal((await review(b,'close')).status,200);
+  assert.equal((await review(c,'close')).status,200);
+  const final=await watch();
+  assert.equal(final.get(a)?.review,'adopted');
+  assert.equal(final.get(b)?.review,'closed');
+  assert.equal(final.get(b)?.state,'failed');
+  assert.equal(final.get(c)?.review,'closed');
+  assert.equal(final.get(c)?.state,'cancelled');
+  assert.equal(store.listMessages(roomId).filter(m=>m.text.includes('late text')).length,1);
+});
+
+test('group settings expose journal file paths on load and after saving a dispatch limit',async t=>{
+  const {store,scheduler,adapters,roomId}=fixture(t,false,true);
+  const app=createHttpServer(store,scheduler,adapters,new AgentChatMcpHandler(store,scheduler),{port:0});
+  const {url}=await app.listen();
+  t.after(()=>app.close());
+  for(const ceiling of [undefined,0,5,null]){
+    const response=await fetch(url+'/v1/rooms/'+roomId+'/dispatch',{
+      headers:{Authorization:'Bearer '+app.bearerToken},
+      method:ceiling===undefined?'GET':'PATCH',
+      body:ceiling===undefined?undefined:JSON.stringify({product:'codex',ceiling}),
+    });
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{
+      limits:[{product:'codex',used:0,ceiling:ceiling??null}],journal:scheduler.journal!.paths(roomId),
+    });
+  }
 });
 
 test('owner sends directly, native output is per recipient, implicit managers only discuss',async t=>{
@@ -95,12 +155,12 @@ test('upgrading retires pending native approvals, keeps other grants and persist
   const {initSchema}=await import('../packages/server/src/db.ts');
   const old=store.createApproval({roomId,memberId:ids[0],title:'old',toolName:'native_output',
     relativePath:'fixture',scopeSummary:'legacy',riskLevel:'high'});
-  store.updateMember(roomId,ids[0],{autoApprove:['task.write']});
+  store.updateMember(roomId,ids[0],{autoApprove:['worktree.write']});
   db.prepare('UPDATE members SET auto_approve=? WHERE member_id=?')
-    .run(JSON.stringify(['native_output','acp.edit','acp.execute','task.write']),ids[0]);
+    .run(JSON.stringify(['native_output','acp.edit','acp.execute','worktree.write']),ids[0]);
   db.exec('DROP TABLE native_targets; ALTER TABLE members DROP COLUMN allow_native_output');
   initSchema(db);
-  assert.deepEqual(store.getMember(ids[0])?.autoApprove,['task.write']);
+  assert.deepEqual(store.getMember(ids[0])?.autoApprove,['worktree.write']);
   assert.equal(store.getMember(ids[0])?.allowNativeOutput,true);
   assert.equal(store.listApprovals('expired')[0].id,old.id);
   store.updateMember(roomId,ids[0],{allowNativeOutput:false});
@@ -159,6 +219,76 @@ test('repeated answers stop round, late recovery is manual and never dispatches'
   assert.equal(calls.length,3);
 });
 
+test('v3 migration keeps isolated checkouts and pending writes without the task board',async t=>{
+  const {store,roomId,ids,db,cwd}=fixture(t);
+  const {initSchema}=await import('../packages/server/src/db.ts');
+  const approval=store.createApproval({roomId,memberId:ids[0],toolName:'task.write',
+    title:'draft',relativePath:'example.js',scopeSummary:'pending'});
+  db.exec(`DROP TABLE worktree_writes; DROP TABLE worktrees;
+    CREATE TABLE tasks(id TEXT PRIMARY KEY,room_id TEXT,assignee_member_id TEXT,status TEXT);
+    CREATE TABLE task_trees(task_id TEXT PRIMARY KEY,repo TEXT,folder TEXT,base TEXT,allowed TEXT,verified TEXT,report TEXT);
+    CREATE TABLE task_writes(approval_id TEXT,task_id TEXT,filename TEXT,content TEXT,baseline TEXT,receipt TEXT);
+    CREATE TABLE conclusions(id TEXT);
+    CREATE TABLE task_dispatches(task_id TEXT REFERENCES tasks(id));
+    PRAGMA user_version=3;`);
+  db.prepare("INSERT INTO tasks VALUES ('previous',?,?,'in_progress')").run(roomId,ids[0]);
+  db.prepare("INSERT INTO task_trees VALUES ('previous',?,?,'base','example.js',NULL,NULL)").run(cwd,cwd);
+  db.prepare("INSERT INTO task_writes VALUES (?,'previous','example.js','draft','empty',NULL)").run(approval.id);
+  store.updateMember(roomId,ids[1],{autoApprove:['worktree.write']});
+  db.prepare("UPDATE members SET auto_approve=? WHERE member_id=?").run('["task.write"]',ids[1]);
+  initSchema(db);
+  initSchema(db);
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name LIKE 'task%' OR name='conclusions'").get()?.n,0);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  assert.equal(listWorktrees(store,roomId)[0].folder,cwd);
+  assert.deepEqual(store.getMember(ids[1])?.autoApprove,['worktree.write']);
+  assert.deepEqual(store.getMember(ids[0])?.autoApprove,[]);
+  assert.equal(store.listApprovals('pending')[0].toolName,'worktree.write');
+  await assert.rejects(workspace(store,roomId,{id:'previous',action:'archive'}),/待审批/);
+  assert.equal(fs.existsSync(path.join(cwd,'example.js')),false);
+  assert.equal(applyWrite(store,approval.id)?.ok,true);
+  assert.equal(fs.readFileSync(path.join(cwd,'example.js'),'utf8'),'draft');
+  store.deleteRoom(roomId,'live');
+  assert.equal(listWorktrees(store,roomId).length,0);
+  assert.equal(db.prepare('SELECT 1 FROM worktree_writes').get(),undefined);
+  assert.equal(fs.readFileSync(path.join(cwd,'example.js'),'utf8'),'draft');
+});
+
+test('HTTP worktree can start with one agent, scoped to its room, and review only on request',async t=>{
+  const {store,scheduler,adapters,roomId,ids,cwd,calls,bindings}=fixture(t);
+  store.removeMember(roomId,ids[1]);
+  store.removeMember(roomId,ids[2]);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,windowsHide:true});
+  git('init','-q');
+  git('-c','user.name=test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base');
+  const app=createHttpServer(store,scheduler,adapters,new AgentChatMcpHandler(store,scheduler),{port:0});
+  const {url}=await app.listen();
+  t.after(()=>app.close());
+  const request=(room:string,body?:object)=>fetch(url+'/v1/rooms/'+room+'/worktrees',{
+    headers:{Authorization:'Bearer '+app.bearerToken},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
+  const res=await request(roomId,{action:'create',memberId:ids[0],repo:cwd,allowed:['new.js'],confirmed:true});
+  assert.equal(res.status,200);
+  const {tree}=await res.json() as {tree:{id:string;folder:string}};
+  t.after(()=>{if (path.basename(tree.folder)==='AgentChat-'+tree.id) fs.rmSync(tree.folder,{recursive:true,force:true})});
+  const other=store.createRoom({mode:'live',name:'Other',projectName:''});
+  assert.equal((await request(other.id,{action:'read',id:tree.id})).status,400);
+  assert.deepEqual(await (await request(other.id)).json(),{items:[]});
+  assert.equal((await request(roomId,{action:'read',id:tree.id})).status,200);
+  assert.equal(calls.length,0);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,12);
+  fs.writeFileSync(path.join(tree.folder,'new.js'),'const a = 1;');
+  const verify=await request(roomId,{id:tree.id,action:'verify'});
+  const {tree:checked}=await verify.json() as {tree:{version:string}};
+  const review={action:'review',id:tree.id,confirmed:true,version:checked.version};
+  assert.equal((await request(roomId,{...review,reviewerId:ids[0]})).status,400);
+  const reviewer=store.addMembersBatch(roomId,[{bindingId:bindings[3].id}])[0].member!;
+  assert.equal((await request(roomId,{...review,reviewerId:reviewer.memberId})).status,200);
+  await scheduler.drain();
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/new\.js/);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,11);
+});
+
 test('isolated Git write, approval consumed once, stale proof rejected',async t=>{
   const {store,roomId,ids,cwd}=fixture(t);
   const git=(...args:string[])=>execFileSync('git',args,{cwd,windowsHide:true});
@@ -167,18 +297,16 @@ test('isolated Git write, approval consumed once, stale proof rejected',async t=
   git('add','example.test.js');
   fs.writeFileSync(path.join(cwd,'file.js'),'let x=1;\n');git('add','file.js');
   git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','base');
-  const task=store.createTask({roomId,assigneeMemberId:ids[0],reviewerMemberId:ids[1],title:'test',goal:'test'}).task!;
-  store.updateTask(task.id,{status:'in_progress'});
-  const {tree}=await workspace(store,task.id,{action:'create',confirmed:true,repo:cwd,allowed:['file.js','second.js']});
+  const {tree}=await workspace(store,roomId,{memberId:ids[0],action:'create',confirmed:true,repo:cwd,allowed:['file.js','second.js']});
   assert.ok(tree);
-  t.after(()=>{if(path.basename(tree.folder).startsWith('AgentChat-task-'))fs.rmSync(tree.folder,{recursive:true,force:true})});
-  await workspace(store,task.id,{action:'propose',filename:'file.js',version:tree.version,content:'let x=2;\n'});
+  t.after(()=>{if(path.basename(tree.folder).startsWith('AgentChat-'))fs.rmSync(tree.folder,{recursive:true,force:true})});
+  await workspace(store,roomId,{id:tree.id,action:'propose',filename:'file.js',version:tree.version,content:'let x=2;\n'});
   const denied=store.listApprovals('pending')[0];
   assert.ok(store.resolveApproval(denied.id,'denied','owner').ok);
   assert.equal(applyWrite(store,denied.id)?.ok,false);
   assert.equal(fs.readFileSync(path.join(tree.folder,'file.js'),'utf8'),'let x=1;\n');
   for(const content of ['let x=2;\n','let x=42;\n'])
-    await workspace(store,task.id,{action:'propose',filename:'file.js',version:tree.version,content});
+    await workspace(store,roomId,{id:tree.id,action:'propose',filename:'file.js',version:tree.version,content});
   const pending=store.listApprovals('pending');
   const approval=pending.find(p=>p.scopeSummary.includes('let x=2;'))!;
   const competing=pending.find(p=>p.id!==approval.id)!;
@@ -187,31 +315,31 @@ test('isolated Git write, approval consumed once, stale proof rejected',async t=
     assert.equal(applyWrite(store,approval.id)?.ok,false);
     assert.ok(store.listApprovals('pending').some(p=>p.id===approval.id));
     assert.equal(fs.readFileSync(path.join(tree.folder,'file.js'),'utf8'),'let x=1;\n');
-    assert.equal(store.getTask(task.id)?.status,'in_progress');
+    assert.equal(listWorktrees(store,roomId)[0].id,tree.id);
   }finally{rename.mock.restore()}
   assert.equal(applyWrite(store,approval.id)?.ok,true);
   assert.throws(()=>applyWrite(store,approval.id));
   assert.throws(()=>applyWrite(store,competing.id),/文件已变化/);
   assert.ok(store.resolveApproval(competing.id,'denied','owner').ok);
   assert.equal(fs.readFileSync(path.join(cwd,'file.js'),'utf8'),'let x=1;\n');
-  store.updateMember(roomId,ids[0],{autoApprove:['task.write']});
-  const current=await workspace(store,task.id,{action:'read'});
-  const applied=await workspace(store,task.id,{action:'propose',filename:'file.js',version:current.tree!.version,content:'let x=3;\n'});
+  store.updateMember(roomId,ids[0],{autoApprove:['worktree.write']});
+  const current=await workspace(store,roomId,{id:tree.id,action:'read'});
+  const applied=await workspace(store,roomId,{id:tree.id,action:'propose',filename:'file.js',version:current.tree!.version,content:'let x=3;\n'});
   assert.equal(applied.autoApplied,true);
   assert.match(applied.tree!.diff,/let x=3/);
   assert.equal(store.listApprovals('pending').length,0);
   assert.equal(store.listApprovals('allowed').filter(x=>x.resolvedBy==='policy').length,1);
   assert.equal(fs.readFileSync(path.join(cwd,'file.js'),'utf8'),'let x=1;\n');
-  await assert.rejects(workspace(store,task.id,{action:'propose',filename:'third.js',version:applied.tree!.version,content:'x'}));
-  const both=await workspace(store,task.id,{action:'propose',filename:'second.js',version:applied.tree!.version,content:'let y=4;\n'});
+  await assert.rejects(workspace(store,roomId,{id:tree.id,action:'propose',filename:'third.js',version:applied.tree!.version,content:'x'}));
+  const both=await workspace(store,roomId,{id:tree.id,action:'propose',filename:'second.js',version:applied.tree!.version,content:'let y=4;\n'});
   assert.match(both.tree!.diff,/let x=3/);
   assert.match(both.tree!.diff,/let y=4/);
-  const checked=await workspace(store,task.id,{action:'verify'});
-  const tested=await workspace(store,task.id,{action:'test',suite:'example.test.js',confirmed:true,version:checked.tree!.version});
+  const checked=await workspace(store,roomId,{id:tree.id,action:'verify'});
+  const tested=await workspace(store,roomId,{id:tree.id,action:'test',suite:'example.test.js',confirmed:true,version:checked.tree!.version});
   assert.match(tested.tree!.report!,/退出码 0/);
-  assert.ok(await checkReview(store,task.id,'in_review',''));
+  assert.ok(await workspace(store,roomId,{id:tree.id,action:'review',confirmed:true,version:tested.tree!.version}));
   fs.appendFileSync(path.join(tree.folder,'file.js'),'// changed');
-  await assert.rejects(checkReview(store,task.id,'done','OK'));
+  await assert.rejects(workspace(store,roomId,{id:tree.id,action:'premerge',version:tested.tree!.version}));
 });
 
 
@@ -312,7 +440,7 @@ test('generation permission is scoped to one seat, independent from other auto a
   };
   assert.throws(()=>store.updateMember(roomId,ids[0],{autoApprove:['*']}));
   assert.throws(()=>store.updateMember(roomId,ids[0],{autoApprove:['native_output']}));
-  store.updateMember(roomId,ids[0],{allowNativeOutput:false,autoApprove:['task.write']});
+  store.updateMember(roomId,ids[0],{allowNativeOutput:false,autoApprove:['worktree.write']});
   const other=store.createRoom({name:'other',projectName:'',mode:'live',budgetTotal:4});
   store.addMembersBatch(other.id,[{bindingId:bindings[0].id}]);
   assert.equal(store.listMembers(other.id).find(m=>m.bindingId===bindings[0].id)?.allowNativeOutput,true);
@@ -969,18 +1097,20 @@ test('MCP structured replies preserve literal tags, quote, omit mention and pass
   assert.equal((await reply({quoteSeq:999,text:'reply'})).ok,false);
 });
 
-test('only completed clean worktrees can be removed after preview',async t=>{
+test('only archived clean worktrees can be removed after preview',async t=>{
   const {cleanup}=await import('../packages/server/src/cleanup.ts');
-  const {store,roomId,ids,cwd,db}=fixture(t);
+  const {store,roomId,ids,cwd}=fixture(t);
   const git=(...args:string[])=>execFileSync('git',args,{cwd,windowsHide:true});
   git('init','-q');
   git('-c','user.name=test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base');
-  const task=store.createTask({roomId,assigneeMemberId:ids[0],reviewerMemberId:ids[1],title:'test',goal:'test'}).task!;
-  store.updateTask(task.id,{status:'in_progress'});
-  const {tree}=await workspace(store,task.id,{action:'create',confirmed:true,repo:cwd,allowed:['file.js']});
+  const {tree}=await workspace(store,roomId,{memberId:ids[0],action:'create',confirmed:true,repo:cwd,allowed:['file.js']});
   assert.ok(tree);
   assert.equal((await cleanup(store)).items.length,0);
-  db.prepare("UPDATE tasks SET status='done' WHERE id=?").run(task.id);
+  await workspace(store,roomId,{id:tree.id,action:'archive'});
+  await assert.rejects(workspace(store,roomId,{id:tree.id,action:'propose'}),/归档/);
+  await workspace(store,roomId,{id:tree.id,action:'restore'});
+  assert.equal((await cleanup(store)).items.length,0);
+  await workspace(store,roomId,{id:tree.id,action:'archive'});
   const selection=(await cleanup(store)).items.map(x=>x.key);
   assert.equal(selection.length,1);
   const file=path.join(tree.folder,'personal.tmp');
@@ -1189,30 +1319,22 @@ test('parallel worktrees stay isolated and merge checks reject a changed destina
   fs.writeFileSync(path.join(cwd,'check.test.js'),"require('node:assert').ok(true);\n");
   git('add','file.js','check.test.js');
   git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','base');
-  const [one,two]=await Promise.all(ids.slice(0,2).map(async(assigneeMemberId,i)=>{
-    const task=store.createTask({roomId,assigneeMemberId,reviewerMemberId:ids[2],title:'parallel'+i}).task!;
-    store.updateTask(task.id,{status:'in_progress'});
-    const {tree}=await workspace(store,task.id,{action:'create',confirmed:true,repo:cwd,allowed:['file.js']});
-    t.after(()=>{if(tree&&path.basename(tree.folder).startsWith('AgentChat-task-'))fs.rmSync(tree.folder,{recursive:true,force:true})});
-    return {id:task.id,...tree!};
+  const [one,two]=await Promise.all(ids.slice(0,2).map(async memberId=>{
+    const {tree}=await workspace(store,roomId,{memberId,action:'create',confirmed:true,repo:cwd,allowed:['file.js']});
+    t.after(()=>{if(tree&&path.basename(tree.folder).startsWith('AgentChat-'))fs.rmSync(tree.folder,{recursive:true,force:true})});
+    return tree!;
   }));
   assert.notEqual(one.folder,two.folder);
   fs.writeFileSync(path.join(one.folder,'file.js'),'const x=1;\n');
   assert.equal(fs.readFileSync(path.join(two.folder,'file.js'),'utf8'),'const x=0;\n');
-  const {tree}=await workspace(store,one.id,{action:'verify'});
+  const {tree}=await workspace(store,roomId,{id:one.id,action:'verify'});
   const version=tree!.version;
-  const evidence=await checkReview(store,one.id,'in_review','');
-  store.updateTask(one.id,{status:'in_review',evidence});
-  await assert.rejects(checkReview(store,one.id,'done','ok'),/本地测试/);
-  store.updateTask(one.id,{status:'in_progress'});
-  await workspace(store,one.id,{action:'test',version,suite:'check.test.js',confirmed:true});
-  store.updateTask(one.id,{status:'in_review',evidence:await checkReview(store,one.id,'in_review','')});
-  assert.ok(await checkReview(store,one.id,'done','ok'));
-  store.updateTask(one.id,{status:'done',reviewNote:'ok'});
-  await workspace(store,one.id,{action:'premerge',version});
+  await assert.rejects(workspace(store,roomId,{id:one.id,action:'premerge',version}),/本地测试/);
+  await workspace(store,roomId,{id:one.id,action:'test',version,suite:'check.test.js',confirmed:true});
+  await workspace(store,roomId,{id:one.id,action:'premerge',version});
   fs.writeFileSync(file,'const x=2;\n');
-  await assert.rejects(workspace(store,one.id,{action:'premerge',version}),/已有修改/);
+  await assert.rejects(workspace(store,roomId,{id:one.id,action:'premerge',version}),/已有修改/);
   git('add','file.js');
   git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','updated');
-  await assert.rejects(workspace(store,one.id,{action:'premerge',version}),/基准/);
+  await assert.rejects(workspace(store,roomId,{id:one.id,action:'premerge',version}),/基准/);
 });

@@ -357,7 +357,7 @@ test('role templates isolate workspace and permissions, one revoked model does n
   const room=store.createRoom({name:'三席',projectName:'',mode:'demo'});
   for(const [i,title] of ['审查','实现','验证','无效'].entries())
     saveRole(store,adapters,'demo',{title,product:i%2?'codex':'opencode',roleNote:title+'角色',
-      model:i===3?'revoked':'',token:'secret',canWrite:true,isManager:true,autoApprove:['task.write']});
+      model:i===3?'revoked':'',token:'secret',canWrite:true,isManager:true,autoApprove:['worktree.write']});
   const list=roles(store,'demo');
   assert.equal(roles(store,'live').length,0);
   assert.doesNotMatch(JSON.stringify(list),/secret|autoApprove|canWrite/);

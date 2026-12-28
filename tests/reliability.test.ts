@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {runTaskTests} from '../packages/server/src/task-tests.ts';
+import {runWorktreeTests} from '../packages/server/src/worktree-tests.ts';
 import {writePrivate} from '../packages/server/src/credentials.ts';
 import {openDatabase,initSchema,RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,createHttpServer} from '../packages/server/src/index.ts';
 
@@ -21,10 +21,10 @@ test('migration preserves v0 rows and refuses future schema',t=>{
   t.after(()=>db.close());
   db.exec("INSERT INTO preferences VALUES('probe','true','test'); PRAGMA user_version=0");
   initSchema(db);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,3);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,4);
   db.exec('DROP TABLE isolated_sessions; PRAGMA user_version=1');
   initSchema(db);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,3);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,4);
   assert.equal(db.prepare('SELECT count(*) n FROM isolated_sessions').get()?.n,0);
   assert.equal(db.prepare('SELECT value_json FROM preferences').get()?.value_json,'true');
   db.exec('PRAGMA user_version=999');
@@ -51,7 +51,7 @@ test('timed-out test runner reaps the nested child',async t=>{
   fs.writeFileSync(suite,`const p=require('node:child_process').spawn(process.execPath,
     ['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});
     require('node:fs').writeFileSync('child.pid',String(p.pid));`);
-  await assert.rejects(runTaskTests(dir,suite,2000),/超时/);
+  await assert.rejects(runWorktreeTests(dir,suite,2000),/超时/);
   const pid=Number(fs.readFileSync(path.join(dir,'child.pid'),'utf8'));
   await sleep(200);
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});

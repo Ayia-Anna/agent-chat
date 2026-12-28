@@ -1,4 +1,25 @@
 import { type DeliveryRecord, type DeliveryState, type ProductId } from '@agent-chat/shared';
+export const deliverySelect = `SELECT d.*, v.outcome AS review_outcome,
+    EXISTS(SELECT 1 FROM reply_challenges c WHERE c.delivery_id=d.id) AS recipient_read,
+    m.display_name AS target_display_name, m.product AS target_product, b.session_tail AS target_session_tail
+  FROM deliveries d
+  LEFT JOIN members m ON m.member_id = d.target_member_id
+  LEFT JOIN bindings b ON b.id = d.binding_id
+  LEFT JOIN reviews v ON v.delivery_id = d.id`;
+
+function reviewState(r: Record<string, unknown>): DeliveryRecord['review'] {
+  if (r.review_outcome === 'adopt') return 'adopted';
+  if (r.review_outcome === 'close') return 'closed';
+  switch (r.state) {
+    case 'pending': case 'running': case 'accepted': case 'queued_not_woken':
+      return 'waiting';
+    case 'unknown_submit': case 'ambiguous': case 'failed': case 'candidate':
+      return 'check';
+    case 'cancelled':
+      if (r.candidate_text || r.error_text === 'topic_expired') return 'check';
+  }
+}
+
 export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
   return {
     id: String(r.id),
@@ -13,6 +34,8 @@ export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
     bindingEpoch: Number(r.binding_epoch),
     scheduleEpoch: Number(r.schedule_epoch),
     state: String(r.state) as DeliveryState,
+    recipientRead: Boolean(r.recipient_read),
+    review: reviewState(r),
     nativeRequestId: (r.native_request_id as string | null) ?? null,
     nativeTurnId: (r.native_turn_id as string | null) ?? null,
     attemptCount: Number(r.attempt_count),

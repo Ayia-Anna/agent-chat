@@ -56,7 +56,7 @@ def verify(url):
         def enter_demo():
             expect(mode).to_contain_text("真实工作区")
             expect(page.locator(".empty-chat")).to_be_visible()
-            expect(page.locator(".rail-links button")).to_have_count(4)
+            expect(page.locator(".rail-links button")).to_have_count(3)
             expect(page.locator(".rail-links")).not_to_contain_text("演示区")
             switch_workspace("进入演示区", "演示区 · 模拟回复")
         enter_demo()
@@ -109,8 +109,9 @@ def verify(url):
         expect(page.locator(".title-section")).to_have_text("REVIEW LOG")
         desk=page.locator(".desk")
         expect(desk.locator(".room-requests details")).to_have_count(2)
-        expect(desk.locator(".desk-task")).to_have_count(2)
-        expect(desk.locator(".desk-note")).to_have_count(1)
+        expect(desk).not_to_contain_text("本群任务")
+        expect(desk).not_to_contain_text("讨论结论")
+        expect(page.locator(".rail-links")).not_to_contain_text("任务与结论")
         title=page.locator(".room-overview").bounding_box()
         right=page.locator('.people').bounding_box()
         assert abs(title["x"]+title["width"]-right["x"]-right["width"]) < 1
@@ -151,13 +152,6 @@ def verify(url):
         divider.press("Enter")
         page.set_viewport_size({"width":1440,"height":950})
         expect(divider).to_have_attribute("aria-valuenow",str(int(right["width"])))
-        expect(desk.locator(".desk-task").first).not_to_be_visible()
-        desk.locator(".rail-head").nth(1).click()
-        desk.locator(".rail-head").last.click()
-        expect(desk.locator(".desk-note")).to_be_visible()
-        desk.locator(".desk-task").first.click()
-        expect(page.locator(".modal-box")).to_contain_text("负责人")
-        click("关闭")
         desk.locator(".room-requests summary").first.click()
         expect(desk.locator(".desk-choice").first).to_be_visible()
         desk.locator(".room-requests summary").first.click()
@@ -218,22 +212,29 @@ def verify(url):
         assert quotes.evaluate_all("""items => items.every(item =>
             getComputedStyle(item).borderLeftColor === 'rgb(255, 121, 70)')""")
         expect(page.get_by_label("消息可见范围")).to_have_count(0)
-        page.locator(".ops>button").click()
-        expect(page.locator(".ops section")).to_contain_text("暂无待核对投递")
+        expect(page.get_by_text("讨论与恢复",exact=True)).to_have_count(0)
+        expect(desk.locator(".rail-head").last).to_have_text("群聊设置")
+        expect(desk.locator(".rail-head",has_text="消息回执")).to_have_count(0)
+        desk.locator(".rail-head",has_text="未完成邀请").click()
         pending=page.locator(".pending-invites")
         expect(pending).to_contain_text("结果未知")
         expect(pending.get_by_role("button",name="核对并入群")).to_be_disabled()
         page.once("dialog",lambda box:box.accept())
         pending.get_by_role("button",name="放弃邀请").click()
         expect(pending).to_have_count(0)
+        expect(desk.locator(".rail-head",has_text="未完成邀请")).to_have_count(0)
         caps=page.locator(".dispatch-limits")
-        caps.locator("summary").click()
+        desk.locator(".rail-head",has_text="群聊设置").click()
         caps.locator("input").first.fill("5")
         with page.expect_response(lambda r:r.url.endswith("/dispatch") and r.request.method=="PATCH") as updated:
             caps.locator("button").first.click()
         assert updated.value.ok and updated.value.json()["limits"][0]["ceiling"]==5
-        caps.locator("summary").click()
-        page.locator(".ops>button").click()
+        expect(caps.locator("button").first).to_have_text("已保存")
+        desk.locator(".rail-head",has_text="群聊设置").click()
+        expect(caps).to_have_count(0)
+        desk.locator(".rail-head",has_text="群聊设置").click()
+        expect(caps.locator("input").first).to_have_value("5")
+        desk.locator(".rail-head",has_text="群聊设置").click()
         header=page.locator(".projects .rail-head")
         def center(item,axis):
             b=item.bounding_box()
@@ -302,7 +303,6 @@ def verify(url):
         assert chat.text_content().startswith("@")
         chat.fill("隔离草稿")
         page.locator(".room-item").filter(has_text="材质工具开发").click()
-        expect(desk.locator(".desk-task")).to_have_count(0)
         expect(desk.locator(".room-requests details")).to_have_count(0)
         expect(page.locator('.msg-row')).to_have_count(50)
         click('查看更早消息')
@@ -358,19 +358,14 @@ def verify(url):
         expect(page.locator(".member-panel")).to_be_visible()
         page.locator(".member-panel").get_by_text("取消",exact=True).click()
         expect(chat).to_have_text("")
-        page.locator(".ops>button").click()
-        expect(page.locator(".ops section")).to_contain_text("记录所选结论 · 2")
-        page.locator(".ops textarea").fill("自动化测试纪要")
-        with page.expect_response(lambda r:r.url.endswith("/conclusions")) as minutes:
-            page.locator(".ops section button",has_text="记录所选结论").click()
-        assert minutes.value.ok
+        expect(desk.locator(".rail-head",has_text="消息回执")).to_have_count(0)
+        expect(page.locator(".delivery-bar").last.locator(".del-chip.published")).to_have_count(2)
+        expect(page.locator(".delivery-bar").last.locator("button")).to_have_count(0)
         tab("审批中心")
         page.once("dialog", lambda d: d.accept())
         with page.expect_response(lambda r: r.url.endswith("/resolve")) as approval:
             click("拒绝")
         assert approval.value.ok
-        tab("任务与结论")
-        expect(page.get_by_text("隔离着色器预热的影响", exact=True).filter(visible=True)).to_be_visible()
         tab("设置")
         page.locator(".room-item:visible").filter(has_text="检查更新").click()
         updates=page.locator(".update-settings")
@@ -416,7 +411,7 @@ def verify(url):
         click("群聊上下文")
         expect(page.get_by_label("最近消息条数")).to_have_value("8")
         click("返回")
-        expect(page.locator(".page-header h1:visible")).to_have_text("任务与结论")
+        expect(page.locator(".page-header h1:visible")).to_have_text("审批中心")
         tab("设置")
         expect(page.get_by_text("Kimi Code (mock-", exact=False).first).to_be_visible()
         tab("成员库")
@@ -914,8 +909,6 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         expect(page.locator(".room-item")).to_have_count(0)
         expect(back).to_be_disabled()
         expect(forward).to_be_disabled()
-        tab("任务与结论")
-        expect(page.get_by_text("隔离着色器预热的影响", exact=True)).to_have_count(0)
         expect(mode).to_contain_text("真实工作区")
         expect(page.locator(".window-controls")).to_have_count(0)
         page.add_init_script("""(()=>{
@@ -935,7 +928,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         assert brand.evaluate("el => el.tabIndex === -1 && !el.matches('button, a, [role=button], [title]')")
         expect(brand).to_have_css("cursor","default")
         enter_demo()
-        for section in ("成员库","审批中心","任务与结论","设置"):
+        for section in ("成员库","审批中心","设置"):
             tab(section)
             back_to_chat=page.locator(".rail-return:visible")
             expect(back_to_chat).to_be_visible()
@@ -989,6 +982,21 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         # Never forward a submission to an actual agent.
         sent=[]
         dialogs=[]
+        reviews=[]
+        chips=[
+            dict(id="del_test",nativeRequestId="del_test",targetDisplayName="小安",targetProduct="antigravity",
+                 state="accepted",review="waiting",attemptCount=1),
+            dict(id="del_read",nativeRequestId="del_read",targetDisplayName="已读成员",targetProduct="antigravity",
+                 state="accepted",recipientRead=True,review="waiting",attemptCount=1),
+            dict(id="del_past",targetDisplayName="旧任务",targetProduct="antigravity",review="check",
+                 state="cancelled",errorText="topic_expired",attemptCount=1),
+            dict(id="del_other",nativeRequestId="del_other",targetDisplayName="小林",targetProduct="codex",
+                 state="published",attemptCount=1),
+            dict(id="del_late",targetDisplayName="晚到成员",state="ambiguous",review="check",
+                 candidateText="这是未发布的候选内容")]
+        for chip in chips:
+            chip.update(roomId='room_demo_render',updatedAt='current')
+        watched=[]
         def live_composer(route):
             if route.request.method=="POST":
                 sent.append(route.request.post_data_json)
@@ -998,30 +1006,85 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
                 data=response.json()
                 data["room"].update(mode="live",status="active",budgetRemaining=10)
                 if data["messages"]:
-                    data["messages"][-1]["deliveries"]=[
-                        dict(id="del_test",nativeRequestId="del_test",targetDisplayName="小安",targetProduct="antigravity",
-                             state="accepted",attemptCount=1),
-                        dict(id="del_other",nativeRequestId="del_other",targetDisplayName="小林",targetProduct="codex",
-                             state="published",attemptCount=1)]
+                    watched[:]=[data["messages"][-1]["id"]]
+                    data["messages"][-1]["deliveries"]=chips
+                if watched and "watch=" in route.request.url:
+                    data["deliveryUpdates"][watched[0]]=chips
                 route.fulfill(response=response,json=data)
+        def review(route):
+            delivery=route.request.url.split("/")[-2]
+            chip=next(d for d in chips if d['id']==delivery)
+            body=route.request.post_data_json
+            assert body["state"]==chip["state"] and body["updatedAt"]=="current"
+            reviews.append((delivery,body["action"]))
+            if chip["state"]=="accepted":
+                chip.update(state="cancelled",errorText="人工结束等待")
+            chip.update(review="adopted" if body["action"]=="adopt" else "closed")
+            route.fulfill(json={"ok":True})
+        def worktrees(route):
+            if route.request.method=="GET":
+                return route.fulfill(json={"items":[]})
+            body=route.request.post_data_json
+            assert body["memberId"] and body["action"]=="create" and body["allowed"]=="src/main.ts"
+            route.fulfill(json={"tree":dict(id="tree1",base="abc123",member_id=body["memberId"],folder="E:/sample-tree",
+                repo=body["repo"],allowed=body["allowed"],valid=False,archived=0,diff="",version="v1")})
+        page.route("**/v1/rooms/room_demo_render/worktrees",worktrees)
         page.route("**/v1/rooms/room_demo_render/messages*",live_composer)
-        page.on("dialog",lambda d:(dialogs.append(d.message),d.dismiss()))
+        page.route("**/v1/rooms/room_demo_render/deliveries/*/review",review)
         with page.expect_response(lambda r:"/room_demo_render/messages?" in r.url):
             page.locator(".room-row .room-item").filter(has_text="渲染管线优化").click()
+        expect(page.locator(".desk .rail-head",has_text="消息回执")).to_have_count(0)
+        page.locator(".desk .rail-head",has_text="隔离工作树").click()
+        click("新建工作树")
+        tree=page.get_by_role("dialog",name="隔离工作树")
+        repo=tree.get_by_placeholder("本机 Git 仓库绝对路径")
+        if repo.count():
+            repo.fill("E:/example")
+        tree.get_by_label("允许写入的文件").fill("src/main.ts")
+        tree.get_by_text("创建工作树",exact=True).click()
+        expect(tree.get_by_label("工作树路径")).to_have_value("E:/sample-tree")
+        expect(tree.get_by_text("验证补丁",exact=True)).to_be_disabled()
+        tree.get_by_text("关闭",exact=True).click()
         retry=page.get_by_role("button",name="再次通知 小安")
-        expect(retry).to_be_visible()
-        expect(page.locator(".retry-notice")).to_have_count(1)
-        expect(retry).to_have_attribute("title","仅提醒 小安 读取这条消息。正常等待回复时无需点击。")
+        expect(retry).to_have_count(0)
+        panel=page.locator(".delivery-panel")
         status=page.locator(".del-chip",has_text="小安")
+        read=page.locator(".del-chip",has_text="已读成员")
+        expired=page.locator(".del-chip",has_text="旧任务")
+        late=page.locator(".del-chip",has_text="晚到成员")
+        expect(read).to_have_text("@已读成员 · 已读待回复")
+        expect(expired).to_have_text("@旧任务 · 等待超时")
         expect(status).to_have_attribute("title","通知已发给 Antigravity，尚未收到回复。")
-        assert status.bounding_box()["x"]+status.bounding_box()["width"]<retry.bounding_box()["x"]
-        bounds=[el.bounding_box() for el in (status,retry,page.locator(".del-chip",has_text="小林"))]
-        assert len({b["y"] for b in bounds})==1 and all(b["height"]==24 for b in bounds),bounds
+        bounds=[el.bounding_box() for el in (status,read,page.locator(".del-chip",has_text="小林"))]
+        assert all(b["height"]==24 for b in bounds),bounds
+        read.click()
+        expect(panel).to_contain_text("原会话已读取")
+        expect(retry).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(panel).to_have_count(0)
+        read.click()
+        page.once("dialog",lambda d:d.accept())
+        panel.get_by_role("button",name="结束等待").click()
+        expect(read).to_have_text("@已读成员 · 已停止等待")
+        expired.click()
+        page.once("dialog",lambda d:d.accept())
+        panel.get_by_role("button",name="标记已核对").click()
+        expect(expired).to_have_text("@旧任务 · 已核对")
+        late.click()
+        expect(panel).to_contain_text("这是未发布的候选内容")
+        page.once("dialog",lambda d:d.accept())
+        panel.get_by_role("button",name="收录文本").click()
+        expect(late).to_have_text("@晚到成员 · 已收录")
+        assert reviews==[("del_read","close"),("del_past","close"),("del_late","adopt")]
+        page.on("dialog",lambda d:(dialogs.append(d.message),d.dismiss()))
         status.click()
+        expect(retry).to_be_visible()
         assert not dialogs
         retry.click()
         assert len(dialogs)==1 and "小安" in dialogs[0] and "del_test" not in dialogs[0]
         dialogs.clear()
+        status.click()
+        expect(panel).to_have_count(0)
         for shortcut in (False,True):
             chat.fill("")
             chat.press_sequentially("@")

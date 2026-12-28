@@ -358,7 +358,7 @@ class Desktop:Form {
     }
     async Task<bool> CanExit(){
         try{var result=await Request("status");
-            if((int)result["active"]>0)return MessageBox.Show("存在在途任务，退出可能需要核对回执。仍退出？","Agent Chat",MessageBoxButtons.YesNo)==DialogResult.Yes;
+            if((int)result["active"]>0)return MessageBox.Show("还有成员尚未回复。退出后已提交的任务可能继续运行并消耗额度，重新打开后会自动检查结果。仍要退出吗？","Agent Chat",MessageBoxButtons.YesNo)==DialogResult.Yes;
         }catch{}
         return true;
     }

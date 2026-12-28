@@ -8,7 +8,7 @@
 2. 核对目标后选择「邀请到当前群」或「带着选择建新群」。点名目标并确认发送。邀请本身不发消息。工作台将问题和允许引用的群聊内容写入原对话，最终回答对本轮群成员可见。原窗口仍按自己的权限和审批策略运行。
 3. 已有其他写入进程持有对话时，通过 thread/queue/add 让该进程消费队列。空闲且可独占恢复时，使用 thread/resume 和 turn/start 发起只读轮次。发现已有排队或运行中的任务时拒绝插队，待空闲后再发送。队列接口属于实验性协议，其他版本需重新验证。
 4. 以客户端消息 ID 定位轮次，仅接收唯一的 final_answer。外部观察者可能先看到 interrupted 且 completedAt 为空，此时继续等待。拒绝多条用户输入混入同一轮次、多个最终答案或归属不明的结果。停止时只撤回自己未执行的排队项或打断独占恢复的本轮。
-5. 超过 90 秒未能确认时转为只读对账。服务重启后也只核对消息 ID，不自动重投。当前回读最近五轮，超过 30 分钟仍未确认的结果需回原会话核对。已投递到桌面时，停止群聊不保证终止桌面模型。
+5. 桌面队列超过 90 秒未能确认时转为只读对账。独占执行的轮次由独立进程持续等待。服务重启后按消息 ID 分页核对，不设 30 分钟时限，不自动重投。详见[离线补收](offline-recovery.md)。已投递到桌面时，停止群聊不保证终止桌面模型。
 
 **实测**　新建桌面对话「Agent Chat 桌面唤醒验收」并等首轮完成。无头 Chrome 在 43120 的工作台选中这条已存在的桌面对话并建群。最终验收群「桌面自动唤醒验收 123118」中，第一轮计算 97 + 76，收到 AC-DESK-173，耗时 11.6 秒。第二轮引用上一轮结果加一，收到 AC-DESK-174，耗时 9.6 秒。逐条核对桌面端轮次 ID、群内回答及投递次数，每轮仅提交一次。没有运行单次助手或修改用户配置。前两次调试建群记录保留，分别用于验证短暂中断的恢复和原线程隐私提示。
 
@@ -71,8 +71,8 @@ Test-Path "$HOME/.agent-chat/private/service-43120.json"
 - 主服务监听成功后写入 `~/.agent-chat/private/service-<port>.json`，含三种角色令牌。OpenCode Basic 凭据单独保存在同目录 `opencode-<port>.json`。Windows 使用当前用户专用 ACL，Unix 使用 0700 目录和 0600 文件。文件没有额外加密，同一用户下的进程仍能读取。自定义端口、目录需让服务与插件使用一致的 `AGENT_CHAT_PORT`、`AGENT_CHAT_CREDENTIAL_DIR`。
 - Sidecar 在 SQLite 事务中领取符合条件且尚未取走的投递。领取后要求匹配单次 receipt。已领取而未回执的记录在服务重启后转为 unknown_submit，不自动重发。未领取的队列可跨重启继续领取。宿主缺少环境注入时不取单。
 - MCP 的 room_read 和 room_reply 各自需要宿主 PreToolUse 证据，按产品、原会话、工具与投递核验，授权窗口 30 秒。读取成功重新颁发 challenge，回复成功后消费。UserPromptSubmit 和 Stop 不授予工具权限，Stop 返回空对象。Codex 退出码 1 同时出现 -32603 和 no rollout found for thread 才判定目标缺失。单独的 -32603 保留未知状态。
-- OpenCode 只允许 HTTP IPv4 回环地址，禁用重定向。配对用 JSON 请求兑换 token，再用 Basic 编码 opencode 用户名及 token，经 /api/info 验证后保存。空目录会话保留并标明目录未确认。主服务每 3 秒轮询，最多 4 条并行，不重叠。按 msg_ 加投递 ID 在最近 100 条记录中定位 user，要求同一轮有完整 stop 文本及成功 idle，剔除推理和工具内容。交错用户、异常结束或超过 30 分钟时不猜测答案。超过 100 条的长轮次可能需要人工核对。
-- DSH 使用 `dsh --profile acp`，Kimi 使用 `kimi acp`。每次独立进程，优先协商 resume，必要时仅在声明支持 load 时回放。提交前丢弃历史并等待短暂静默，持续活动则中止。仅采集目标会话的文本，拒绝权限请求。取消发送 session/cancel，未收到确认时保留警示。ACP v1 没有可靠的跨断线补发保证。同会话、同时间且没有来源标记的后台文本仍可能无法区分。真实客户端验证前建议仅用无敏感内容的测试会话。[ACP 会话恢复](https://agentclientprotocol.com/protocol/v1/session-setup) · [ACP 对话轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn)
+- OpenCode 只允许 HTTP IPv4 回环地址，禁用重定向。配对用 JSON 请求兑换 token，再用 Basic 编码 opencode 用户名及 token，经 /api/info 验证后保存。空目录会话保留并标明目录未确认。主服务每 3 秒轮询，最多 4 条并行，不重叠。按 msg_ 加投递 ID 按每页 100 条向前查找 user，要求同一轮有完整 stop 文本及成功 idle，剔除推理和工具内容。交错用户或异常结束时不猜测答案。
+- DSH 使用 `dsh --profile acp`，Kimi 使用 `kimi acp`。每次独立进程，优先协商 resume，必要时仅在声明支持 load 时回放。提交前丢弃历史并等待短暂静默，持续活动则中止。仅采集目标会话的文本，前台工具按单次请求授权。取消发送 session/cancel，未收到确认时保留警示。退出 Agent Chat 后独立进程保留连接并暂存本轮结果。如果 ACP 进程自身也退出，协议不保证补发。同会话、同时间且没有来源标记的后台文本仍可能无法区分。真实客户端验证前建议仅用无敏感内容的测试会话。[ACP 会话恢复](https://agentclientprotocol.com/protocol/v1/session-setup) · [ACP 对话轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn)
 
 ## 长群聊
 

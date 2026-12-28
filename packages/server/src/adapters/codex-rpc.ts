@@ -128,18 +128,28 @@ export function matchCodexTurn(turns:Turn[],clientId:string,expectedTurn?:string
   return {state:'candidate',nativeTurnId,immediateReplyText:text};
 }
 
-async function turns(client:Client,threadId:string,limit:number,itemsView='summary') {
-  const r=await client.call<{data:Turn[]}>('thread/turns/list',{threadId,limit,itemsView,sortDirection:'desc'});
-  return r.data;
+function turnPage(client:Pick<Client,'call'>,threadId:string,limit:number,itemsView:string,cursor?:string) {
+  return client.call<{data:Turn[];nextCursor?:string}>('thread/turns/list',{
+    threadId,limit,itemsView,sortDirection:'desc',cursor,
+  });
 }
 
-async function collect(client:Client,threadId:string,id:string,turnId?:string,nativeOutput=false) {
-  const recent=await turns(client,threadId,5);
-  const result=matchCodexTurn(recent,id,turnId);
+export async function collectCodexTurn(client:Pick<Client,'call'>,threadId:string,id:string,turnId?:string,nativeOutput=false) {
+  const seen=new Set<string>();
+  let cursor:string|undefined;
+  let page=await turnPage(client,threadId,5,'summary');
+  // A recovery may be many turns behind. An owned, active turn is always recent.
+  while(!turnId && page.nextCursor && !page.data.some(t=>t.items.some(i=>i.type==='userMessage' && i.clientId===id))) {
+    cursor=page.nextCursor;
+    if(seen.has(cursor))return {state:'unknown_submit'} as SubmitDeliveryResult;
+    seen.add(cursor);
+    page=await turnPage(client,threadId,5,'summary',cursor);
+  }
+  const result=matchCodexTurn(page.data,id,turnId);
   if (result.state!=='candidate') return result;
   // Summary text can be truncated. Hydrate only the current matching page.
-  const count=recent.findIndex(t=>t.id===result.nativeTurnId)+1;
-  const full=await turns(client,threadId,count,'full');
+  const count=page.data.findIndex(t=>t.id===result.nativeTurnId)+1;
+  const full=(await turnPage(client,threadId,count,'full',cursor)).data;
   const exact=matchCodexTurn(full,id,result.nativeTurnId!);
   if(exact.state!=='candidate')return exact;
   const item=full.find(t=>t.id===exact.nativeTurnId)!;
@@ -156,7 +166,7 @@ export async function recoverCodex(binary:string,threadId:string,id:string,nativ
   try {
     await client.initialize();
     if(!await currentThread(client,threadId))return {state:'unknown_submit'};
-    const result=await collect(client,threadId,id,undefined,nativeOutput);
+    const result=await collectCodexTurn(client,threadId,id,undefined,nativeOutput);
     return {state:result.state,replyText:result.immediateReplyText,uploads:result.uploads,errorText:result.errorText,nativeTurnId:result.nativeTurnId};
   } catch { return {state:'unknown_submit'}; }
   finally { await client.close(); }
@@ -208,7 +218,7 @@ export class CodexRun {
       const {thread}=await call<{thread:CodexThread}>('thread/read',{threadId});
       if (thread.id!==threadId || thread.parentThreadId || thread.ephemeral) throw Error('Thread mismatch');
       const queue=await call<{data:unknown[]}>('thread/queue/list',{threadId,limit:1});
-      const last=await turns(client,threadId,1,'notLoaded');
+      const last=(await turnPage(client,threadId,1,'notLoaded')).data;
       if (receipt && (thread.projectId !== receipt.projectId || !thread.cwd ||
           folderSetKey([thread.cwd]) !== folderSetKey([receipt.roots[0]]) ||
           !await checkCodexProject(client, receipt) ||
@@ -262,11 +272,11 @@ export class CodexRun {
       if (this.stopped) { await this.cancel(); return {state:'cancelled'}; }
       input.onRunning?.(this.ownedTurn);
       phase='回读';
-      const deadline=Date.now()+(this.readTimeoutMs??(input.nativeOutput?240000:90000));
+      const deadline=Date.now()+(this.readTimeoutMs??(this.ownedTurn?Infinity:90000));
       do {
         await client.waitForTurn(threadId,this.ownedTurn);
         if (this.stopped) return {state:'cancelled'};
-        const result=await collect(client,threadId,clientUserMessageId,this.ownedTurn,!!input.nativeOutput);
+        const result=await collectCodexTurn(client,threadId,clientUserMessageId,this.ownedTurn,!!input.nativeOutput);
         if (result.state!=='running') return {...result,nativeRequestId:clientUserMessageId};
       } while(Date.now()<deadline);
       if(this.queuedId){

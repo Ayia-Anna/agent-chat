@@ -248,7 +248,7 @@ export class AcpAdapter implements AgentAdapter {
         if (!response || response.error || response.result == null) throw Error(method);
         return response.result;
       };
-      const init = await request(1,'initialize',{protocolVersion:1,clientCapabilities:{}}) as {
+      const init = await request(1,'initialize',{protocolVersion:1,clientCapabilities:{}},30000) as {
         protocolVersion:number; agentCapabilities?:{loadSession?:boolean;sessionCapabilities?:{resume?:object}}
       };
       const caps = init.agentCapabilities;
@@ -266,7 +266,7 @@ export class AcpAdapter implements AgentAdapter {
       if(input.canSubmit?.()===false)return {state:'cancelled'};
       collecting = sent = true;
       input.onRunning?.();
-      const result = await request(3,'session/prompt',{sessionId,prompt:[{type:'text',text:input.envelopeText}]},90000) as {stopReason:string};
+      const result = await request(3,'session/prompt',{sessionId,prompt:[{type:'text',text:input.envelopeText}]},0) as {stopReason:string};
       resolveCancel(result.stopReason==='cancelled');
       if (cancelled || result.stopReason==='cancelled') return {state:'cancelled'};
       if (mixed || result.stopReason!=='end_turn' || !text.trim()) return {state:'ambiguous',errorText:'无法确认单一完整的 ACP 回答'};

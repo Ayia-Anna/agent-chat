@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { dropRoot, isDropFolder } from './native-exports.ts';
-import { finishedTree } from './task-tree.ts';
+import { finishedTree } from './worktrees.ts';
 import type { RoomStore } from './store.ts';
 
 async function publishedFolder(store: RoomStore, id: string, remove: boolean) {
@@ -66,7 +66,7 @@ export async function cleanup(store: RoomStore, selection?: unknown) {
   const items = [];
   const rows = store.db
     .prepare(
-      `SELECT 'tree' kind,task_id id FROM task_trees JOIN tasks ON tasks.id=task_id WHERE tasks.status='done'
+      `SELECT 'tree' kind,id FROM worktrees WHERE archived=1
     UNION ALL SELECT 'drop',delivery_id FROM native_folders JOIN deliveries ON deliveries.id=delivery_id WHERE deliveries.state='published'`,
     )
     .all();

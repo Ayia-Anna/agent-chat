@@ -16,6 +16,7 @@ export async function workspaceRoute({
   method,
   store,
   adapters,
+  scheduler,
 }: RequestContext): Promise<void | false> {
   if(pathname==='/v1/roles' && ['GET','POST','DELETE'].includes(method)){
     const mode=url.searchParams.get('mode');
@@ -185,7 +186,10 @@ export async function workspaceRoute({
       const body=await readJsonBody(req);
       setDispatchPolicy(store,id,body.product,body.ceiling);
     }
-    sendJson(res,200,{limits:dispatchPolicy(store,id)});
+    sendJson(res,200,{
+      limits:dispatchPolicy(store,id),
+      journal:store.getRoom(id) ? scheduler.journal?.paths(id) : undefined,
+    });
     return;
   }
   const pending=/^\/v1\/rooms\/([^/]+)\/invites$/.exec(pathname);

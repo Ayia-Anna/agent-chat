@@ -6,8 +6,7 @@ import { api } from '../api';
 import { NewSessionForm } from './NewSessionForm';
 
 type Mode='demo'|'live';
-export function People({room,mode,projectName,version,folders,members,targets,toggle,inspect,refresh,directory,children}:{
-  children?:React.ReactNode;
+export function People({room,mode,projectName,version,folders,members,targets,toggle,inspect,refresh,directory}:{
   projectName:string;version:import("../api").ProjectVersion;folders:string[];
   room:string;mode:Mode;members:Member[];targets:string[];toggle:(id:string)=>void;inspect:(m:Member,anchor:Anchor)=>void;refresh:()=>void;directory:()=>void
 }){
@@ -57,7 +56,6 @@ export function People({room,mode,projectName,version,folders,members,targets,to
   return <>
     <header className="rail-head">群聊成员 <small>{String(members.length).padStart(2,'0')}</small>
     <button className="invite-inline" disabled={!room||busy} onClick={()=>{setPending(null);setInvite(invite?null:'existing');report('');choose([]);search('')}}>{invite?'返回列表':<><Icon name="plus" size={14}/>邀请成员</>}</button></header>
-    {!invite&&children}
     {invite&&<div className="invite-kind" role="group" aria-label="邀请方式">
       <button disabled={busy} aria-pressed={invite==='existing'} onClick={()=>setInvite('existing')}>已有对话</button>
       <button disabled={busy} aria-pressed={invite==='new'} onClick={()=>setInvite('new')}><Icon name="plus" size={14}/>新建对话</button>

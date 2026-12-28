@@ -101,7 +101,7 @@ export class AntigravityAdapter implements AgentAdapter {
       };
       input.onCreated?.(conversation.id,session);
       if(!await this.verifyCreated(session,input.folders))
-        throw new RangeError('Antigravity 未确认新对话与项目，请在讨论与恢复中核对');
+        throw new RangeError('Antigravity 未确认新对话与项目，请在未完成邀请中核对');
       return session;
     }catch(error){
       if(error instanceof RangeError)throw error;

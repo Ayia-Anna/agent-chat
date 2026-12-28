@@ -276,7 +276,7 @@ export function SettingsView({
                   className="btn-outline"
                   style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                   onClick={async () => {
-                    if (!window.confirm('重置演示区将清除新增的示例群、任务和聊天记录。确定继续？')) return;
+                    if (!window.confirm('重置演示区将清除新增的示例群和聊天记录。确定继续？')) return;
                     await api.resetDemo();
                     setNotice('已重置示例演示区数据（真实绑定与原生会话不受影响）。');
                     onMutated();
@@ -504,7 +504,7 @@ function CleanupSettings() {
         历史交付与工作树
         <span className="line-fill" />
       </div>
-      <p>仅列出未被引用的旧版交付目录和已完成且无改动的工作树。项目原文件不会被清理。每次最多 100 项。</p>
+      <p>仅列出未被引用的旧版交付目录和已归档且无改动的工作树。项目原文件不会被清理。每次最多 100 项。</p>
       <button disabled={busy} className="btn-outline" onClick={() => run()}>
         预览可清理目录
       </button>{' '}

@@ -1,4 +1,3 @@
-import { roomOperations } from '../operations.ts';
 import { DAEMON_UNAVAILABLE } from '../adapters/codex.ts';
 import type { DiscussionMode } from '@agent-chat/shared';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
@@ -179,19 +178,12 @@ export async function messagesRoute({
     }
   }
 
-  const ops = /^\/v1\/rooms\/([^/]+)\/operations$/.exec(pathname);
-  if (ops && method === 'GET') {
-    const id = ops[1];
-    sendJson(res, 200, {
-      journal: store.getRoom(id) ? scheduler.journal?.paths(id) : undefined,
-      ...roomOperations(store, id, url.searchParams.get('round')),
-    });
-    return;
-  }
-  if (ops && method === 'POST') {
-    const b = await readJsonBody(req);
-    if (b.action !== 'adopt' && b.action !== 'close') throw new RangeError('不支持的操作');
-    sendJson(res, 200, scheduler.review(ops[1], String(b.id), b.action === 'adopt'));
+  const review = /^\/v1\/rooms\/([^/]+)\/deliveries\/([^/]+)\/review$/.exec(pathname);
+  if (review && method === 'POST') {
+    const {action,state,updatedAt} = await readJsonBody(req);
+    if ((action !== 'adopt' && action !== 'close') || typeof state !== 'string' || typeof updatedAt !== 'string')
+      throw new RangeError('无效的投递操作');
+    sendJson(res, 200, scheduler.review(review[1], review[2], action === 'adopt', {state,updatedAt}));
     return;
   }
 

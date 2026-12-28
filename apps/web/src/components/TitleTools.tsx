@@ -13,7 +13,7 @@ type Props={
 
 const labels:Record<TabKey,string>={
   chat:'REVIEW LOG',sessions:'MEMBER LIBRARY',approvals:'ACCESS REVIEW',
-  tasks:'WORK LOG',settings:'PREFERENCES'
+  settings:'PREFERENCES'
 };
 
 export function TitleTools({back,forward,tab,live,connection,updateVersion,onUpdate}:Props){

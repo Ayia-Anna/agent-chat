@@ -62,7 +62,7 @@ export async function prepareAcpSession(binary: string, args: string[], input: P
   let seq = 0;
   async function request<T>(method: string, params: object): Promise<T> {
     const id = ++seq;
-    const response = client.wait(id, 15000);
+    const response = client.wait(id, method==='initialize'?30000:15000);
     client.send({ jsonrpc: '2.0', id, method, params });
     const msg = await response;
     const failure = msg?.error as { code?: number; message?: string; data?: { details?: string } } | undefined;

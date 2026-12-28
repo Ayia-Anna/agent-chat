@@ -11,7 +11,6 @@ import { MessageTimeline } from './MessageTimeline';
 import { Icon } from './Icon';
 import { RoomSurface } from './RoomSurface';
 import { Budget, RoomDesk } from './RoomDesk';
-import { Operations } from './Operations';
 import { WorkspaceRail } from './WorkspaceRail';
 import { useChatDraft } from './useChatDraft';
 interface ChatViewProps {
@@ -26,8 +25,6 @@ interface ChatViewProps {
   projectFolders: ReadonlyMap<string, string[]>;
   workspaceMode: 'demo' | 'live';
   onOpenCreateRoom: (project: string) => void;
-  highlightMessageId: string | null;
-  onClearHighlight: () => void;
   refreshSignal: number;
   onMutated: () => void;
 }
@@ -39,8 +36,6 @@ export function ChatView(props: ChatViewProps) {
     onSelectRoom,
     onOpenInvite,
     onOpenCreateRoom,
-    highlightMessageId,
-    onClearHighlight,
     refreshSignal,
     onMutated,
   } = props;
@@ -50,8 +45,6 @@ export function ChatView(props: ChatViewProps) {
   const timeline = useRoomTimeline(
     activeRoomId,
     refreshSignal,
-    highlightMessageId,
-    onClearHighlight,
     activeRoom,
   );
   const { room, members } = timeline;
@@ -148,7 +141,6 @@ export function ChatView(props: ChatViewProps) {
                 setActionMsg={setActionMsg}
                 openMember={openMember}
                 onMutated={onMutated}
-                setErrorMsg={setErrorMsg}
               />
               <ChatComposer state={state} openMember={openMember} />
             </>
@@ -167,16 +159,14 @@ export function ChatView(props: ChatViewProps) {
             directory={onOpenInvite}
             refresh={onMutated}
             inspect={inspect}
-          >
-            {room && (
-              <Operations key={room.id} room={room.id} refresh={props.refreshSignal} changed={onMutated} />
-            )}
-          </People>
+          />
           {room && room.id === activeRoomId && (
-            <div className="desk" aria-label="本群审批与任务">
+            <div className="desk" aria-label="群聊工具与设置">
               <RoomDesk
                 key={room.id}
                 room={room}
+                members={agentMembers}
+                folders={props.projectFolders.get(room.projectName) ?? []}
                 requests={props.requests}
                 refresh={refreshSignal}
                 changed={onMutated}
@@ -205,7 +195,6 @@ export function ChatView(props: ChatViewProps) {
           actionMsg={actionMsg}
           room={room}
           rooms={rooms}
-          agentMembers={agentMembers}
           close={() => setActionMsg(null)}
           onMutated={onMutated}
           onSelectRoom={onSelectRoom}

@@ -65,7 +65,7 @@ export function openDiscovery(file: string, args: string[], observe?: (msg: Json
   function wait(id: number, ms = 6000) {
     return new Promise<Json | null>(resolve => {
       if (ended) return resolve(null);
-      const timeout = setTimeout(() => done(null), ms);
+      const timeout = ms ? setTimeout(() => done(null), ms) : undefined;
       function done(result: Json | null) {
         clearTimeout(timeout);
         pending.delete(id);

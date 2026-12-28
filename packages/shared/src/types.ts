@@ -185,6 +185,9 @@ export interface DeliveryRecord {
   bindingEpoch: number;
   scheduleEpoch: number;
   state: DeliveryState;
+  /** A live host read this delivery and has an outstanding reply challenge. */
+  recipientRead?: boolean;
+  review?: 'waiting' | 'check' | 'closed' | 'adopted';
   nativeRequestId: string | null;
   nativeTurnId: string | null;
   attemptCount: number;
@@ -212,40 +215,6 @@ export interface ApprovalRecord {
   resolvedBy: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
-  createdAt: string;
-}
-
-export interface TaskRecord {
-  dependencies?:string[];
-  dispatchGate?:boolean;
-  dispatches?:{id:string;product:string;tail:string;state:string}[];
-  id: string;
-  roomId: string;
-  roomName?: string;
-  sourceMessageId: string | null;
-  sourceSeq: number | null;
-  title: string;
-  goal: string;
-  assigneeMemberId: string;
-  assigneeDisplayName?: string;
-  reviewerMemberId: string;
-  reviewerDisplayName?: string;
-  status: 'todo' | 'in_progress' | 'in_review' | 'done';
-  evidence: string;
-  reviewNote: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ConclusionRecord {
-  id: string;
-  roomId: string;
-  roomName?: string;
-  title: string;
-  summary: string;
-  sourceMessageIds: string[];
-  sourceSeqs: number[];
-  openQuestions: string[];
   createdAt: string;
 }
 

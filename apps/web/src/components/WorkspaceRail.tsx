@@ -1,7 +1,7 @@
 import {createContext,useContext,type ReactNode} from 'react';
 import {Icon} from './Icon';
 
-export type TabKey='chat'|'sessions'|'approvals'|'tasks'|'settings';
+export type TabKey='chat'|'sessions'|'approvals'|'settings';
 type Navigation={
   tab:TabKey;
   navigate:(key:TabKey)=>void;
@@ -12,12 +12,11 @@ export const NavigationContext=createContext<Navigation|null>(null);
 
 const warm={
   sessions:()=>import('./SessionsView'),approvals:()=>import('./ApprovalsView'),
-  tasks:()=>import('./TasksView'),settings:()=>import('./SettingsView'),
+  settings:()=>import('./SettingsView'),
 };
 const pages=[
   ['sessions','成员库'],
   ['approvals','审批中心'],
-  ['tasks','任务与结论'],
   ['settings','设置']
 ] as const;
 

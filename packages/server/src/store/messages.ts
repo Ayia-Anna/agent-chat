@@ -1,17 +1,13 @@
 import type { RoomStore } from '../store.ts';
 import { type DeliveryRecord, type MessageRecord, type ProductId } from '@agent-chat/shared';
 import { attachments } from '../attachments.ts';
-import { mapDelivery } from './delivery-row.ts';
+import { deliverySelect, mapDelivery } from './delivery-row.ts';
 // ==================== Messages & Deliveries ====================
 
 export function deliveryMap(this: RoomStore, roomId: string, ids: string[]) {
   const delRows = this.db
     .prepare(
-      `SELECT d.*, m.display_name AS target_display_name, m.product AS target_product, b.session_tail AS target_session_tail
-         FROM deliveries d
-         LEFT JOIN members m ON m.member_id = d.target_member_id
-         LEFT JOIN bindings b ON b.id = d.binding_id
-         WHERE d.room_id = ? AND d.message_id IN (SELECT value FROM json_each(?))
+      `${deliverySelect} WHERE d.room_id = ? AND d.message_id IN (SELECT value FROM json_each(?))
          ORDER BY d.created_at ASC`,
     )
     .all(roomId, JSON.stringify(ids)) as Array<Record<string, unknown>>;

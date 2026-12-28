@@ -366,11 +366,22 @@ export class OpenCodeAdapter implements AgentAdapter {
       }
       if (!inboxRes.ok) return {state:'unknown_submit'};
       if (nativeRequestId !== 'msg_' + _deliveryId) return {state:'ambiguous'};
-      const history = await fetch(this.baseUrl + '/api/session/' + encodeURIComponent(binding.nativeSessionId) + '/message?order=desc&limit=100', {
-        redirect:'error', headers:this.headers(), signal:AbortSignal.timeout(4000),
-      });
-      if (!history.ok) return {state:'unknown_submit'};
-      const entries=(await history.json() as {data: Entry[]}).data;
+      const endpoint=this.baseUrl+'/api/session/'+encodeURIComponent(binding.nativeSessionId)+'/message?';
+      const entries:Entry[]=[];
+      const seen=new Set<string>();
+      const signal=AbortSignal.timeout(8000);
+      let query='order=desc&limit=100';
+      for(;;){
+        const history=await fetch(endpoint+query,{redirect:'error',headers:this.headers(),signal});
+        if(!history.ok)return {state:'unknown_submit'};
+        const page=await history.json() as {data:Entry[];cursor?:{next?:string}};
+        entries.push(...page.data);
+        if(page.data.some(m=>m.type==='user' && m.id===nativeRequestId))break;
+        const next=page.cursor?.next;
+        if(!next || seen.has(next))return {state:'unknown_submit'};
+        seen.add(next);
+        query='cursor='+encodeURIComponent(next)+'&limit=100';
+      }
       const tools:ToolPart[]=[];
       const result=matchAnswer(entries,nativeRequestId,tools);
       if(result.state!=='candidate')return result;

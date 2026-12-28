@@ -10,7 +10,6 @@ const paths = {
   swap:'M2 6h15l-3-3M18 14H3l3 3',
   sessions:'M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M2 17v-1c0-5 13-5 13 0v1M14 4a3 3 0 0 1 0 6m2 3q2 1 2 4',
   approvals:'M10 2 3 5v5q0 5 7 8 7-3 7-8V5zM6.5 10l2.5 2.5 4.5-5',
-  tasks:'M3 3h14v14H3zM6 7h8M6 10h8M6 13h5',
   settings:'M2 6h4m4 0h8M6 4h4v4H6zM2 14h9m4 0h3m-7-2h4v4h-4z',
 
   plus: 'M4 10h12M10 4v12',

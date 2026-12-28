@@ -8,7 +8,6 @@ import { api, apiFetch, type RoleTemplate, subscribeRoomEvents, type RoomWithMem
 import { ChatView } from './components/ChatView';
 const SessionsView=lazy(()=>import('./components/SessionsView').then(m=>({default:m.SessionsView})));
 const ApprovalsView=lazy(()=>import('./components/ApprovalsView').then(m=>({default:m.ApprovalsView})));
-const TasksView=lazy(()=>import('./components/TasksView').then(m=>({default:m.TasksView})));
 const SettingsView=lazy(()=>import('./components/SettingsView').then(m=>({default:m.SettingsView})));
 
 import {NavigationContext,type TabKey} from './components/WorkspaceRail';
@@ -31,7 +30,6 @@ export function App() {
   const [activeRoomId, setActiveRoomId] = useState<string>('');
   const [requests, setRequests] = useState<ApprovalRecord[]>([]);
   const pendingApprovals = requests.length;
-  const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [showNewRoomModal, setShowNewRoomModal] = useState(false);
   const [isolateHosts,setIsolateHosts]=useState(false);
@@ -63,7 +61,6 @@ export function App() {
     const current={tab,room:activeRoomId};
     setPast(step<0?past.slice(0,-1):[...past.slice(-49),current]);
     setFuture(step<0?[...future,current]:step>0?future.slice(0,-1):[]);
-    setHighlightMessageId(null);
     setActiveRoomId(room);
     if (next === 'settings') setSection('connectors');
     setTab(next);
@@ -84,7 +81,6 @@ export function App() {
     setNewRoomName('');
     setShowNewRoomModal(false);
     setRequests([]);
-    setHighlightMessageId(null);
     setWorkspaceMode(next);
   }
 
@@ -202,8 +198,6 @@ export function App() {
             setNewRoomBindings([]);
             setShowNewRoomModal(true);
           }}
-          highlightMessageId={highlightMessageId}
-          onClearHighlight={() => setHighlightMessageId(null)}
           refreshSignal={refreshSignal}
           onMutated={triggerRefresh}
         />
@@ -238,18 +232,6 @@ export function App() {
         />
       )}
 
-      {tab === 'tasks' && (
-        <TasksView key={workspaceMode}
-          workspaceMode={workspaceMode}
-          refreshSignal={refreshSignal}
-          onMutated={triggerRefresh}
-          onJumpToMessage={(rid, mid) => {
-            visit('chat',rid);
-            setHighlightMessageId(mid);
-          }}
-        />
-      )}
-
       {tab === 'settings' && (
         <SettingsView key={workspaceMode} section={section} setSection={setSection} updates={updates}
           workspaceMode={workspaceMode}
@@ -263,7 +245,7 @@ export function App() {
         <div className="modal-box" role="dialog" aria-label="角色入群结果">
           <h2>角色入群结果</h2>
           {seatResults.map(s=><p key={s.title}>{s.title} · {s.error||'已加入'}</p>)}
-          {seatResults.some(s=>s.error)&&<p>若已创建原生对话，请到「讨论与恢复」核对邀请。</p>}
+          {seatResults.some(s=>s.error)&&<p>若已创建原生对话，请到「未完成邀请」核对邀请。</p>}
           <button className="btn-primary" onClick={()=>showResults([])}>完成</button>
         </div>
       </div>}

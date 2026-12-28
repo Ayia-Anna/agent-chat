@@ -9,18 +9,14 @@ import { mentionName, parseMentions } from '@agent-chat/shared/targets';
 import { projectReply } from '../native-exports.ts';
 import { attach, decodeFiles, type DecodedFile } from '../attachments.ts';
 import { uid, nowIso } from './shared.ts';
-import { mapDelivery } from './delivery-row.ts';
+import { deliverySelect, mapDelivery } from './delivery-row.ts';
 export function getDelivery(
   this: RoomStore,
   deliveryId: string,
 ): (DeliveryRecord & { envelopeText: string | null }) | null {
   const row = this.db
     .prepare(
-      `SELECT d.*, m.display_name AS target_display_name, m.product AS target_product, b.session_tail AS target_session_tail
-         FROM deliveries d
-         LEFT JOIN members m ON m.member_id = d.target_member_id
-         LEFT JOIN bindings b ON b.id = d.binding_id
-         WHERE d.id = ?`,
+      `${deliverySelect} WHERE d.id = ?`,
     )
     .get(deliveryId) as Record<string, unknown> | undefined;
   if (!row) return null;
@@ -170,10 +166,10 @@ export function publishDeliveryReply(
     if (!text.trim() || del.state === 'failed') return { ok: false, error: '无效的投递回复' };
     if (del.state === 'waiting_approval') return { ok: false, error: '尚未批准' };
     if (del.state === 'cancelled') {
-      if (del.errorText === 'stopped_by_user' || del.errorText === 'topic_expired')
-        this.db
-          .prepare('UPDATE deliveries SET candidate_text=COALESCE(candidate_text,?) WHERE id=?')
-          .run(text, deliveryId);
+      if ((del.errorText === 'stopped_by_user' || del.errorText === 'topic_expired') && !del.candidateText && del.review !== 'closed') {
+        this.db.prepare('UPDATE deliveries SET candidate_text=?,updated_at=? WHERE id=?').run(text,ts,deliveryId);
+        this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      }
       return { ok: false, error: '投递已取消，迟到回复不会自动发布' };
     }
 
@@ -184,7 +180,8 @@ export function publishDeliveryReply(
           "UPDATE deliveries SET state = 'ambiguous', candidate_text = ?, error_text = 'room_stopped_late_reply', updated_at = ? WHERE id = ?",
         )
         .run(text, ts, deliveryId);
-      return { ok: false, error: '房间已停止，迟到回复已保留在待核对区' };
+      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      return { ok: false, error: '房间已停止，请点击原消息下的成员状态核对迟到回复' };
     }
 
     if (!member || member.leftAt) {
@@ -193,6 +190,7 @@ export function publishDeliveryReply(
           "UPDATE deliveries SET state = 'cancelled', candidate_text = ?, error_text = 'member_left_late_reply', updated_at = ? WHERE id = ?",
         )
         .run(text, ts, deliveryId);
+      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
       return { ok: false, error: '该成员已离群，迟到回复不可转交给其他成员' };
     }
 
@@ -211,6 +209,7 @@ export function publishDeliveryReply(
           "UPDATE deliveries SET state = 'cancelled', candidate_text = ?, error_text = 'stale_binding_epoch', updated_at = ? WHERE id = ?",
         )
         .run(text, ts, deliveryId);
+      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
       return { ok: false, error: '绑定代次已失效，拒绝旧代次响应' };
     }
 

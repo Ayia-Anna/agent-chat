@@ -4,8 +4,6 @@ import { api, type RoomWithMembers } from '../api';
 export function useRoomTimeline(
   activeRoomId: string,
   refreshSignal: number,
-  highlightMessageId: string | null,
-  onClearHighlight: () => void,
   snapshot?: RoomWithMembers,
 ) {
   const [failure, setFailure] = useState<string | null>(null);
@@ -37,8 +35,7 @@ export function useRoomTimeline(
     setFailure(null);
   }, [activeRoomId]);
 
-  // The SSE refresh already fetches the room list and counters. A settled
-  // historical page needs neither the latest messages nor delivery updates.
+  // Keep the current page in place while its visible deliveries change.
   useEffect(() => {
     if (!historyRef.current || !snapshot || snapshot.id !== activeRoomId) return;
     setLatest((n) => Math.max(n, snapshot.messageCount));
@@ -49,15 +46,15 @@ export function useRoomTimeline(
     if (!activeRoomId) return;
     const controller = new AbortController();
     const currentPage = windowRef.current;
-    const anchor = highlightMessageId && !currentPage.some((m) => m.id === highlightMessageId);
-    const request = anchor ? new URLSearchParams({ aroundId: highlightMessageId }) : requestRef.current;
+    const request = requestRef.current;
     const delta = !request && currentPage.length > 0;
     const query = new URLSearchParams(request ?? undefined);
     query.set('limit', '50');
     if (delta) {
       query.set('afterSeq', String(historyRef.current ? Number.MAX_SAFE_INTEGER : currentPage.at(-1)!.seq));
       const watch = currentPage.filter((m) =>
-        m.deliveries?.some((d) => !['failed', 'cancelled', 'published'].includes(d.state)),
+        m.deliveries?.some((d) => !['failed', 'cancelled', 'published'].includes(d.state) ||
+          d.review === 'check' || (!d.review && d.errorText === 'stopped_by_user')),
       );
       if (historyRef.current && !watch.length) return;
       if (watch.length) query.set('watch', watch.map((m) => m.id).join(','));
@@ -84,7 +81,7 @@ export function useRoomTimeline(
               return {
                 ...m,
                 deliveries: deliveries.map((d) =>
-                  published.has(d.id) ? { ...d, state: 'published' as const, errorText: null } : d,
+                  published.has(d.id) ? { ...d, state: 'published' as const, review: undefined, errorText: null } : d,
                 ),
               };
             }
@@ -101,7 +98,7 @@ export function useRoomTimeline(
           setUnreadBelow(0);
           forceScrollBottomRef.current = false;
           requestAnimationFrame(() => {
-            if (controller.signal.aborted || !el || highlightMessageId) return;
+            if (controller.signal.aborted || !el) return;
             if (request?.has('aroundId'))
               msgRefs.current[request.get('aroundId')!]?.scrollIntoView({ block: 'center' });
             else if (request || res.messages.length)
@@ -115,17 +112,7 @@ export function useRoomTimeline(
     return () => {
       controller.abort();
     };
-  }, [activeRoomId, refreshSignal, navigation, highlightMessageId]);
-
-  useEffect(() => {
-    if (!highlightMessageId) return;
-    const el = msgRefs.current[highlightMessageId];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const t = setTimeout(onClearHighlight, 2400);
-      return () => clearTimeout(t);
-    }
-  }, [highlightMessageId, messages, onClearHighlight]);
+  }, [activeRoomId, refreshSignal, navigation]);
 
   function followSend() {
     forceScrollBottomRef.current = true;
@@ -135,7 +122,6 @@ export function useRoomTimeline(
     room,
     members,
     messages,
-    highlightMessageId,
     unreadBelow,
     setUnreadBelow,
     msgRefs,
