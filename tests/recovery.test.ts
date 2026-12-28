@@ -1,20 +1,22 @@
 import {test} from 'node:test';
+import {takeAlerts} from '../packages/server/src/desktop-alerts.ts';
 import {collectCodexTurn} from '../packages/server/src/adapters/codex-rpc.ts';
 import {encodeTurn,decodeTurn} from '../packages/server/src/turn-jobs.ts';
 import {toolPath} from '../packages/server/src/attachments.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
+import {once} from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
-import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase} from '../packages/server/src/index.ts';
+import {RoomStore,RoomScheduler,AdapterRegistry,AgentChatMcpHandler,openDatabase,createHttpServer} from '../packages/server/src/index.ts';
 
-function lifecycle(t:import('node:test').TestContext,product:'antigravity'|'deepseek-harness'|'opencode'){
+function lifecycle(t:import('node:test').TestContext,product:'antigravity'|'deepseek-harness'|'kimi-code'|'opencode',durable=true){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-recovery-'));
   const open=()=>{
     const db=openDatabase(path.join(root,'chat.db')), store=new RoomStore(db), adapters=new AdapterRegistry();
-    const scheduler=new RoomScheduler(store,adapters,undefined,true);
+    const scheduler=new RoomScheduler(store,adapters,undefined,durable);
     const mcp=new AgentChatMcpHandler(store,scheduler);
     return {store,db,adapters,scheduler,mcp};
   };
@@ -208,4 +210,169 @@ test('OpenCode recovers an answer split across history pages',async t=>{
   const result=await app.adapters.opencode.reconcile(binding,'original','msg_original');
   assert.equal(result.replyText,'answer');
   assert.deepEqual(calls,['?order=desc&limit=100','?cursor=earlier%2B&limit=100']);
+});
+
+for(const paused of [false,true])test(paused
+  ? 'Antigravity waits for a paused room after update'
+  : 'Antigravity hook runs offline, but room_reply arrives after the new service binds',async t=>{
+  const {app,root,roomId,send,close,reopen,binding}=lifecycle(t,'antigravity');
+  const id=send();
+  await app.scheduler.drain();
+  const claim=app.store.claimSidecar()!;
+  app.store.acknowledgeSidecar(id,claim.receipt,true,0);
+  app.db.prepare('INSERT INTO reply_challenges VALUES (?,?)').run(id,'once');
+  const previous=createHttpServer(app.store,app.scheduler,app.adapters,app.mcp,{port:0});
+  const {port}=await previous.listen();
+  await previous.close();
+  await close();
+  const args={deliveryId:id,bindingId:binding.id,nativeSessionId:binding.nativeSessionId,challenge:'once',text:'during restart'};
+  const env={...process.env,AGENT_CHAT_CREDENTIAL_DIR:root,AGENT_CHAT_PORT:String(port)};
+  const file=path.join(root,'service-'+port+'.json');
+  fs.writeFileSync(file,JSON.stringify({mcp:'old',hook:'old'}));
+  const hook=async()=>{
+    const proc=spawn(process.execPath,['plugins/antigravity-agent-chat/hooks/correlate-hook.mjs','pre-tool'],{env,windowsHide:true});
+    proc.stdin.end(JSON.stringify({conversationId:binding.nativeSessionId,toolCall:{name:'mcp_agent_chat_room_reply',args}}));
+    assert.equal((await once(proc,'close'))[0],0);
+  };
+  if(!paused)await hook();
+  const live=reopen();
+  const server=createHttpServer(live.store,live.scheduler,live.adapters,live.mcp,{port});
+  await server.listen();
+  try {
+    fs.writeFileSync(file,JSON.stringify({mcp:server.mcpToken,hook:server.hookToken}));
+    if(paused){
+      live.scheduler.pauseRoom(roomId);
+      await hook();
+      assert.ok(live.db.prepare('SELECT 1 FROM tool_grants WHERE delivery_id=?').get(id));
+    }
+    const proc=spawn(process.execPath,['packages/server/src/cli.ts','mcp'],{env,windowsHide:true});
+    let output='';
+    proc.stdout.setEncoding('utf8').on('data',chunk=>output+=chunk);
+    proc.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'room_reply',arguments:args}})+'\n');
+    assert.equal((await once(proc,'close'))[0],0);
+    assert.ok(JSON.parse(JSON.parse(output).result.content[0].text).queued);
+    if(paused){
+      live.mcp.collectReplies(root,port);
+      assert.equal(live.store.listMessages(roomId).length,1);
+      live.scheduler.resumeRoom(roomId);
+    }
+    live.mcp.collectReplies(root,port);
+    live.mcp.collectReplies(root,port);
+    assert.deepEqual(live.store.listMessages(roomId).map(m=>m.text),['test','during restart']);
+    assert.equal(live.store.getRoom(roomId)?.budgetRemaining,5);
+  } finally { await server.close() }
+});
+
+test('desktop alerts follow committed incoming messages across restart, never history or status changes',async t=>{
+  const {app,roomId,member,close,reopen}=lifecycle(t,'antigravity');
+  const post=(text:string)=>app.scheduler.sendMessage({roomId,fromMemberId:member.memberId,mode:'post_only',text});
+  assert.ok(app.scheduler.sendMessage({roomId,mode:'post_only',text:'@你'}).ok);
+  assert.equal(takeAlerts(app.store),null);
+  assert.ok(post('`@你` “@你”\n> @你\n@所有成员').ok);
+  assert.ok(post('普通消息').ok);
+  assert.deepEqual(takeAlerts(app.store),{total:2,mentions:0,latest:null});
+  assert.throws(()=>app.store.transaction(()=>{post('@你 未提交');throw Error('rollback')}));
+  assert.equal(takeAlerts(app.store),null);
+  assert.ok(post('@你 第一条').ok);
+  const last=post('@你 第二条').message!;
+  assert.ok(post('第三条').ok);
+  await close();
+  const live=reopen();
+  assert.deepEqual(takeAlerts(live.store),{total:3,mentions:2,latest:Object.assign(Object.create(null),{
+    messageId:last.id,roomId,seq:last.seq,sender:member.displayName,room:'test'})});
+  live.store.listMessages(roomId);
+  live.scheduler.pauseRoom(roomId);
+  assert.equal(takeAlerts(live.store),null);
+});
+
+test('offline member reply triggers one mention alert, only a notification poll consumes it',async t=>{
+  const {app,roomId,send,member}=lifecycle(t,'antigravity');
+  const id=send();
+  await app.scheduler.drain();
+  const result=app.store.publishDeliveryReply(id,'@你 请确认');
+  assert.ok(result.ok);
+  assert.ok(app.store.publishDeliveryReply(id,'@你 重复').duplicate);
+  const server=createHttpServer(app.store,app.scheduler,app.adapters,app.mcp,{port:0});
+  const {url}=await server.listen();
+  try{
+    const poll=async(alerts=false)=>await (await fetch(url+'/v1/desktop',{method:'POST',
+      headers:{Authorization:'Bearer '+server.bearerToken,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'status',alerts})})).json() as {alerts?:unknown};
+    assert.equal((await poll()).alerts,undefined);
+    assert.deepEqual((await poll(true)).alerts,{total:1,mentions:1,latest:{
+      roomId,room:'test',seq:2,messageId:result.message!.id,sender:member.displayName}});
+    assert.equal((await poll(true)).alerts,null);
+  } finally {await server.close()}
+});
+
+test('OpenCode finds a recovered turn even if inbox polling fails after a dropped submit',async t=>{
+  const {app,roomId,send}=lifecycle(t,'opencode');
+  let posts=0,reads=0;
+  let requestId='';
+  t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+    if(options.method==='POST'){
+      posts++;
+      requestId=JSON.parse(String(options.body)).id;
+      throw Error('connection reset after enqueue');
+    }
+    if(url.endsWith('/inbox'))throw Error('inbox unreachable');
+    const prompt={type:'user',id:requestId};
+    const retry={type:'assistant',finish:'error'};
+    if(!reads++)return Response.json({data:[retry,prompt]});
+    return Response.json({data:[{type:'idle',outcome:'succeeded'},
+      {type:'assistant',finish:'stop',time:{completed:1},content:[{type:'text',text:'reconnected'}]},retry,prompt]});
+  });
+  const id=send();
+  await app.scheduler.drain();
+  assert.equal(app.store.getDelivery(id)?.state,'unknown_submit');
+  await app.scheduler.pollNativeReplies();
+  assert.equal(app.store.getDelivery(id)?.state,'running');
+  await app.scheduler.pollNativeReplies();
+  await app.scheduler.pollNativeReplies();
+  assert.equal(posts,1);
+  assert.deepEqual(app.store.listMessages(roomId).map(m=>m.text),['test','reconnected']);
+  assert.equal(app.store.getRoom(roomId)?.budgetRemaining,5);
+});
+
+for(const early of [true,false])test('Antigravity verified read outranks a lost notice receipt, early='+early,async t=>{
+  const {app,binding,send,close,reopen}=lifecycle(t,'antigravity');
+  const id=send();
+  await app.scheduler.drain();
+  const claim=app.store.claimSidecar()!;
+  const ack=()=>app.store.acknowledgeSidecar(id,claim.receipt,false,1);
+  if(!early)assert.equal(ack(),true);
+  app.store.recordHookEvidence({product:'antigravity',nativeSessionId:binding.nativeSessionId,toolName:'room_read'});
+  app.db.prepare("INSERT INTO tool_grants VALUES (?,'room_read','2099-01-01')").run(id);
+  const result=app.mcp.callTool('room_read',{deliveryId:id,bindingId:binding.id,nativeSessionId:binding.nativeSessionId});
+  assert.equal(result.ok,true);
+  if(early)assert.equal(ack(),true);
+  assert.equal(app.store.getDelivery(id)?.state,'accepted');
+  assert.equal(app.store.getDelivery(id)?.errorText,null);
+  assert.equal(app.store.retrySidecarNotice(id,1),false);
+  app.db.prepare("UPDATE deliveries SET state='unknown_submit',error_text='recovered_after_crash_needs_reconcile' WHERE id=?").run(id);
+  await close();
+  const live=reopen();
+  assert.equal(live.store.getDelivery(id)?.state,'accepted');
+  assert.equal(live.store.getDelivery(id)?.recipientRead,true);
+  assert.equal(live.store.claimSidecar(),null);
+});
+
+for(const product of ['kimi-code','deepseek-harness'] as const)
+test(product+' reconciles a live worker and exact saved result after stale connection status',async t=>{
+  const {app,roomId,send,close,reopen}=lifecycle(t,product,false);
+  app.adapters.get(product,false).submit=async()=>({state:'unknown_submit',errorText:'stale'});
+  const id=send();
+  await app.scheduler.drain();
+  app.db.prepare('INSERT INTO turn_jobs(delivery_id,pid,notified) VALUES (?,?,1)').run(id,process.pid);
+  await close();
+  const live=reopen();
+  assert.equal(live.store.getDelivery(id)?.state,'running');
+  live.db.prepare("UPDATE deliveries SET state='unknown_submit' WHERE id=?").run(id);
+  live.db.prepare('UPDATE turn_jobs SET response=? WHERE delivery_id=?').run(
+    encodeTurn({state:'candidate',immediateReplyText:'ok'}),id);
+  await live.scheduler.pollNativeReplies();
+  await live.scheduler.pollNativeReplies();
+  assert.equal(live.store.getDelivery(id)?.attemptCount,1);
+  assert.deepEqual(live.store.listMessages(roomId).map(m=>m.text),['test','ok']);
+  assert.equal(live.store.getRoom(roomId)?.budgetRemaining,5);
 });

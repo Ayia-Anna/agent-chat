@@ -16,6 +16,7 @@ export interface RequestContext {
   adapters: AdapterRegistry;
   mcp: AgentChatMcpHandler;
   desktopOwner: boolean;
+  desktopManaged: boolean;
   updates: import('../updates.ts').UpdateManager;
   access: ReturnType<typeof configureAccess>;
   streams: Set<http.ServerResponse>;

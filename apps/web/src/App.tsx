@@ -1,3 +1,4 @@
+import {enableRoomLinks, readRoomLink} from './room-links';
 import {useSoftwareUpdate} from './useSoftwareUpdate';
 import type {SettingsSection} from './components/SettingsView';
 import {TitleTools} from './components/TitleTools';
@@ -28,6 +29,9 @@ export function App() {
   const [project,setProject]=useState('默认项目');
   const [rooms, setRooms] = useState<RoomWithMembers[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>('');
+  const [roomLink,setRoomLink]=useState(()=>readRoomLink(location.hash));
+  const [linkError,setLinkError]=useState('');
+  const [mentionTarget,setMentionTarget]=useState<{roomId:string;messageId:string}>();
   const [requests, setRequests] = useState<ApprovalRecord[]>([]);
   const pendingApprovals = requests.length;
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -121,6 +125,67 @@ export function App() {
     };
   }, [workspaceMode, refreshSignal]);
 
+  useEffect(()=>{
+    const followHash=()=>setRoomLink(readRoomLink(location.hash));
+    window.addEventListener('hashchange',followHash);
+    return ()=>window.removeEventListener('hashchange',followHash);
+  },[]);
+  useEffect(()=>{
+    if(!roomLink)return;
+    const {mode,roomId}=roomLink;
+    const controller=new AbortController();
+    const {signal}=controller;
+    setLinkError('');
+    api.listRooms(mode,signal).then(({rooms})=>{
+      if(signal.aborted)return;
+      if(!rooms.some(room=>room.id===roomId))throw new Error('群聊不存在或已删除');
+      setMentionTarget(undefined);
+      setShowNewRoomModal(false);
+      if(workspaceMode===mode)visit('chat',roomId);
+      else {
+        switchWorkspace(mode);
+        setActiveRoomId(roomId);
+      }
+      triggerRefresh();
+    }).catch(err=>{if(!signal.aborted)setLinkError(err.message)})
+      .finally(()=>{
+        if(signal.aborted)return;
+        setRoomLink(undefined);
+        if(readRoomLink(location.hash))history.replaceState(history.state,'',location.pathname+location.search);
+      });
+    return ()=>controller.abort();
+  },[roomLink]);
+  useEffect(()=>{
+    if(!linkError)return;
+    const timer=window.setTimeout(()=>setLinkError(''),4000);
+    return ()=>window.clearTimeout(timer);
+  },[linkError]);
+
+  useEffect(()=>{
+    const bridge=(window as Window & {chrome?:{webview?:EventTarget & {postMessage(command:string):void}}}).chrome?.webview;
+    if(!bridge)return;
+    const openTarget=(event:Event)=>{
+      const target=(event as MessageEvent).data;
+      if(target?.type==='chat:links'){enableRoomLinks();return}
+      if(target?.type==='chat:room'){
+        setRoomLink(readRoomLink('#room/'+target.mode+'/'+target.roomId));
+        return;
+      }
+      if(target?.type!=='chat:mention'||typeof target.roomId!=='string'||typeof target.messageId!=='string')return;
+      setRoomLink(undefined);
+      if(workspaceMode==='live')visit('chat',target.roomId);
+      else {
+        switchWorkspace('live');
+        setActiveRoomId(target.roomId);
+      }
+      setMentionTarget({roomId:target.roomId,messageId:target.messageId});
+      triggerRefresh();
+    };
+    bridge.addEventListener('message',openTarget);
+    bridge.postMessage('chat:ready');
+    return ()=>bridge.removeEventListener('message',openTarget);
+  },[workspaceMode,activeRoomId,tab,triggerRefresh]);
+
   // Subscribe to real-time Fetch SSE events
   useEffect(() => {
     return subscribeRoomEvents(triggerRefresh,connected=>setConnection(connected?'online':'retrying'));
@@ -158,6 +223,7 @@ export function App() {
       back:()=>tab==='settings'&&past.length?move(-1):visit('chat')
     }}>
     <div className="app-shell">
+      {linkError && <div className="room-notice" role="alert">{linkError}</div>}
       <div className="signal-strip" aria-hidden="true">
         <svg width="6" height="100%" preserveAspectRatio="none">
           <rect width="6" height="100%" fill="#393735"/>
@@ -189,6 +255,8 @@ export function App() {
         <ChatView key={workspaceMode} requests={requests.filter(a=>a.roomId===activeRoomId)}
           rooms={rooms}
           activeRoomId={activeRoom?.id ?? ''}
+          mentionTarget={mentionTarget}
+          onMentionOpened={()=>setMentionTarget(undefined)}
           onSelectRoom={id=>visit('chat',id)}
           onOpenInvite={() => visit('sessions')}
           projects={projects} pinnedProjects={pinnedProjects} workspaceMode={workspaceMode}

@@ -95,8 +95,10 @@ partial class Setup {
             key.SetValue("NoModify",1);key.SetValue("NoRepair",1);
         }
         AtomicWrite(Active,folder);
+        RoomLinks.Register(exe);
     }
     static void RemoveRegistration(){
+        RoomLinks.Unregister();
         foreach(string file in new[]{Path.Combine(Programs,"Agent Chat.lnk"),Path.Combine(Programs,"Agent Chat 维护.lnk"),Startup})
             File.Delete(file);
         Registry.CurrentUser.DeleteSubKeyTree(RegistryPath,false);
@@ -197,13 +199,25 @@ for($i=0;$i -lt 3;$i++){
             start.EnvironmentVariables["AC_FINISH_HASH"]=BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(Application.ExecutablePath))).Replace("-","");
         Process.Start(start).Dispose();
     }
-    static void Prune(string home,string keep){
+    // A turn can still be running from this version after the desktop
+    // exits. Leave its entire runtime intact until a later cleanup.
+    static bool RuntimeInUse(string slot){
+        string node=SlotFile(slot,"node.exe");
+        if(!File.Exists(node))return false;
+        try{
+            using(File.Open(node,FileMode.Open,FileAccess.Write,FileShare.None)){}
+            return false;
+        }catch(IOException){return true;}
+        catch(UnauthorizedAccessException){return true;}
+    }
+    static void Prune(string home,string keep,bool updating=false){
         string versions=Path.Combine(home,"versions");
         CheckPath(versions);
         if(!Directory.Exists(versions))return;
         foreach(string slot in Directory.GetDirectories(versions)){
             Guid id;
             if(Same(slot,keep)||!Guid.TryParseExact(Path.GetFileName(slot),"D",out id))continue;
+            if(updating&&RuntimeInUse(slot))continue;
             RemoveSlot(slot);
         }
         EmptyOnly(versions);

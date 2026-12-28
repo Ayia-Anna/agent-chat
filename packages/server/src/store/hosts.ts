@@ -127,15 +127,11 @@ export function acknowledgeSidecar(
 ) {
   return this.transaction(() => {
     const d = this.getDelivery(id);
-    if (
-      !d ||
-      !(
-        d.state === 'submitting' ||
-        (d.state === 'unknown_submit' && d.errorText === 'recovered_after_crash_needs_reconcile')
-      ) ||
-      !this.db.prepare('SELECT 1 FROM sidecar_claims WHERE delivery_id=? AND receipt=?').get(id, receipt)
-    )
+    if (!d || !this.db.prepare('SELECT 1 FROM sidecar_claims WHERE delivery_id=? AND receipt=?').get(id, receipt))
       return false;
+    if (d.recipientRead && d.state==='accepted') return true;
+    if (d.state !== 'submitting' &&
+        !(d.state === 'unknown_submit' && d.errorText === 'recovered_after_crash_needs_reconcile')) return false;
     this.updateDeliveryState(id, {
       state: ok ? 'accepted' : 'unknown_submit',
       errorText: ok ? null : 'Sidecar agentapi exit=' + (Number.isInteger(exitCode) ? exitCode : 'unknown'),

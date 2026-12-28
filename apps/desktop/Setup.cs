@@ -66,14 +66,14 @@ partial class Setup {
         foreach(string f in new[]{"VERSION","node.exe","AgentChat.exe","Maintenance.exe","packages/server/src/cli.mjs","apps/web/dist/index.html"})
             if(!File.Exists(Path.Combine(dest,f)))throw new Exception("缺少 "+f);
     }
-    static void Backup(string bin,string snapshot){
+    static void Backup(string bin,string snapshot,bool rollback){
         if(!File.Exists(Db))return;
-        var start=new ProcessStartInfo(Path.Combine(bin,"node.exe"),"packages/server/src/cli.mjs backup \""+snapshot+"\""){
+        var start=new ProcessStartInfo(Path.Combine(bin,"node.exe"),"packages/server/src/cli.mjs backup \""+snapshot+"\""+(rollback?" --rollback":"")){
             WorkingDirectory=bin,CreateNoWindow=true,UseShellExecute=false
         };
         start.EnvironmentVariables["AGENT_CHAT_DB"]=Db;
         using(var p=Process.Start(start)){
-            if(!p.WaitForExit(60000)||p.ExitCode!=0)throw new Exception("存在在途投递或备份校验失败，未切换版本");
+            if(!p.WaitForExit(60000)||p.ExitCode!=0)throw new Exception(rollback?"仍有在途投递或备份校验失败，未回滚":"数据库备份校验失败，未切换版本");
         }
     }
     static void ValidateDatabase(string bin,string source){
@@ -104,7 +104,7 @@ partial class Setup {
                    !File.Exists(source))throw new IOException("缺少升级前快照，已取消回滚");
                 CheckPath(source);
             }else if(old!=null&&version<new Version(old))throw new IOException("请使用回滚功能降级。");
-            Backup(rollback?current:bin,snapshot);
+            Backup(rollback?current:bin,snapshot,rollback);
             ValidateDatabase(bin,source);
             try{
                 if(rollback){
@@ -263,8 +263,8 @@ partial class Setup {
                 installed=true;
                 if(automatic)restart=bin;
                 if(current!=null)CleanLegacy(home,current);
-                Prune(target,bin);
-                if(home!=null&&!Same(home,target))Prune(home,null);
+                Prune(target,bin,true);
+                if(home!=null&&!Same(home,target))Prune(home,null,true);
             }
             if(!quiet)MessageBox.Show("已完成。请从开始菜单打开 Agent Chat。");return 0;
         }catch(Exception e){

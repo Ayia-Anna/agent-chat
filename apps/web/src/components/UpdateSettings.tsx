@@ -11,7 +11,7 @@ export function UpdateSettings({updates}:{updates:SoftwareUpdates}) {
     : !available ? '点击检查更新，获取 GitHub 最新正式版及更新说明。'
     : !state.size ? '当前发布缺少可验证的 Windows 更新包。'
     : !state.desktop ? '请从开始菜单启动 Agent Chat 桌面版后再检查更新。'
-    : '将自动备份数据库并重启工作台。请先保存草稿并处理待审批请求。');
+    : '请先保存草稿。更新会自动备份并重启，重启后继续接收群聊回复。');
 
   return <div className="update-settings">
     <div className="list-section-head"><span>软件更新</span><span className="line-fill" /><span className="count">WINDOWS / x64</span></div>

@@ -92,6 +92,13 @@ export async function forwardMcp() {
   const url = localService();
   const file = path.join(privateDirectory(), 'service-' + url.port + '.json');
   async function dispatch(line:string,request:{id?:unknown;params?:{name?:string}}) {
+    function queueReply() {
+      if(request?.id===undefined || !saveReply(url,line))return false;
+      const queued={ok:true,queued:true,notice:'已在本机保存，群聊恢复后补收。请勿再次发送。'};
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,
+        result:{content:[{type:'text',text:JSON.stringify(queued)}]}})+'\n');
+      return true;
+    }
     let failure = '缺少本机凭据，请先启动同端口的新版 Agent Chat 服务';
     try {
       const readToken=()=>process.env.AGENT_CHAT_MCP_TOKEN || JSON.parse(fs.readFileSync(file,'utf8')).mcp;
@@ -115,14 +122,16 @@ export async function forwardMcp() {
         failure = res.status === 401 ? '本机 MCP 凭据失效，请核对服务版本及端口' : '房间服务 HTTP ' + res.status;
         throw new Error('Unavailable');
       }
-      if (res.status !== 202) process.stdout.write(JSON.stringify(await res.json()) + '\n');
-    } catch {
-      if(request?.id!==undefined && saveReply(url,line)) {
-        const queued={ok:true,queued:true,notice:'已在本机保存，群聊重连后补收。请勿再次发送。'};
-        process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,
-          result:{content:[{type:'text',text:JSON.stringify(queued)}]}})+'\n');
-        return;
+      if (res.status !== 202) {
+        const response=await res.json() as {result?:{isError?:boolean;content?:{text?:string}[]}};
+        // A PreToolUse hook may have run in the gap between versions, just
+        // before the new server started accepting MCP calls.
+        if(tool==='room_reply' && response?.result?.isError &&
+           JSON.parse(response.result.content?.[0]?.text??'{}')?.queueReply===true && queueReply())return;
+        process.stdout.write(JSON.stringify(response) + '\n');
       }
+    } catch {
+      if(queueReply())return;
       if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc:'2.0', id:request.id,
         error:{code:-32000, message:failure+'。未自动重试。'} }) + '\n');
     }

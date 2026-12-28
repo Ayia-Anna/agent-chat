@@ -17,6 +17,8 @@ interface ChatViewProps {
   requests: ApprovalRecord[];
   rooms: RoomWithMembers[];
   activeRoomId: string;
+  mentionTarget?: {roomId:string;messageId:string};
+  onMentionOpened: ()=>void;
   onSelectRoom: (roomId: string) => void;
   onOpenInvite: () => void;
   projects: string[];
@@ -47,6 +49,11 @@ export function ChatView(props: ChatViewProps) {
     refreshSignal,
     activeRoom,
   );
+  useEffect(()=>{
+    if(!props.mentionTarget || props.mentionTarget.roomId!==activeRoomId)return;
+    timeline.go({aroundId:props.mentionTarget.messageId});
+    props.onMentionOpened();
+  },[props.mentionTarget,activeRoomId]);
   const { room, members } = timeline;
   const agentMembers = useMemo(() => members.filter((m) => m.memberType === 'agent'), [members]);
 

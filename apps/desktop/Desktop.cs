@@ -20,6 +20,8 @@ class Desktop:Form {
     static readonly string Bin=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string BuildVersion=File.ReadAllText(Path.Combine(Bin,"VERSION")).Trim();
     static EventWaitHandle focus;
+    static System.IO.MemoryMappedFiles.MemoryMappedFile roomChannel;
+    bool nativeLinks;
     static readonly JavaScriptSerializer json=new JavaScriptSerializer();
     readonly WebView2 browser=new WebView2();
     readonly NotifyIcon tray=new NotifyIcon();
@@ -38,16 +40,23 @@ class Desktop:Form {
     }
     int failures,pending; DateTime retry;
     string token;
+    string mentionTarget, pendingTarget;
+    bool chatReady;
     readonly string updateKey=Guid.NewGuid().ToString("N");
     ToolStripMenuItem activity;
     [STAThread] static void Main(){
+        string link=RoomLinks.Argument(Environment.GetCommandLineArgs());
         bool first;
+        using(roomChannel=RoomLinks.Channel())
         using(var mutex=new Mutex(true,@"Local\AgentChat.Desktop",out first)){
             focus=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\AgentChat.Focus");
-            if(!first){focus.Set();return;}
+            if(!first){RoomLinks.Send(roomChannel,link);focus.Set();return;}
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Desktop());
+            var desktop=new Desktop();
+            desktop.nativeLinks=RoomLinks.RegisterActive(Root,Application.ExecutablePath);
+            desktop.OpenRoom(link);
+            Application.Run(desktop);
         }
     }
     void Reveal(){Show();if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;Activate();}
@@ -111,6 +120,12 @@ class Desktop:Form {
         if(!IsWorkbench(Url,args.Source) || closing)return;
         string cmd;
         try{cmd=args.TryGetWebMessageAsString();}catch(ArgumentException){return;}
+        if(cmd=="chat:ready"){
+            chatReady=true;
+            if(nativeLinks)browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="chat:links"}));
+            SendPendingTarget();
+            return;
+        }
         if(cmd.StartsWith("attachment:",StringComparison.Ordinal)){
             Guid id;
             if(Guid.TryParseExact(cmd.Substring(11),"D",out id))
@@ -150,7 +165,38 @@ class Desktop:Form {
         if(!closing&&!browser.IsDisposed&&browser.CoreWebView2!=null&&browser.Source!=null&&IsWorkbench(Url,browser.Source.AbsoluteUri))
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {type="folders:result",paths,error}));
     }
-    void Notice(string text){tray.ShowBalloonTip(4000,"Agent Chat",text,ToolTipIcon.Info);}
+    void Notice(string text){
+        mentionTarget=null;
+        tray.ShowBalloonTip(4000,"Agent Chat",text,ToolTipIcon.Info);
+    }
+    void OpenRoom(string link){
+        var target=RoomLinks.Target(link);
+        if(target==null)return;
+        pendingTarget=json.Serialize(target);
+        SendPendingTarget();
+    }
+    void SendPendingTarget(){
+        if(!chatReady||closing||pendingTarget==null||browser.CoreWebView2==null||
+           browser.Source==null||!IsWorkbench(Url,browser.Source.AbsoluteUri))return;
+        browser.CoreWebView2.PostWebMessageAsJson(pendingTarget);
+        pendingTarget=null;
+    }
+    static string NoticeName(string name){
+        var value=String.Join(" ",name.Split((char[])null,StringSplitOptions.RemoveEmptyEntries));
+        return value.Length<=40?value:value.Substring(0,39)+"…";
+    }
+    void MessageAlert(dynamic alerts){
+        if(alerts==null||closing)return;
+        // Keep sound independent of the WebView and its background throttling.
+        try{System.Media.SystemSounds.Asterisk.Play();}catch(Exception){}
+        var item=alerts["latest"];
+        if(item==null)return;
+        int count=alerts["mentions"];
+        string title=count>1?"Agent Chat · 有 "+count+" 条消息 @ 你":"Agent Chat · 有人 @ 你";
+        string body=NoticeName((string)item["sender"])+" 在「"+NoticeName((string)item["room"])+"」中提到了你";
+        mentionTarget=json.Serialize(new{type="chat:mention",roomId=(string)item["roomId"],messageId=(string)item["messageId"]});
+        tray.ShowBalloonTip(5000,title,body+"\n点击查看第 "+item["seq"]+" 条消息",ToolTipIcon.Info);
+    }
     static Uri UpdateAddress(string input){
         Uri uri;
         if(!Uri.TryCreate(input,UriKind.Absolute,out uri)||uri.Scheme!="https"||
@@ -261,7 +307,7 @@ class Desktop:Form {
                 var uri=UpdateAddress(box.Text.Trim());
                 await Task.Run(()=>DownloadUpdate(uri,file));
             }
-            if(closing||!await CanExit())return;
+            if(closing)return;
             if(MessageBox.Show("更新包已通过签名验证。退出工作台并启动安装？","Agent Chat",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
             Process.Start(Path.Combine(Bin,"Maintenance.exe"),"update \""+file+"\" "+Process.GetCurrentProcess().Id);
             file=null;closing=true;Close();
@@ -285,6 +331,12 @@ class Desktop:Form {
         activity=menu.AddRow(TrayMenu.Symbol.Status,"正在连接");
         activity.Enabled=false;
         tray.DoubleClick+=(s,e)=>Reveal();
+        tray.BalloonTipClicked+=(s,e)=>{
+            pendingTarget=mentionTarget;
+            mentionTarget=null;
+            Reveal();
+            SendPendingTarget();
+        };
         menu.AddRow(TrayMenu.Symbol.Open,"打开工作台",(s,e)=>Reveal());
         menu.AddRow(TrayMenu.Symbol.Pause,"全部暂停",async(s,e)=>{
             try{await Request("pause");Notice("已暂停全部群聊，执行中的调用可能仍在运行");}
@@ -307,11 +359,10 @@ class Desktop:Form {
         };
         menu.Items.Add(new ToolStripSeparator());
         menu.AddRow(TrayMenu.Symbol.Download,"从网址更新…",async(s,e)=>await OnlineUpdate((ToolStripItem)s));
-        menu.AddRow(TrayMenu.Symbol.Package,"安装本地更新…",async(s,e)=>{
+        menu.AddRow(TrayMenu.Symbol.Package,"安装本地更新…",(s,e)=>{
             using(var file=new OpenFileDialog{Filter="Agent Chat 更新|*.acupdate"}){
                 if(file.ShowDialog()!=DialogResult.OK)return;
                 if(service==null){Notice("请先退出独立启动的房间服务");return;}
-                if(!await CanExit())return;
                 Process.Start(Path.Combine(Bin,"Maintenance.exe"),"update \""+file.FileName+"\" "+Process.GetCurrentProcess().Id);
                 closing=true;Close();
             }
@@ -334,7 +385,7 @@ class Desktop:Form {
         MinimumSize=new System.Drawing.Size(Math.Min(area.Width,Pixels(880)),Math.Min(area.Height,Pixels(620)));
         Size=new System.Drawing.Size(Math.Min(area.Width,Pixels(1450)),Math.Min(area.Height,Pixels(940)));
         timer.Interval=1800;
-        timer.Tick+=async(sender,args)=>{if(focus.WaitOne(0))Reveal();await Check();};
+        timer.Tick+=async(sender,args)=>{if(focus.WaitOne(0)){Reveal();OpenRoom(RoomLinks.Take(roomChannel));}await Check();};
         timer.Start();
         Shown+=async(s,e)=>{
             try{
@@ -350,7 +401,10 @@ class Desktop:Form {
                     core.NavigationCompleted+=(sender,args)=>{if(!args.IsSuccess)SetFrame(false);};
                     core.ProcessFailed+=(sender,args)=>SetFrame(false);
                 }catch(NotImplementedException){ /* Older runtimes keep their native title bar. */ }
-                browser.CoreWebView2.NavigationStarting+=(sender,args)=>args.Cancel=!IsWorkbench(Url,args.Uri);
+                core.NavigationStarting+=(sender,args)=>{
+                    args.Cancel=!IsWorkbench(Url,args.Uri);
+                    if(!args.Cancel)chatReady=false;
+                };
                 browser.CoreWebView2.NewWindowRequested+=(sender,args)=>args.Handled=true;
                 await Check();
             }catch(Exception ex){MessageBox.Show("请检查 WebView2 运行时。\n"+ex.Message);closing=true;Close();}
@@ -382,7 +436,7 @@ class Desktop:Form {
                 "/select,\""+file+"\""){UseShellExecute=false});
         } catch(Exception){Notice("无法打开附件，请检查原文件是否已移动或删除");}
     }
-    async Task<dynamic> Request(string action,string outcome=null){
+    async Task<dynamic> Request(string action,string outcome=null,bool alerts=false){
         using(var wc=new WebClient{Proxy=null}){
             if(token==null){
                 var data=json.DeserializeObject(await wc.DownloadStringTaskAsync(Url+"/v1/bootstrap")) as System.Collections.Generic.Dictionary<string,object>;
@@ -392,7 +446,7 @@ class Desktop:Form {
             wc.Encoding=System.Text.Encoding.UTF8;
             if(action=="desktop-poll"||action=="desktop-report"||action=="attachment")wc.Headers["X-AgentChat-Desktop"]=updateKey;
             wc.Headers["Content-Type"]="application/json";
-            return json.DeserializeObject(await wc.UploadStringTaskAsync(Url+"/v1/desktop",json.Serialize(new{action=action,outcome=outcome})));
+            return json.DeserializeObject(await wc.UploadStringTaskAsync(Url+"/v1/desktop",json.Serialize(new{action=action,outcome=outcome,alerts=alerts})));
         }
     }
     async Task Check(){
@@ -410,7 +464,7 @@ class Desktop:Form {
                     return;
                 }
             }
-            var state=await Request(ownsService?"desktop-poll":"status");
+            var state=await Request(ownsService?"desktop-poll":"status",null,true);
             if(ownsService&&state["update"]!=null&&!closing){
                 var update=state["update"];
                 await InstallRelease((string)update["version"],(string)update["sha"]);
@@ -422,6 +476,10 @@ class Desktop:Form {
             activity.Text="投递 "+state["active"]+" · 审批 "+count;
             if(count>pending)Notice("有 "+count+" 项审批等待处理");
             pending=count;
+            // A compatible standalone service may predate desktop alerts.
+            if(state.ContainsKey("alerts")){
+                try{MessageAlert(state["alerts"]);}catch(Exception){ /* Shell notifications are optional. */ }
+            }
             if(browser.CoreWebView2!=null&&!connected){
                 connected=true;
                 if(browser.Source==null||browser.Source.ToString()=="about:blank")browser.CoreWebView2.Navigate(Url+"/");

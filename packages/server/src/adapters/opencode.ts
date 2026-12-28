@@ -353,19 +353,20 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   async reconcile(binding: BindingRecord, _deliveryId: string, nativeRequestId: string | null,nativeOutput=false): Promise<ReconcileResult> {
     try {
-      const inboxRes = await fetch(`${this.baseUrl}/api/session/${encodeURIComponent(binding.nativeSessionId)}/inbox`, {
-        redirect: 'error', headers: this.headers(),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (inboxRes.ok) {
-        const payload = (await inboxRes.json()) as { data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
-        const items = Array.isArray(payload) ? payload : payload.data ?? [];
-        if (nativeRequestId && items.some((i) => i.id === nativeRequestId)) {
-          return { state: 'queued_not_woken', errorText: '消息仍在 OpenCode 收件箱队列中等待执行' };
-        }
-      }
-      if (!inboxRes.ok) return {state:'unknown_submit'};
       if (nativeRequestId !== 'msg_' + _deliveryId) return {state:'ambiguous'};
+      // A dropped queue probe must not hide an exact turn already in history.
+      try {
+        const inboxRes = await fetch(`${this.baseUrl}/api/session/${encodeURIComponent(binding.nativeSessionId)}/inbox`, {
+          redirect: 'error', headers: this.headers(), signal: AbortSignal.timeout(4000),
+        });
+        if (inboxRes.status===401 || inboxRes.status===403) return {state:'unknown_submit'};
+        if (inboxRes.ok) {
+          const payload = (await inboxRes.json()) as { data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+          const items = Array.isArray(payload) ? payload : payload.data ?? [];
+          if (items.some((i) => i.id === nativeRequestId))
+            return { state: 'queued_not_woken', errorText: '消息仍在 OpenCode 收件箱队列中等待执行' };
+        }
+      } catch { /* History has its own timeout and identity check. */ }
       const endpoint=this.baseUrl+'/api/session/'+encodeURIComponent(binding.nativeSessionId)+'/message?';
       const entries:Entry[]=[];
       const seen=new Set<string>();
@@ -463,6 +464,8 @@ export function matchAnswer(desc: Entry[], requestId: string,tools:ToolPart[]=[]
     }
     if (entry.finish === 'tool-calls') continue;
     if (entry.finish !== 'stop' || !entry.time?.completed) return {state:'running'};
+    // The same user turn can recover from a transient provider error before idle.
+    assistantFailed = false;
     reply = (entry.content ?? []).filter(c=>c.type==='text' && typeof c.text==='string').map(c=>c.text).join('').trim();
   }
   return {state:'running'};

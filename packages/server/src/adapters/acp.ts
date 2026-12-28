@@ -192,6 +192,7 @@ export class AcpAdapter implements AgentAdapter {
     let cancelled = false, collecting = false, sent = false, mixed = false;
     let lastUpdate = 0, activity = false;
     let refusal: string | undefined;
+    let promptError=false;
     let text = '', messageId: string | undefined;
     let client: ReturnType<typeof openDiscovery> | undefined;
     let resolveCancel!: (ok:boolean)=>void;
@@ -243,8 +244,10 @@ export class AcpAdapter implements AgentAdapter {
         const result = client!.wait(id,timeout);
         client!.send({jsonrpc:'2.0',id,method,params});
         const response = await result;
-        if (method === 'session/prompt' && response?.error && !text && !activity && !cancelled)
-          refusal = promptRefusal(response.error);
+        if (method === 'session/prompt' && response?.error) {
+          promptError=true;
+          if(!text && !activity && !cancelled) refusal = promptRefusal(response.error);
+        }
         if (!response || response.error || response.result == null) throw Error(method);
         return response.result;
       };
@@ -273,7 +276,10 @@ export class AcpAdapter implements AgentAdapter {
       return {state:'candidate',immediateReplyText:text.trim()};
     } catch {
       if (refusal) return {state:'failed',errorText:refusal};
-      return {state:sent?'unknown_submit':'failed',errorText:sent?'ACP 提交后中断，未重发':'ACP 原会话恢复失败，未发送'};
+      if (!sent) return {state:'failed',errorText:'ACP 原会话恢复失败，未发送'};
+      return {state:'unknown_submit',errorText:promptError
+        ? '原会话返回错误，未收到完整回复，未重发'
+        : 'ACP 回传连接已中断，未收到完整回复，请核对原会话，未重发'};
     } finally {
       collecting=false;
       resolveCancel(false);

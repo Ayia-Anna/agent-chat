@@ -206,6 +206,8 @@ export class CodexRun {
     const clientUserMessageId='agent-chat-'+input.deliveryId;
     const client=this.client=codexClient(binary,!input.nativeOutput);
     const call=client.call;
+    // A desktop-owned turn can be observed, but must never become our interrupt target.
+    let observedTurn:string|undefined;
     let phase='连接';
     try {
       await client.initialize();
@@ -277,9 +279,18 @@ export class CodexRun {
         await client.waitForTurn(threadId,this.ownedTurn);
         if (this.stopped) return {state:'cancelled'};
         const result=await collectCodexTurn(client,threadId,clientUserMessageId,this.ownedTurn,!!input.nativeOutput);
+        if (observedTurn && result.nativeTurnId && observedTurn!==result.nativeTurnId)
+          return {state:'ambiguous',nativeRequestId:clientUserMessageId,errorText:'Codex 原轮次已变化，请核对原会话'};
         if (result.state!=='running') return {...result,nativeRequestId:clientUserMessageId};
-      } while(Date.now()<deadline);
-      if(this.queuedId){
+        if (desktop && result.nativeTurnId && !observedTurn) {
+          observedTurn=result.nativeTurnId;
+          input.onRunning?.(observedTurn);
+        }
+        // The queue timeout is only for unconfirmed pickup. A slow network or
+        // a long task does not expire an exact, still-open desktop turn.
+        if (Date.now()>=deadline && (!result.nativeTurnId || this.readTimeoutMs!==undefined))break;
+      } while(true);
+      if(this.queuedId && !observedTurn){
         const queue=await call<{data:{id:string;clientUserMessageId?:string}[]}>('thread/queue/list',{threadId,limit:100});
         if(queue.data.some(q=>q.id===this.queuedId&&q.clientUserMessageId===clientUserMessageId))
           return {state:'queued_not_woken',nativeRequestId:clientUserMessageId,errorText:'Codex 已排队，尚未唤醒。等待原会话恢复，不要重复发送'};
@@ -291,6 +302,8 @@ export class CodexRun {
         const missing=e instanceof RpcError && /no rollout found|not found|does not exist/i.test(e.message);
         return {state:'failed',errorText:missing?'目标 Codex 线程不存在，未发送':'Codex '+phase+'失败，未发送。请检查本机版本和登录状态'};
       }
+      if (observedTurn || this.ownedTurn)
+        return {state:'running',nativeRequestId:clientUserMessageId,nativeTurnId:observedTurn??this.ownedTurn};
       return {state:'unknown_submit',nativeRequestId:clientUserMessageId,nativeTurnId:this.ownedTurn,
         errorText:'Codex '+phase+'结果未确认，只对账，不重发'};
     } finally { await client.close(); }

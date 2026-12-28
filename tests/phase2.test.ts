@@ -386,3 +386,14 @@ test('sidecar crash after claim before ack never redispatches or charges twice',
   assert.equal(store.getRoom(roomId)!.budgetRemaining,remaining);
   assert.equal(store.claimSidecar(),null);
 });
+
+for(const product of ['kimi-code','deepseek-harness'] as const)
+test(product+' reports real stream loss without replaying a partial answer',async()=>{
+  const adapter=new AcpAdapter({product,displayName:'test',command:process.execPath,
+    args:[path.resolve('tests/acp-fixture.mjs'),'disconnect']});
+  const result=await adapter.submit({deliveryId:'job',binding:{nativeSessionId:'test',projectPath:process.cwd()},
+    envelopeText:'test'} as SubmitDeliveryInput);
+  assert.equal(result.state,'unknown_submit');
+  assert.match(result.errorText??'',/回传连接已中断/);
+  assert.equal(result.immediateReplyText,undefined);
+});

@@ -1,3 +1,5 @@
+import { defaultDirectory } from '../project-folders.ts';
+import { roomMarkdown } from '../room-copy.ts';
 import { DAEMON_UNAVAILABLE } from '../adapters/codex.ts';
 import type { DiscussionMode } from '@agent-chat/shared';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
@@ -10,6 +12,21 @@ export async function messagesRoute({
   store,
   scheduler,
 }: RequestContext): Promise<void | false> {
+  const copyMatch = /^\/v1\/rooms\/([^/]+)\/copy$/.exec(pathname);
+  if (copyMatch && method === 'GET') {
+    const room = store.getRoom(decodeURIComponent(copyMatch[1]));
+    if (!room || room.mode !== url.searchParams.get('mode')) throw new RangeError('群聊不存在或已删除');
+    const format = url.searchParams.get('format');
+    if (format === 'directory') {
+      const text = room.projectName === '默认项目'
+        ? defaultDirectory() : store.getProjectFolders(room.mode, room.projectName)[0];
+      if (!text) throw new RangeError('此项目还没有工作目录');
+      sendJson(res, 200, { text });
+    } else if (format === 'markdown') {
+      sendJson(res, 200, { text: roomMarkdown(store.db, room) });
+    } else throw new RangeError('未知复制格式');
+    return;
+  }
   const roomMsgsMatch = /^\/v1\/rooms\/([^/]+)\/messages$/.exec(pathname);
   if (roomMsgsMatch && method === 'GET') {
     const roomId = decodeURIComponent(roomMsgsMatch[1]);

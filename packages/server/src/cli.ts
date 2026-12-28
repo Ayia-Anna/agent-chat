@@ -23,7 +23,9 @@ async function main() {
   if(cmd==='backup'){
     const {DatabaseSync,backup}=await import('node:sqlite');
     const original=new DatabaseSync(dbPath,{readOnly:true});
-    if(original.prepare("SELECT 1 FROM deliveries WHERE state IN ('pending','submitting','running','waiting_approval','accepted','queued_not_woken')").get())throw Error('仍有在途投递，请先处理');
+    // An upgrade keeps the live database. Only rollback replaces it with a
+    // previous snapshot, which would discard writes from an active worker.
+    if(process.argv[4]==='--rollback' && original.prepare("SELECT 1 FROM deliveries WHERE state IN ('pending','submitting','running','waiting_approval','accepted','queued_not_woken')").get())throw Error('仍有在途投递，无法回滚数据库');
     await backup(original,process.argv[3]);
     original.close();
     const snapshot=new DatabaseSync(process.argv[3],{readOnly:true});

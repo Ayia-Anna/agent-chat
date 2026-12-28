@@ -208,7 +208,7 @@ export class AgentChatMcpHandler {
     nativeSessionId: string,
     toolName: string,
     queued = false,
-  ): { ok: true; binding: NonNullable<ReturnType<RoomStore['getBinding']>> } | { ok: false; error: string } {
+  ): { ok: true; binding: NonNullable<ReturnType<RoomStore['getBinding']>> } | { ok: false; error: string; queueReply?: boolean } {
     const binding = this.store.getBinding(bindingId);
     if (!binding || binding.status !== 'active') {
       return { ok: false, error: '绑定不存在或已撤销' };
@@ -224,7 +224,7 @@ export class AgentChatMcpHandler {
     } else if (this.opts.requireHookEvidenceInSharedProcess ?? !binding.isDemo) {
       const hasEvidence = this.store.consumeHookEvidence(binding.product, nativeSessionId, toolName);
       if (!hasEvidence) {
-        return { ok: false, error: '共享 MCP 进程缺少宿主 Hook 会话关联证据，拒绝读取或自动发布（T07）' };
+        return { ok: false, queueReply: binding.product==='antigravity' && toolName==='room_reply', error: '共享 MCP 进程缺少宿主 Hook 会话关联证据，拒绝读取或自动发布（T07）' };
       }
     }
     return { ok: true, binding };
@@ -308,7 +308,7 @@ export class AgentChatMcpHandler {
     const bindingId = String(args.bindingId ?? '');
     const nativeSessionId = String(args.nativeSessionId ?? '');
     const verified = this.verifyCaller(bindingId, nativeSessionId, name, queued);
-    if (!verified.ok) return { ok: false, error: verified.error };
+    if (!verified.ok) return verified;
     const { binding } = verified;
 
     if (name === 'room_members') {
@@ -370,7 +370,10 @@ export class AgentChatMcpHandler {
         this.store.db
           .prepare('INSERT OR REPLACE INTO reply_challenges VALUES (?,?)')
           .run(deliveryId, challenge);
-        if (!del.recipientRead)
+        // An authenticated read proves receipt even if the notifier lost its acknowledgement.
+        if (binding.product==='antigravity' && ['queued_not_woken','submitting','unknown_submit'].includes(del.state))
+          this.store.updateDeliveryState(deliveryId,{state:'accepted',errorText:null});
+        else if (!del.recipientRead)
           this.store.emitEvent(del.roomId, 'delivery.updated', { delivery: { ...del, recipientRead: true } });
       }
       return {
@@ -392,7 +395,7 @@ export class AgentChatMcpHandler {
           : {}),
         deliveryId: del.id,
         roomId: del.roomId,
-        state: del.state,
+        state: this.store.getDelivery(deliveryId)?.state ?? del.state,
         envelopeText: (this.scheduler.journal?.hint(member) ?? '') + (del.envelopeText ?? ''),
         ...(binding.product === 'antigravity' && member.allowNativeOutput &&
             this.store.nativeTarget(del.messageId, member.memberId)
@@ -409,8 +412,10 @@ export class AgentChatMcpHandler {
         return { ok: false, error: '投递不属于当前绑定或绑定代次已失效' };
       }
       const member = this.store.getMember(del.targetMemberId);
-      if (!member || member.leftAt || (live && this.store.getRoom(del.roomId)?.status !== 'active'))
-        return { ok: false, error: '房间或成员不可用' };
+      const roomStatus=this.store.getRoom(del.roomId)?.status;
+      if (!member || member.leftAt || (live && roomStatus !== 'active'))
+        return { ok: false, error: '房间或成员不可用',
+          queueReply: !!member && !member.leftAt && roomStatus==='paused' && binding.product==='antigravity' };
       if (args.filePaths !== undefined && (!Array.isArray(args.filePaths) || args.filePaths.length > 6 ||
           args.filePaths.some(f => typeof f !== 'string' || !f.trim()) || args.pass))
         return { ok: false, error: '附件路径无效' };

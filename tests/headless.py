@@ -301,7 +301,10 @@ def verify(url):
         chat.fill("")
         page.locator('[title="引用此消息"]').first.click()
         assert chat.text_content().startswith("@")
+        # Quote schedules caret placement on the next frame. Let it finish before replacing the selection.
+        expect(chat).to_be_focused()
         chat.fill("隔离草稿")
+        expect(chat).to_have_text("隔离草稿")
         page.locator(".room-item").filter(has_text="材质工具开发").click()
         expect(desk.locator(".room-requests details")).to_have_count(0)
         expect(page.locator('.msg-row')).to_have_count(50)
@@ -787,6 +790,21 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
                 "icons => icons.map(icon=>icon.getBoundingClientRect().left)")
             assert lefts and max(lefts)-min(lefts)<1, lefts
             choose(action)
+        def copy_item(name,key):
+            page.evaluate("""()=>{window.roomCopy=null;Object.defineProperty(navigator,'clipboard',{
+                configurable:true,value:{writeText:async text=>{window.roomCopy=text}}})}""")
+            try:
+                page.locator(".room-row").filter(has_text=name).hover()
+                page.get_by_title(f"群聊「{name}」更多操作").click()
+                expect(menu.locator("kbd")).to_have_text(["L","M","D"])
+                if len(key)==1:
+                    page.keyboard.press(key)
+                else:
+                    choose(key)
+                expect(menu).to_have_count(0)
+                return page.evaluate("window.roomCopy")
+            finally:
+                page.evaluate("()=>{delete navigator.clipboard;delete window.roomCopy}")
         def rename(kind,name,new_name):
             manage(kind,name,"重命名")
             menu.locator("input").fill(new_name)
@@ -795,6 +813,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         page.get_by_title("项目「默认项目」更多操作").click()
         expect(menu).to_be_visible()
         expect(menu.get_by_role("button",name="编辑文件夹")).to_have_count(0)
+        expect(menu.locator("kbd")).to_have_count(0)
         page.keyboard.press("Escape")
         old,shared,docs=r"C:\demo\旧目录",r"C:\demo\shared",r"C:\demo\docs"
         create_project("管理测试",old,shared)
@@ -814,6 +833,15 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         page.get_by_title("在移动目标新建群聊").click()
         page.get_by_role("textbox",name="群名称").fill("临时群")
         click("创建讨论群")
+        expect(page.locator(".room-overview h1")).to_have_text("临时群")
+        chat.fill("保留当前群草稿")
+        assert copy_item("临时群","d")==shared
+        markdown=copy_item("材质工具开发","复制为 Markdown")
+        assert markdown.startswith("# 材质工具开发") and markdown.index("page-test-1\n")<markdown.index("page-test-115")
+        link=copy_item("材质工具开发","l")
+        assert link==url.rstrip("/")+"/#room/demo/room_demo_mat",link
+        expect(chat).to_have_text("保留当前群草稿")
+        chat.fill("")
         expect(page.locator(".room-overview h1")).to_have_text("临时群")
         click("邀请成员")
         click("新建对话")
@@ -993,7 +1021,11 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
             dict(id="del_other",nativeRequestId="del_other",targetDisplayName="小林",targetProduct="codex",
                  state="published",attemptCount=1),
             dict(id="del_late",targetDisplayName="晚到成员",state="ambiguous",review="check",
-                 candidateText="这是未发布的候选内容")]
+                 candidateText="这是未发布的候选内容"),
+            dict(id="del_cx",nativeRequestId="agent-chat-del_cx",targetDisplayName="重连成员",targetProduct="codex",
+                 state="unknown_submit",review="check",attemptCount=1),
+            dict(id="del_acp",targetDisplayName="离线成员",targetProduct="kimi-code",
+                 state="unknown_submit",review="check",attemptCount=1)]
         for chip in chips:
             chip.update(roomId='room_demo_render',updatedAt='current')
         watched=[]
@@ -1052,6 +1084,11 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         read=page.locator(".del-chip",has_text="已读成员")
         expired=page.locator(".del-chip",has_text="旧任务")
         late=page.locator(".del-chip",has_text="晚到成员")
+        reconnect=page.locator(".del-chip",has_text="重连成员")
+        expect(reconnect).to_have_text("@重连成员 · 等待同步")
+        expect(reconnect).to_have_attribute("title","正在自动核对原会话。确认后会更新状态或收取最终回复，无需重发。")
+        expect(page.locator(".del-chip",has_text="离线成员")).to_have_text("@离线成员 · 回传中断")
+        next(chip for chip in chips if chip["id"]=="del_cx").update(state="running",review="waiting")
         expect(read).to_have_text("@已读成员 · 已读待回复")
         expect(expired).to_have_text("@旧任务 · 等待超时")
         expect(status).to_have_attribute("title","通知已发给 Antigravity，尚未收到回复。")
@@ -1066,6 +1103,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         page.once("dialog",lambda d:d.accept())
         panel.get_by_role("button",name="结束等待").click()
         expect(read).to_have_text("@已读成员 · 已停止等待")
+        expect(reconnect).to_have_text("@重连成员 · 执行中")
         expired.click()
         page.once("dialog",lambda d:d.accept())
         panel.get_by_role("button",name="标记已核对").click()
@@ -1099,6 +1137,34 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
             expect(chat).to_have_text("")
         assert not dialogs and len(sent)==2
         assert all(r["inline"] and r["mentions"] and "confirmedPreview" not in r and "nativeOutput" not in r for r in sent)
+        # Tray mention from another workspace opens the live room at the specified message.
+        target=page.evaluate("""async()=>{
+          const {token}=await (await fetch('/v1/bootstrap')).json();
+          const post=async(path,body)=>(await fetch(path,{method:'POST',
+            headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+          const {room}=await post('/v1/rooms',{name:'桌面通知测试',mode:'live',bindingIds:[]});
+          const {message}=await post('/v1/rooms/'+room.id+'/messages',{mode:'post_only',text:'定位到此消息'});
+          return {type:'chat:mention',roomId:room.id,messageId:message.id};
+        }""")
+        with page.expect_response(lambda r:'aroundId='+target['messageId'] in r.url):
+            page.evaluate("data=>chrome.webview.dispatchEvent(new MessageEvent('message',{data}))",target)
+        expect(mode).to_contain_text("真实工作区")
+        expect(page.locator(".room-overview h1")).to_have_text("桌面通知测试")
+        expect(page.get_by_text("定位到此消息",exact=True).first).to_be_visible()
+        page.evaluate("chrome.webview.dispatchEvent(new MessageEvent('message',{data:{type:'chat:links'}}))")
+        assert copy_item("桌面通知测试","复制深度链接")=="agent-chat://room/live/"+target["roomId"]
+        assert "定位到此消息" in copy_item("桌面通知测试","m")
+        page.evaluate("data=>chrome.webview.dispatchEvent(new MessageEvent('message',{data}))",
+                      dict(type="chat:room",mode="demo",roomId="room_demo_render"))
+        expect(page.locator(".room-overview h1")).to_have_text("渲染管线优化")
+        page.goto(link)
+        expect(page.locator(".room-overview h1")).to_have_text("材质工具开发")
+        page.goto("about:blank")
+        page.goto(link)
+        expect(page.locator(".room-overview h1")).to_have_text("材质工具开发")
+        page.evaluate("location.hash='room/demo/room_deleted'")
+        expect(page.get_by_text("群聊不存在或已删除",exact=True)).to_be_visible()
+        expect(page.locator(".room-overview h1")).to_have_text("材质工具开发")
         assert not errors, errors
         browser.close()
 

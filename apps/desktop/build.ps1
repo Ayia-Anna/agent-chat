@@ -57,8 +57,8 @@ $flags=@('/nologo','/utf8output','/target:winexe','/platform:x64','/codepage:650
 $flags+="/win32icon:$cache\AgentChat.ico"
 $flags+="/win32manifest:$PSScriptRoot\app.manifest"
 Copy-Item "$PSScriptRoot\AgentChat.exe.config" $bin
-$maintenance=@("$PSScriptRoot\Setup.cs","$PSScriptRoot\InstallLayout.cs","$PSScriptRoot\InstallDialog.cs","$cache\Keys.cs","$cache\Version.cs")
-& $csc @flags /r:System.Web.Extensions.dll "/r:$bin\Microsoft.Web.WebView2.Core.dll" "/r:$bin\Microsoft.Web.WebView2.WinForms.dll" "/out:$bin\AgentChat.exe" "$PSScriptRoot\Desktop.cs" "$PSScriptRoot\ProjectFolderPicker.cs" "$PSScriptRoot\TrayMenu.cs" "$cache\Version.cs"
+$maintenance=@("$PSScriptRoot\Setup.cs","$PSScriptRoot\InstallLayout.cs","$PSScriptRoot\RoomLinks.cs","$PSScriptRoot\InstallDialog.cs","$cache\Keys.cs","$cache\Version.cs")
+& $csc @flags /r:System.Web.Extensions.dll "/r:$bin\Microsoft.Web.WebView2.Core.dll" "/r:$bin\Microsoft.Web.WebView2.WinForms.dll" "/out:$bin\AgentChat.exe" "$PSScriptRoot\Desktop.cs" "$PSScriptRoot\RoomLinks.cs" "$PSScriptRoot\ProjectFolderPicker.cs" "$PSScriptRoot\TrayMenu.cs" "$cache\Version.cs"
 if($LASTEXITCODE){throw 'desktop build failed'}
 $provider=[System.Security.Cryptography.CspParameters]::new(24)
 $provider.KeyContainerName='AgentChat.LocalRelease.v1'

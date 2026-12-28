@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type RoomWithMembers } from '../api';
+import { roomLink } from '../room-links';
 import { Icon } from './Icon';
 import { ProjectFolders } from './ProjectFolders';
 
@@ -17,9 +18,21 @@ interface Props {
 }
 
 type Entry = { project: string; version:import("../api").ProjectVersion; room?: RoomWithMembers; button: HTMLButtonElement; projectRoomIds?: string[] };
+const copyActions = [
+  {key:'L', label:'复制深度链接', format:'link', done:'已复制群聊链接'},
+  {key:'M', label:'复制为 Markdown', format:'markdown', done:'已复制群聊 Markdown'},
+  {key:'D', label:'复制工作目录', format:'directory', done:'已复制工作目录'},
+] as const;
+type CopyAction = typeof copyActions[number];
 const roomType = 'application/x-agent-chat-room';
 
 export function Projects({names, pinnedProjects, versions, projectFolders, rooms, active, select, create, mode, refresh}: Props) {
+  const [notice, setNotice] = useState('');
+  useEffect(()=>{
+    if(!notice)return;
+    const timeout=window.setTimeout(()=>setNotice(''),2000);
+    return ()=>window.clearTimeout(timeout);
+  },[notice]);
   const [fold, setFold] = useState<string[]>([]);
   const [editor, setEditor] = useState<{project?:string; version?:import("../api").ProjectVersion; button:HTMLButtonElement} | null>(null);
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -51,6 +64,25 @@ export function Projects({names, pinnedProjects, versions, projectFolders, rooms
   function move(room:RoomWithMembers, project:string) {
     if (room.projectName !== project) void run(() => api.changeRoom(mode,room.id,{projectName:project}),project);
   }
+  async function copyRoom(action:CopyAction) {
+    if(!entry?.room || busy)return;
+    const {room,button}=entry;
+    setBusy(true);
+    report('');
+    setNotice('');
+    try {
+      const text=action.format==='link'
+        ? roomLink(room.mode,room.id)
+        : (await api.copyRoom(room,action.format)).text;
+      try {await navigator.clipboard.writeText(text)}
+      catch {throw new Error('无法写入剪贴板，请允许剪贴板访问后重试')}
+      setNotice(action.done);
+      setEntry(current=>current===entry ? null : current);
+      button.focus({preventScroll:true});
+    } catch(err) {
+      report((err as Error).message);
+    } finally {setBusy(false)}
+  }
   function more(project:string,room?:RoomWithMembers) {
     const expanded = !!entry && entry.project===project && entry.room?.id===room?.id;
     const label = (room ? '群聊「'+room.name : '项目「'+project)+'」更多操作';
@@ -64,6 +96,7 @@ export function Projects({names, pinnedProjects, versions, projectFolders, rooms
     </button>;
   }
   return <>
+    {notice && <div className="room-notice" role="status">{notice}</div>}
     <header className="rail-head">
       <span>项目</span>
       <button title="新增项目" disabled={busy} aria-haspopup="dialog" onClick={e => {
@@ -142,7 +175,7 @@ export function Projects({names, pinnedProjects, versions, projectFolders, rooms
         includeRooms ? undefined : '默认项目'
       )}/>}
     {entry && !entry.projectRoomIds && <EntryMenu key={entry.room?.id ?? entry.project}
-      entry={entry} names={names} busy={busy} error={error}
+      entry={entry} copy={copyRoom} names={names} busy={busy} error={error}
       pinned={entry.room?.pinned ?? pinnedProjects.includes(entry.project)}
       close={()=>{setEntry(null);report('')}}
       editFolders={()=>{
@@ -222,7 +255,8 @@ function DeleteProjectDialog({project,count,busy,error,cancel,remove}:{
   );
 }
 
-function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move,editFolders}:{
+function EntryMenu({entry,copy,names,busy,pinned,error,close,pin,rename,remove,move,editFolders}:{
+  copy:(action:CopyAction)=>void;
   entry: Entry; names:string[]; busy:boolean; pinned:boolean; error:string;
   close:()=>void; pin:(value:boolean)=>void; rename:(name:string)=>void;
   remove:()=>void; move:(project:string)=>void;
@@ -261,8 +295,12 @@ function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move,e
       rail?.removeEventListener('scroll',close);
     };
   },[button,busy,close]);
-  return <div ref={panel} className="entry-menu" role="dialog" aria-label={kind+'操作'} data-step={step}
+  return <div ref={panel} className="entry-menu" role="dialog" aria-label={kind+'操作'} data-step={step} data-room={!!room||undefined}
     onKeyDown={e=>{
+      if(room && step==='menu' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.nativeEvent.isComposing){
+        const action=copyActions.find(a=>a.key===e.key.toUpperCase());
+        if(action){e.preventDefault();if(!e.repeat && !busy)copy(action);return}
+      }
       if(e.key==='Escape'){e.preventDefault();close();button.focus({preventScroll:true})}
       if(e.key==='ArrowDown'||e.key==='ArrowUp'){
         e.preventDefault();
@@ -277,6 +315,10 @@ function EntryMenu({entry,names,busy,pinned,error,close,pin,rename,remove,move,e
       {editable && <button onClick={()=>setStep('rename')}><Icon name="rename"/>重命名</button>}
       {editable && !room && <button disabled={busy} onClick={editFolders}><Icon name="folder"/>编辑文件夹</button>}
       {room && <button onClick={()=>setStep('move')}><Icon name="folder"/>移动到项目<Icon name="right"/></button>}
+      {room && copyActions.map(action=><button key={action.key} className={'copy-'+action.format}
+        aria-label={action.label} aria-keyshortcuts={action.key} disabled={busy} onClick={()=>copy(action)}>
+        <Icon name="copy" size={17}/>{action.label}<kbd aria-hidden="true">{action.key}</kbd>
+      </button>)}
       {editable && <button className="remove-entry" disabled={busy} onClick={()=>room?setStep('delete'):remove()}><Icon name="trash"/>删除{kind}</button>}
     </>}
     {step==='move' && names.map(n=><button key={n} title={n} disabled={busy||n===project} onClick={()=>move(n)}>

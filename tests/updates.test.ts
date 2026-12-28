@@ -21,47 +21,41 @@ test('updates: numeric stable releases and pinned GitHub assets only', () => {
 test('updates: no forced downgrade, unavailable desktop or stale target',async()=>{
   for (const v of ['0.2.10','0.3.0']) {
     const u=manager(v);
-    u.poll(false);
+    u.poll();
     await u.check();
-    assert.throws(()=>u.install('0.2.10',false));
+    assert.throws(()=>u.install('0.2.10'));
   }
   const u=manager();
   await u.check();
-  assert.throws(()=>u.install('0.2.10',false),/桌面版/);
-  u.poll(false);
-  assert.throws(()=>u.install('0.2.11',false));
-  assert.throws(()=>u.install('0.2.10',true),/审批/);
+  assert.throws(()=>u.install('0.2.10'),/桌面版/);
+  u.poll();
+  assert.throws(()=>u.install('0.2.11'));
 });
 
-test('updates: only one claim, recheck busy at handoff and before restart',async()=>{
+test('updates: one download per request, validate package before restart',async()=>{
   const u=manager();
-  u.poll(false);
+  u.poll();
   await u.check();
-  const queue=()=>u.install('0.2.10',false);
+  const queue=()=>u.install('0.2.10');
   queue();
   assert.throws(queue);
-  assert.equal(u.poll(true),null);
-  assert.match(u.status().error!,/审批/);
-  queue();
-  assert.deepEqual(u.poll(false),{version:'0.2.10',sha});
-  assert.equal(u.poll(false),null);
-  assert.equal(u.report('ready',true),false);
-  queue();u.poll(false);
-  assert.equal(u.report('invalid',false),false);
+  assert.deepEqual(u.poll(),{version:'0.2.10',sha});
+  assert.equal(u.poll(),null);
+  assert.equal(u.report('invalid'),false);
   assert.match(u.status().error!,/校验/);
-  queue();u.poll(false);
-  assert.ok(u.report('ready',false));
+  queue();u.poll();
+  assert.ok(u.report('ready'));
   assert.equal(u.status().phase,'applying');
-  assert.equal(u.report('ready',false),false);
+  assert.equal(u.report('ready'),false);
 });
 
 test('updates: failed checks clear the previously offered update',async()=>{
   let n=0;
   const u=new UpdateManager(async()=>{if(n++)throw Error('offline');return release;},'0.2.1');
-  u.poll(false);
+  u.poll();
   await u.check();
   assert.equal((await u.check()).error,'offline');
-  assert.throws(()=>u.install('0.2.10',false));
+  assert.throws(()=>u.install('0.2.10'));
 });
 
 test('updates: startup, shared three-hour schedule, offline retry and manual override', async t=>{
@@ -99,11 +93,11 @@ test('updates: a stale notice refreshes the selected version without accepting a
     const u=new UpdateManager(async()=>++calls>1 && changed ? {...release,tag_name:'v0.2.11'} : release,'0.2.9');
     await u.checkIfDue();
     t.mock.timers.tick(16*60000);
-    u.poll(false);
-    assert.throws(()=>u.install('0.2.10',false));
+    u.poll();
+    assert.throws(()=>u.install('0.2.10'));
     await u.refreshForInstall('0.2.10');
-    if (changed) assert.throws(()=>u.install('0.2.10',false));
-    else assert.equal(u.install('0.2.10',false).phase,'queued');
+    if (changed) assert.throws(()=>u.install('0.2.10'));
+    else assert.equal(u.install('0.2.10').phase,'queued');
     assert.equal(calls,2);
   }
 });

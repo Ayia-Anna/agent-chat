@@ -1,4 +1,5 @@
 const paths = {
+  copy:'M7 6V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2M4 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z',
   more:'M2 8.5h3v3H2zM8.5 8.5h3v3h-3zM15 8.5h3v3h-3z',
   pin:'M6 2h8l-1 6 3 3v1H4v-1l3-3zM10 12v6',
   rename:'M3 13 14 2l4 4L7 17l-5 1zM11 5l4 4',

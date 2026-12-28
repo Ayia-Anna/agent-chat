@@ -465,6 +465,9 @@ export class RoomScheduler {
     for(const job of jobs) {
       const id=String(job.delivery_id);
       if(!job.done && processAlive(Number(job.pid))) {
+        // Only a worker that previously reported starting this exact prompt proves it is in flight.
+        if(job.notified && job.state==='unknown_submit')
+          this.store.updateDeliveryState(id,{state:'running',errorText:null});
         if(!job.notified && job.state==='running'){
           db.prepare('UPDATE turn_jobs SET notified=1 WHERE delivery_id=?').run(id);
           this.store.emitEvent(this.store.getDelivery(id)!.roomId,'turn.started',{id});
@@ -477,11 +480,16 @@ export class RoomScheduler {
           if(!row)return;
           const d=this.store.getDelivery(id)!;
           const b=this.store.getBinding(d.bindingId);
-          if(b && row.response && ['running','submitting'].includes(d.state) &&
+          if(b && row.response && ['running','submitting','unknown_submit'].includes(d.state) &&
             (this.store.getRoom(d.roomId)?.status==='paused' || this.store.getMember(d.targetMemberId)?.paused || this.store.getConnectorConfig(b.product)?.enabled===false))return;
           db.prepare('DELETE FROM turn_jobs WHERE delivery_id=?').run(id);
           db.prepare('DELETE FROM session_leases WHERE holder_id=?').run(id);
-          if(row.response) this.finishDelivery(id,decodeTurn(String(row.response)));
+          if(row.response) {
+            const result=decodeTurn(String(row.response));
+            if (d.state==='unknown_submit' && result.state==='candidate')
+              this.store.updateDeliveryState(id,{state:'running',errorText:null});
+            this.finishDelivery(id,result);
+          }
           else if(d.state==='submitting'||d.state==='running')
             this.store.updateDeliveryState(id,{state:'unknown_submit',errorText:'执行进程已断开，未重复发送'});
         });
@@ -674,7 +682,9 @@ export class RoomScheduler {
       AND ((b.product='opencode' AND (d.state IN ('accepted','queued_not_woken','running','unknown_submit')
         OR (d.state='ambiguous' AND d.error_text IS NULL AND EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id)))
         AND d.native_request_id='msg_'||d.id) OR
-        (b.product='codex' AND d.state IN ('unknown_submit','queued_not_woken') AND d.native_request_id='agent-chat-'||d.id))
+        (b.product='codex' AND d.state IN ('unknown_submit','queued_not_woken','running')
+          AND d.native_request_id='agent-chat-'||d.id
+          AND NOT EXISTS (SELECT 1 FROM turn_jobs j WHERE j.delivery_id=d.id)))
       AND d.rowid>?
       ORDER BY d.rowid LIMIT 4`,
       )
@@ -685,11 +695,13 @@ export class RoomScheduler {
         const d = this.store.getDelivery(String(row.id))!;
         const binding = this.store.getBinding(d.bindingId)!;
         if (this.store.getConnectorConfig(binding.product)?.enabled === false) return;
+        if (binding.product==='codex' && !this.durable && this.sessions.has(binding.nativeSessionKey)) return;
         const nativeOutput = this.store.nativeTarget(d.messageId, d.targetMemberId);
         const result = await this.adapters
           .get(binding.product, false)
           .reconcile(binding, d.id, d.nativeRequestId, nativeOutput, this.store.getConnectorConfig(binding.product)?.customBinaryPath);
-        if (binding.product === 'codex' && result.state === 'running') return;
+        // Codex returns running without a turn id while the exact prompt is still missing.
+        if (binding.product === 'codex' && result.state === 'running' && !result.nativeTurnId) return;
         if (d.state === 'ambiguous' && result.state !== 'candidate') {
           if (result.state === 'ambiguous' && this.store.getDelivery(d.id)?.state === d.state)
             this.store.updateDeliveryState(d.id, {
@@ -705,12 +717,19 @@ export class RoomScheduler {
           this.store.getMember(d.targetMemberId)?.paused
         )
           return;
-        if (result.state === 'candidate' && result.replyText) {
+        if (binding.product === 'codex' && d.nativeTurnId && result.nativeTurnId && d.nativeTurnId!==result.nativeTurnId) {
+          this.store.updateDeliveryState(d.id,{state:'ambiguous',errorText:'Codex 原轮次已变化，请核对原会话'});
+          return;
+        }
+        if (result.state === 'candidate' && (result.replyText || result.uploads?.length)) {
           if (result.nativeTurnId)
             this.store.updateDeliveryState(d.id, { state: d.state, nativeTurnId: result.nativeTurnId });
-          this.complete(d.id, result.replyText, result.uploads);
-        } else if (result.state !== 'unknown_submit' && result.state !== d.state) {
-          this.store.updateDeliveryState(d.id, { state: result.state, errorText: result.errorText ?? null });
+          this.complete(d.id, result.replyText || '[附件]', result.uploads);
+        } else if (result.state !== 'unknown_submit' &&
+          (result.state !== d.state || (result.nativeTurnId && !d.nativeTurnId))) {
+          this.store.updateDeliveryState(d.id, {
+            state: result.state, nativeTurnId: result.nativeTurnId ?? d.nativeTurnId, errorText: result.errorText ?? null,
+          });
         }
       }),
     );
@@ -763,6 +782,12 @@ export class RoomScheduler {
         "UPDATE deliveries SET state = 'unknown_submit', error_text = 'recovered_after_crash_needs_reconcile', updated_at = ? WHERE NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=deliveries.id) AND (state = 'submitting' OR (state='running' AND (native_request_id='agent-chat-'||id OR binding_id IN (SELECT id FROM bindings WHERE product IN ('kimi-code','deepseek-harness')))))",
       )
       .run(ts);
+    // Earlier versions could keep a failed notice even after a verified MCP read.
+    this.store.db.prepare(`UPDATE deliveries SET state='accepted', error_text=NULL, updated_at=?
+      WHERE state IN ('unknown_submit','queued_not_woken') AND native_request_id=id
+        AND binding_id IN (SELECT id FROM bindings WHERE product='antigravity' AND is_demo=0)
+        AND EXISTS (SELECT 1 FROM reply_challenges WHERE delivery_id=deliveries.id)
+        AND NOT EXISTS (SELECT 1 FROM reviews WHERE delivery_id=deliveries.id)`).run(ts);
     this.resumeCommittedWork();
     this.resumeLeaseWaiters();
     return { markedUnknown: Number(res.changes) };

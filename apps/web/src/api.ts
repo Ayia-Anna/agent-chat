@@ -105,6 +105,8 @@ export const api = {
   profile:(member:RoomMemberRecord,change?:object)=>apiFetch<{
     kind:'demo'|'readonly'|'codex'|'opencode'|'antigravity';options:ModelOption[];member:RoomMemberRecord
   }>('/v1/rooms/'+member.roomId+'/members/'+member.memberId+'/model',change?{method:'PATCH',body:JSON.stringify(change)}:undefined),
+  copyRoom: (room: RoomWithMembers, format: 'directory' | 'markdown') =>
+    apiFetch<{text:string}>('/v1/rooms/'+encodeURIComponent(room.id)+'/copy?mode='+room.mode+'&format='+format),
   listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[];pinnedProjects:string[];projectVersions:Record<string,ProjectVersion>;projectFolders:Record<string,string[]> }>(`/v1/rooms?mode=${mode}`,{signal}),
   createRoom: (body: { roles?:string[]; confirmUserNotification?:boolean; version?:ProjectVersion; name: string; projectName: string; mode: 'demo' | 'live'; bindingIds: string[]; exclusive?:boolean; isolateHosts?:boolean; budgetTotal?: number }) =>
     apiFetch<{ room: RoomWithMembers; seats:{title:string;error?:string}[] }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),

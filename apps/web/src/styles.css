@@ -1103,6 +1103,10 @@ button.del-chip:hover,button.del-chip[aria-expanded=true],button.del-chip:focus-
   border-top:2px solid var(--accent);padding:5px;box-shadow:0 10px 30px #0008;font-size:14px
 }
 .entry-menu[data-step=menu]{width:min(178px,calc(100vw - 16px))}
+.entry-menu[data-step=menu][data-room]{width:min(222px,calc(100vw - 16px))}
+.entry-menu>button.copy-link{border-top:1px solid var(--divider);margin-top:4px}
+.entry-menu kbd{margin-left:auto;color:var(--dim);font:inherit;font-size:13px}
+.room-notice{position:fixed;z-index:100;bottom:32px;left:50%;transform:translateX(-50%);color:var(--title);background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);padding:10px 16px;box-shadow:0 6px 22px #0005;font-size:14px;pointer-events:none}
 .entry-menu strong,.entry-menu button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .entry-menu strong{display:block;color:var(--dim);font-size:13px;padding:7px 10px 10px;border-bottom:1px solid var(--divider);margin-bottom:4px}
 .entry-menu>button{width:100%;justify-content:flex-start;gap:10px;padding:9px 10px}

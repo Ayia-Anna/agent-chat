@@ -7,7 +7,6 @@ const stable = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const checkInterval = 3 * 60 * 60_000;
 const retryInterval = 30 * 60_000;
 const installFreshness = 15 * 60_000;
-const busyMessage = '请先等待群聊投递完成并处理待审批请求，再更新。';
 type Asset = { name?: string; size?: number; state?: string; digest?: string; browser_download_url?: string };
 type Release = { tag_name?: string; draft?: boolean; prerelease?: boolean; body?: string; published_at?: string; assets?: Asset[] };
 
@@ -111,37 +110,35 @@ export class UpdateManager {
     }
   }
 
-  install(version: unknown, busy: boolean) {
+  install(version: unknown) {
     const s = this.status();
     if (!s.desktop) throw new RangeError('请从开始菜单启动 Agent Chat 桌面版。');
     if (s.phase !== 'idle' && s.phase !== 'failed') throw new RangeError('更新正在进行。');
     if (s.relation !== 'newer' || !this.sha || s.latest !== version || Date.now()-this.checkedAt > installFreshness)
       throw new RangeError('请重新检查更新并确认版本。');
-    if (busy) throw new RangeError(busyMessage);
     this.state = {...this.state, phase:'queued', error:undefined};
     this.deadline = Date.now()+15000;
     return this.status();
   }
 
-  poll(busy: boolean) {
+  poll() {
     this.lastPoll = Date.now();
     const s = this.status();
     if (s.phase !== 'queued') return null;
-    if (busy) { this.fail(busyMessage); return null; }
     this.state.phase = 'downloading';
     this.deadline = Date.now()+6*60000;
     return {version:s.latest, sha:this.sha};
   }
 
-  report(outcome: unknown, busy: boolean) {
+  report(outcome: unknown) {
     const phase = this.status().phase;
     if (phase !== 'downloading' && !(phase === 'applying' && outcome === 'failed')) return false;
-    if (outcome === 'ready' && !busy) {
+    if (outcome === 'ready') {
       this.state.phase = 'applying';
       this.deadline = Date.now()+30000;
       return true;
     }
-    this.fail(busy ? busyMessage : outcome === 'invalid' ? '更新包校验失败，已保留当前版本。' :
+    this.fail(outcome === 'invalid' ? '更新包校验失败，已保留当前版本。' :
       '下载或启动更新失败，请检查网络和本机安装后重试。');
     return false;
   }

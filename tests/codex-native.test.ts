@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {matchCodexTurn} from '../packages/server/src/adapters/codex-rpc.ts';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {CodexRun,matchCodexTurn} from '../packages/server/src/adapters/codex-rpc.ts';
 import {openDatabase, RoomStore, AdapterRegistry, RoomScheduler} from '../packages/server/src/index.ts';
 
 const id='agent-chat-del_test';
@@ -49,14 +53,27 @@ test('Crash during Codex turn recovers the exact native delivery without resendi
   await scheduler.drain();
   const deliveryId=m.deliveries![0].id;
   assert.equal(scheduler.reconcileOnStartup().markedUnknown,1);
+  let poll=0;
   adapters.codex.reconcile=async (b,d,r)=>{
+    poll++;
+    if(poll===1)return {state:'running'}; // no match yet
+    if(poll===2)return {state:'running',nativeTurnId:'native'};
+    if(poll===3)return {state:'unknown_submit'}; // transient RPC failure
     assert.equal(b.id,binding.id);
     assert.equal(r,'agent-chat-'+deliveryId);
     assert.equal(d,deliveryId);
     return {state:'candidate',nativeTurnId:'native',replyText:'recovered'};
   };
   await scheduler.pollNativeReplies();
+  assert.equal(store.getDelivery(deliveryId)?.state,'unknown_submit');
   await scheduler.pollNativeReplies();
+  assert.equal(store.getDelivery(deliveryId)?.state,'running');
+  assert.equal(store.getDelivery(deliveryId)?.errorText,null);
+  await scheduler.pollNativeReplies();
+  assert.equal(store.getDelivery(deliveryId)?.state,'running');
+  await scheduler.pollNativeReplies();
+  await scheduler.pollNativeReplies();
+  assert.equal(poll,4);
   assert.equal(calls,1);
   assert.deepEqual(store.listMessages(roomId).map(m=>m.text),['test','recovered']);
   assert.equal(store.getDelivery(deliveryId)?.nativeTurnId,'native');
@@ -78,4 +95,58 @@ test('T01 T04 require current account and original project, reject missing capab
   await assert.rejects(currentThread({call:async()=>{throw Error('unsupported')}},'a'));
   const result=classifyQueueResult({status:0,stdout:'',stderr:'message was queued, but could not resume thread abc-123: start a local daemon'},'one');
   assert.equal(result.state,'queued_not_woken');
+});
+
+test('Codex desktop reconnect beyond the queue deadline keeps the original turn', {timeout:10000},async t=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'codex-reconnect-'));
+  const file=path.join(dir,'rpc.mjs');
+  const previous=process.env.NODE_OPTIONS;
+  t.after(()=>{
+    if(previous===undefined)delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS=previous;
+    rmSync(dir,{recursive:true,force:true,maxRetries:5});
+  });
+  writeFileSync(file,`
+    import {createInterface} from 'node:readline';
+    const thread={id:'desktop',cwd:process.cwd(),status:{type:'idle'}};
+    let queued,reads=0;
+    for await(const line of createInterface({input:process.stdin})){
+      const {id,method,params}=JSON.parse(line);
+      if(id==null)continue;
+      let result={},error;
+      if(method==='thread/list')result={data:[thread]};
+      if(method==='thread/read')result={thread};
+      if(method==='thread/queue/list')result={data:[]};
+      if(method==='thread/resume')error={message:'already has an active writer'};
+      if(method==='thread/queue/add'){
+        if(queued)throw Error('duplicate prompt');
+        queued=params.clientUserMessageId;
+        result={queuedSubmission:{id:'q',clientUserMessageId:queued}};
+      }
+      if(method==='thread/turns/list'){
+        if(!queued)result={data:[]};
+        else {
+          const complete=++reads>=3;
+          const items=[{type:'userMessage',clientId:queued}];
+          if(complete)items.push({type:'agentMessage',phase:'final_answer',text:'final'});
+          result={data:[{id:'same',status:complete?'completed':'interrupted',completedAt:complete?42:null,items}]};
+        }
+      }
+      console.log(JSON.stringify({id,result,error}));
+    }
+    process.exit();
+  `);
+  process.env.NODE_OPTIONS='--import='+pathToFileURL(file).href;
+  let now=0;
+  t.mock.method(Date,'now',()=>now);
+  const seen:(string|undefined)[]=[];
+  const result=await new CodexRun().submit(process.execPath,{
+    binding:{nativeSessionId:'desktop',projectPath:process.cwd()},
+    nativeOutput:true,deliveryId:'test',envelopeText:'test',
+    onRunning:(id?:string)=>{seen.push(id);if(id)now+=120000},
+  } as import('../packages/server/src/adapters/types.ts').SubmitDeliveryInput);
+  assert.deepEqual(seen,[undefined,'same']);
+  assert.equal(result.state,'candidate');
+  assert.equal(result.nativeTurnId,'same');
+  assert.equal(result.immediateReplyText,'final');
 });

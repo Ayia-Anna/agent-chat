@@ -17,6 +17,14 @@ function feedback(d: DeliveryRecord) {
     return {label:'已核对', title:'房主已核对原会话。'};
   if (d.review === 'check' && d.candidateText)
     return {label:'有待核对的回复', title:'展开查看未自动发布的回复。'};
+  if (d.state==='unknown_submit' && !d.recipientRead) {
+    if (d.targetProduct==='codex' && d.nativeRequestId==='agent-chat-'+d.id ||
+        d.targetProduct==='opencode' && d.nativeRequestId==='msg_'+d.id)
+      return {label:'等待同步',title:'正在自动核对原会话。确认后会更新状态或收取最终回复，无需重发。'};
+    if (d.targetProduct==='kimi-code' || d.targetProduct==='deepseek-harness')
+      return {label:'回传中断',title:d.errorText && d.errorText!=='recovered_after_crash_needs_reconcile'
+        ? d.errorText : '原会话连接已中断，未收到完整回复。请核对原会话，未重发。'};
+  }
   return deliveryFeedback(d.state, d.errorText, d.recipientRead);
 }
 

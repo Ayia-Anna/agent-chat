@@ -169,6 +169,7 @@ export function createHttpServer(
         mcp,
         access,
         updates,
+        desktopManaged: !!desktopKey,
         desktopOwner: !!desktopKey && req.headers['x-agentchat-desktop'] === desktopKey,
         streams,
       };
@@ -251,7 +252,7 @@ export function createHttpServer(
             if (
               opts.port === 0 &&
               ((boundPort >= 6665 && boundPort <= 6669) ||
-                [1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6697, 10080].includes(
+                [1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6679, 6697, 10080].includes(
                   boundPort,
                 ))
             ) {

@@ -51,6 +51,11 @@ for await(const line of createInterface({input:process.stdin})) {
     chunk('before prompt');
   }
   if(method==='session/prompt') {
+    if(mode==='disconnect'){
+      chunk('unfinished');
+      process.stdout.write('',()=>process.exit(0));
+      continue;
+    }
     if(['subscription','partial','no-model','unknown'].includes(mode)){
       if(mode==='partial')chunk('partial');
       send({id,error:mode==='no-model'?{code:-32603,data:{details:'Model not set'}}:

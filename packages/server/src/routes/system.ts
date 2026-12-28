@@ -1,3 +1,4 @@
+import { takeAlerts } from '../desktop-alerts.ts';
 import { fileBytes } from '../file-store.ts';
 import { settingsRoute } from '../settings-route.ts';
 import { seedDemoWorkspace } from '../seed.ts';
@@ -13,12 +14,12 @@ export async function systemRoute({
   scheduler,
   updates,
   desktopOwner,
+  desktopManaged,
 }: RequestContext): Promise<void | false> {
   function workload() {
     const active = store.db.prepare(
       "SELECT COUNT(*) n FROM deliveries WHERE state IN ('pending','submitting','running','waiting_approval','accepted','queued_not_woken')",
     ).get()!.n;
-    // A freshly seeded demo contains example approvals. They never block a real update.
     const approvals = store.db.prepare(
       "SELECT COUNT(*) n FROM approvals a JOIN rooms r ON a.room_id=r.id WHERE r.mode='live' AND a.status='pending' AND a.expires_at>?",
     ).get(new Date().toISOString())!.n;
@@ -36,8 +37,7 @@ export async function systemRoute({
       sendJson(res, 200, updates.status());
     } else if (b.action === 'install') {
       await updates.refreshForInstall(b.version);
-      const {active, approvals} = workload();
-      sendJson(res, 202, updates.install(b.version, !!active || !!approvals));
+      sendJson(res, 202, updates.install(b.version));
     } else throw new RangeError('未知的更新操作');
     return;
   }
@@ -70,15 +70,17 @@ export async function systemRoute({
     }
     if (b.action === 'pause') for (const r of store.listRooms()) scheduler.pauseRoom(r.id);
     const state = workload();
-    const busy = !!state.active || !!state.approvals;
     if (!desktopOwner && (b.action === 'desktop-poll' || b.action === 'desktop-report')) {
       sendJson(res, 403, {error:'仅限当前桌面进程'});
       return;
     }
     if (b.action === 'desktop-poll') {
       void updates.checkIfDue();
-      sendJson(res, 200, {...state, update: updates.poll(busy)});
-    } else if (b.action === 'desktop-report') sendJson(res, 200, {allowed: updates.report(b.outcome, busy)});
+      const update=updates.poll();
+      sendJson(res, 200, {...state, update, alerts: !update && b.alerts===true ? takeAlerts(store) : null});
+    } else if (b.action === 'desktop-report') sendJson(res, 200, {allowed: updates.report(b.outcome)});
+    else if(b.action==='status' && b.alerts===true && !desktopManaged)
+      sendJson(res,200,{...state,alerts:takeAlerts(store)});
     else sendJson(res, 200, state);
     return;
   }

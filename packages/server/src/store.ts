@@ -1,6 +1,7 @@
 import {startFiles,finishFiles} from './file-store.ts';
 import * as rounds from './store/rounds.ts';
-import { type RoomEventRecord } from '@agent-chat/shared';
+import {queueAlert} from './desktop-alerts.ts';
+import { type MessageRecord, type RoomEventRecord } from '@agent-chat/shared';
 import type { DatabaseSync } from 'node:sqlite';
 import { nowIso } from './store/shared.ts';
 import * as bindings from './store/bindings.ts';
@@ -49,6 +50,7 @@ export class RoomStore {
       payload,
       createdAt,
     };
+    if (eventType==='message.created' && payload.message) queueAlert(this,payload.message as MessageRecord);
     if (this.pendingEvents) this.pendingEvents.push(event);
     else this.notify(event);
     return event;

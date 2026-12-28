@@ -27,7 +27,7 @@ await scheduler.drain();
 const states=()=>sent.deliveries.map(d=>store.getDelivery(d.id).state);
 console.log('before reconciliation',states(),sent.deliveries.map(d=>store.getDelivery(d.id).errorText));
 assert.deepEqual(states().slice(1),['published','published']);
-assert.ok(['queued_not_woken','unknown_submit'].includes(states()[0]));
+assert.ok(['queued_not_woken','unknown_submit','running'].includes(states()[0]));
 for(let i=0;i<10&&states()[0]!=='published';i++){
   await scheduler.pollNativeReplies();
   await wait(1000);

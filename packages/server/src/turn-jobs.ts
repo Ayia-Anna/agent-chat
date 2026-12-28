@@ -50,7 +50,8 @@ export function turnControls(store:RoomStore,input:SubmitDeliveryInput) {
     }),
     isRunning:()=>!input.isDemo && active('running'),
     onRunning:(nativeTurnId?:string)=>store.transaction(()=>{
-      if(store.getDelivery(id)?.state==='submitting')
+      const current=store.getDelivery(id);
+      if(current?.state==='submitting' || (current?.state==='running' && nativeTurnId && !current.nativeTurnId))
         store.updateDeliveryState(id,{state:'running',nativeTurnId});
     }),
   };
