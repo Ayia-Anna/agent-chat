@@ -113,7 +113,9 @@ export function currentSize(file: { path: string; size: number; native: number }
     try {
       const st = fs.lstatSync(file.path);
       if (st.isFile()) return st.size;
-    } catch { /* Keep message metadata available even if the file was moved. */ }
+    } catch {
+      /* Keep message metadata available even if the file was moved. */
+    }
   }
   return file.size;
 }
@@ -121,7 +123,7 @@ export function currentSize(file: { path: string; size: number; native: number }
 const lastPage = new WeakMap<DatabaseSync, { key: string; bytes: Buffer; until: number }>();
 export function fileBytes(db: DatabaseSync, id: string, range?: { offset: number; count: number }) {
   const row = db.prepare('SELECT path,size,sha256,native FROM message_files WHERE id=?').get(id) as
-    {path:string;size:number;sha256:string;native:number} | undefined;
+    { path: string; size: number; sha256: string; native: number } | undefined;
   if (!row) return;
   const file = { path: row.path, size: currentSize(row), sha256: row.native ? undefined : row.sha256 };
   if (!range) return verifiedBytes(file);
@@ -167,19 +169,14 @@ export function saveFile(
 ) {
   const source = db
     .prepare(
-      `SELECT m.room_id,n.folder,b.project_path,b.product,b.native_session_id FROM messages m LEFT JOIN native_folders n
- ON n.delivery_id=m.source_delivery_id LEFT JOIN deliveries d ON d.id=m.source_delivery_id LEFT JOIN bindings b ON b.id=d.binding_id WHERE m.id=?`,
+      `SELECT m.room_id,b.project_path,b.product,b.native_session_id FROM messages m
+       LEFT JOIN deliveries d ON d.id=m.source_delivery_id LEFT JOIN bindings b ON b.id=d.binding_id WHERE m.id=?`,
     )
     .get(msg);
   if (!source) throw Error('消息不存在');
   const size = bytes.byteLength;
   const safe = diskName(name, id);
   let file = reference ?? '';
-  // Only pre-upgrade database migrations can use legacy delivery folders.
-  if (migrating && source.folder && safe === name) {
-    const candidate = path.join(String(source.folder), safe);
-    if (verifiedBytes({ path: candidate, sha256, size })) file = candidate;
-  }
   // Host-reported images can arrive as bytes with an optional saved path.
   if (!file && origin && typeof origin === 'string' && source.project_path && !/^[/\\]{2}/.test(origin)) {
     const project = String(source.project_path);
@@ -228,22 +225,29 @@ export function migrateFiles(db: DatabaseSync) {
  CREATE TABLE message_files(
  id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
  name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL,native INTEGER NOT NULL DEFAULT 0);`);
+  // Reuse an original file only when the archived byte-for-byte copy matches.
+  // Current message writes have no dependency on the retired folder index.
+  const folders = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_folders'").get()
+    ? db.prepare(`SELECT n.folder FROM messages m JOIN native_folders n ON n.delivery_id=m.source_delivery_id
+        WHERE m.id=?`)
+    : undefined;
   for (const row of db
     .prepare('SELECT id,message_id,name,mime,size,content FROM legacy_files ORDER BY rowid')
     .iterate()) {
     if (!(row.content instanceof Uint8Array) || row.content.byteLength !== row.size)
       throw Error('原附件数据不完整');
     const hash = createHash('sha256').update(row.content).digest('hex');
-    saveFile(
-      db,
-      String(row.message_id),
-      String(row.id),
-      String(row.name),
-      String(row.mime),
-      row.content,
-      hash,
-      true,
-    );
+    const msg = String(row.message_id);
+    const name = String(row.name);
+    const id = String(row.id);
+    const folder = folders?.get(msg)?.folder;
+    let reference: string | undefined;
+    if (typeof folder === 'string' && diskName(name, id) === name) {
+      const candidate = path.join(folder, name);
+      if (verifiedBytes({ path: candidate, sha256: hash, size: row.content.byteLength }))
+        reference = candidate;
+    }
+    saveFile(db, msg, id, name, String(row.mime), row.content, hash, true, undefined, reference);
   }
   db.exec('DROP TABLE legacy_files;CREATE INDEX files_by_message ON message_files(message_id)');
 }

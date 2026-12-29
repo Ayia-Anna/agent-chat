@@ -1,11 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { type MessageRecord, type RoomMemberRecord, type RoomRecord } from '@agent-chat/shared';
 import { api, type RoomWithMembers } from '../api';
-export function useRoomTimeline(
-  activeRoomId: string,
-  refreshSignal: number,
-  snapshot?: RoomWithMembers,
-) {
+export function useRoomTimeline(activeRoomId: string, refreshSignal: number, snapshot?: RoomWithMembers) {
   const [failure, setFailure] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomRecord | null>(null);
   const [members, setMembers] = useState<RoomMemberRecord[]>([]);
@@ -53,8 +49,12 @@ export function useRoomTimeline(
     if (delta) {
       query.set('afterSeq', String(historyRef.current ? Number.MAX_SAFE_INTEGER : currentPage.at(-1)!.seq));
       const watch = currentPage.filter((m) =>
-        m.deliveries?.some((d) => !['failed', 'cancelled', 'published'].includes(d.state) ||
-          d.review === 'check' || (!d.review && d.errorText === 'stopped_by_user')),
+        m.deliveries?.some(
+          (d) =>
+            !['failed', 'cancelled', 'published'].includes(d.state) ||
+            d.review === 'check' ||
+            (!d.review && d.reasonCode === 'owner_stopped'),
+        ),
       );
       if (historyRef.current && !watch.length) return;
       if (watch.length) query.set('watch', watch.map((m) => m.id).join(','));
@@ -81,7 +81,9 @@ export function useRoomTimeline(
               return {
                 ...m,
                 deliveries: deliveries.map((d) =>
-                  published.has(d.id) ? { ...d, state: 'published' as const, review: undefined, errorText: null } : d,
+                  published.has(d.id)
+                    ? { ...d, state: 'published' as const, review: undefined, errorText: null }
+                    : d,
                 ),
               };
             }

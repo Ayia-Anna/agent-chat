@@ -1,6 +1,5 @@
 import { defaultDirectory } from '../project-folders.ts';
 import { roomMarkdown } from '../room-copy.ts';
-import { DAEMON_UNAVAILABLE } from '../adapters/codex.ts';
 import type { DiscussionMode } from '@agent-chat/shared';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
 export async function messagesRoute({
@@ -18,8 +17,10 @@ export async function messagesRoute({
     if (!room || room.mode !== url.searchParams.get('mode')) throw new RangeError('群聊不存在或已删除');
     const format = url.searchParams.get('format');
     if (format === 'directory') {
-      const text = room.projectName === '默认项目'
-        ? defaultDirectory() : store.getProjectFolders(room.mode, room.projectName)[0];
+      const text =
+        room.projectName === '默认项目'
+          ? defaultDirectory()
+          : store.getProjectFolders(room.mode, room.projectName)[0];
       if (!text) throw new RangeError('此项目还没有工作目录');
       sendJson(res, 200, { text });
     } else if (format === 'markdown') {
@@ -89,11 +90,11 @@ export async function messagesRoute({
       mode: String(body.mode ?? 'mention') as DiscussionMode,
       confirmedPreview: body.confirmedPreview === true,
       followUp: body.followUp === true,
-      deliveryMode:body.deliveryMode==='steer'?'steer':'queue',
+      deliveryMode: body.deliveryMode === 'steer' ? 'steer' : 'queue',
       inline: body.inline === true,
       mentions: body.mentions as import('@agent-chat/shared').MentionToken[] | undefined,
       attachments: body.attachments,
-      inlineFiles: body.inlineFiles===true,
+      inlineFiles: body.inlineFiles === true,
       nativeOutput: body.nativeOutput === true,
       responderMemberIds: Array.isArray(body.responderMemberIds) ? body.responderMemberIds.map(String) : [],
       visibleToMemberIds: Array.isArray(body.visibleToMemberIds)
@@ -117,7 +118,7 @@ export async function messagesRoute({
         !d ||
         d.state !== 'queued_not_woken' ||
         d.nativeRequestId !== id ||
-        d.errorText !== DAEMON_UNAVAILABLE ||
+        d.reasonCode !== 'daemon_unavailable' ||
         d.roomId !== body.roomId
       )
         return false;
@@ -198,10 +199,14 @@ export async function messagesRoute({
 
   const review = /^\/v1\/rooms\/([^/]+)\/deliveries\/([^/]+)\/review$/.exec(pathname);
   if (review && method === 'POST') {
-    const {action,state,updatedAt} = await readJsonBody(req);
-    if ((action !== 'adopt' && action !== 'close') || typeof state !== 'string' || typeof updatedAt !== 'string')
+    const { action, state, updatedAt } = await readJsonBody(req);
+    if (
+      (action !== 'adopt' && action !== 'close') ||
+      typeof state !== 'string' ||
+      typeof updatedAt !== 'string'
+    )
       throw new RangeError('无效的投递操作');
-    sendJson(res, 200, scheduler.review(review[1], review[2], action === 'adopt', {state,updatedAt}));
+    sendJson(res, 200, scheduler.review(review[1], review[2], action === 'adopt', { state, updatedAt }));
     return;
   }
 

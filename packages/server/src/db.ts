@@ -1,4 +1,5 @@
-import {migrateFiles,startFiles,finishFiles} from './file-store.ts';
+import { migrateFiles, startFiles, finishFiles } from './file-store.ts';
+import { migrateDeliveryReasons } from './store/delivery-reasons.ts';
 import { DEFAULT_ROOM_BUDGET } from './store/shared.ts';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -15,124 +16,160 @@ export function openDatabase(dbPath: string): DatabaseSync {
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
   `);
-  try { initSchema(db); } catch(error) { db.close(); throw error; }
+  try {
+    initSchema(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return db;
 }
 
+// Append-only migrations. Versions 1–4 also had unnumbered changes; v5
+// consolidates those variants once before new databases take the fast path.
+const migrations = [migrateToV1, migrateToV2, migrateFiles, migrateWorktrees, migrateToV5];
+
+function schemaVersion(db: DatabaseSync): number {
+  const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  if (version < 0 || version > migrations.length)
+    throw new Error('数据库版本高于当前程序，请更新 Agent Chat');
+  return version;
+}
+
 export function initSchema(db: DatabaseSync): void {
+  if (schemaVersion(db) === migrations.length) return;
   db.exec('BEGIN IMMEDIATE');
   startFiles(db);
   try {
-    const version=Number(db.prepare('PRAGMA user_version').get()!.user_version);
-    if(version>4)throw new Error('数据库版本高于当前程序，请更新 Agent Chat');
-    if(version===0){
-      migrateToV1(db);
-      db.exec('PRAGMA user_version = 1');
+    // Another process may have completed the upgrade while we waited.
+    for (let version = schemaVersion(db); version < migrations.length; version++) {
+      migrations[version](db);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
     }
-    if(version<2){
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS isolated_sessions(native_key TEXT PRIMARY KEY,room_id TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS isolated_by_room ON isolated_sessions(room_id);
-        PRAGMA user_version = 2;
-      `);
-    }
-    db.exec(`CREATE TABLE IF NOT EXISTS chat_rounds(
-      round_id TEXT PRIMARY KEY REFERENCES rounds(id) ON DELETE CASCADE,
-      policy TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)`);
-    db.exec(`CREATE TABLE IF NOT EXISTS turn_jobs(
-      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
-      pid INTEGER NOT NULL, response TEXT, notified INTEGER NOT NULL DEFAULT 0)`);
-    db.exec(`CREATE TABLE IF NOT EXISTS delivery_supplements(
-      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
-      parent_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
-      merged INTEGER NOT NULL DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS supplements_parent ON delivery_supplements(parent_id)`);
-    // Only newly committed messages enter the tray inbox. No history backfill.
-    db.exec(`CREATE TABLE IF NOT EXISTS desktop_alerts(
-      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-      mentioned INTEGER NOT NULL)`);
-    migrateFiles(db);
-    db.exec('CREATE TABLE IF NOT EXISTS inline_files (message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)');
-    if (version < 4) migrateWorktrees(db);
-    for (const table of ['projects', 'rooms']) {
-      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='pin_order'`).get())
-        db.exec(`ALTER TABLE ${table} ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`);
-    }
-    // Older custom projects stay unconfigured until the owner selects their folders.
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='folders_json'").get())
-      db.exec("ALTER TABLE projects ADD COLUMN folders_json TEXT NOT NULL DEFAULT '[]'");
-    db.exec(`CREATE TABLE IF NOT EXISTS session_invites (
-      request_id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      fingerprint TEXT NOT NULL, state TEXT NOT NULL, native_id TEXT,
-      member_id TEXT, selection TEXT, created_at TEXT NOT NULL
+    db.exec('COMMIT');
+    finishFiles(db, true);
+  } catch (error) {
+    finishFiles(db, false);
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function migrateToV2(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS isolated_sessions(native_key TEXT PRIMARY KEY,room_id TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS isolated_by_room ON isolated_sessions(room_id);
+  `);
+}
+
+function migrateToV5(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS chat_rounds(
+    round_id TEXT PRIMARY KEY REFERENCES rounds(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS turn_jobs(
+    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+    pid INTEGER NOT NULL, response TEXT, notified INTEGER NOT NULL DEFAULT 0)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS delivery_supplements(
+    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+    parent_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+    merged INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS supplements_parent ON delivery_supplements(parent_id);
+    CREATE INDEX IF NOT EXISTS supplements_ready ON delivery_supplements(delivery_id) WHERE merged=1`);
+  // Only newly committed messages enter the tray inbox. No history backfill.
+  db.exec(`CREATE TABLE IF NOT EXISTS desktop_alerts(
+    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    mentioned INTEGER NOT NULL)`);
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS inline_files (message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)',
+  );
+  for (const table of ['projects', 'rooms']) {
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='pin_order'`).get())
+      db.exec(`ALTER TABLE ${table} ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`);
+  }
+  // Older custom projects stay unconfigured until the owner selects their folders.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='folders_json'").get())
+    db.exec("ALTER TABLE projects ADD COLUMN folders_json TEXT NOT NULL DEFAULT '[]'");
+  db.exec(`CREATE TABLE IF NOT EXISTS session_invites (
+    request_id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL, state TEXT NOT NULL, native_id TEXT,
+    member_id TEXT, selection TEXT, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS antigravity_session_projects (
+    binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
+    project_id TEXT, roots TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS codex_session_projects (
+    binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
+    project_id TEXT, roots TEXT NOT NULL, account_key TEXT NOT NULL
+  );`);
+  for (const [table, column, type] of [
+    ['deliveries', 'reason_code', 'TEXT'],
+    ['turn_jobs', 'cancel_requested_at', 'TEXT'],
+    ['turn_jobs', 'cancel_result', 'TEXT'],
+    ['delivery_supplements', 'supplement_text', 'TEXT'],
+    ['projects', 'project_id', 'TEXT'],
+    ['projects', 'revision', 'INTEGER NOT NULL DEFAULT 1'],
+    ...['product', 'title', 'role_note', 'receipt', 'project_id', 'revision'].map((key) => [
+      'session_invites',
+      key,
+      'TEXT',
+    ]),
+  ]) {
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column))
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+  db.exec(`UPDATE projects SET project_id=lower(hex(randomblob(16))) WHERE project_id IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS project_identity ON projects(project_id);
+    CREATE INDEX IF NOT EXISTS pending_invites ON session_invites(room_id,state);
+    CREATE TABLE IF NOT EXISTS dispatch_limits(
+      room_id TEXT REFERENCES rooms(id) ON DELETE CASCADE,product TEXT,ceiling INTEGER,used INTEGER NOT NULL,
+      PRIMARY KEY(room_id,product)
     );
-    CREATE TABLE IF NOT EXISTS antigravity_session_projects (
-      binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
-      project_id TEXT, roots TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS codex_session_projects (
-      binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
-      project_id TEXT, roots TEXT NOT NULL, account_key TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS role_templates(
+      id TEXT PRIMARY KEY, mode TEXT NOT NULL, product TEXT NOT NULL, title TEXT NOT NULL,
+      model TEXT, effort TEXT, roleNote TEXT NOT NULL, UNIQUE(mode,title)
     );`);
-    for (const [table, column, type] of [
-      ['projects','project_id','TEXT'], ['projects','revision','INTEGER NOT NULL DEFAULT 1'],
-      ...['product','title','role_note','receipt','project_id','revision'].map(key=>['session_invites',key,'TEXT']),
-    ]) {
-      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column))
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
-    db.exec(`UPDATE projects SET project_id=lower(hex(randomblob(16))) WHERE project_id IS NULL;
-      CREATE UNIQUE INDEX IF NOT EXISTS project_identity ON projects(project_id);
-      CREATE INDEX IF NOT EXISTS pending_invites ON session_invites(room_id,state);
-      CREATE TABLE IF NOT EXISTS dispatch_limits(
-        room_id TEXT REFERENCES rooms(id) ON DELETE CASCADE,product TEXT,ceiling INTEGER,used INTEGER NOT NULL,
-        PRIMARY KEY(room_id,product)
-      );
-      CREATE TABLE IF NOT EXISTS role_templates(
-        id TEXT PRIMARY KEY, mode TEXT NOT NULL, product TEXT NOT NULL, title TEXT NOT NULL,
-        model TEXT, effort TEXT, roleNote TEXT NOT NULL, UNIQUE(mode,title)
-      );`);
-    if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='mentions_json'").get())
-      db.exec("ALTER TABLE messages ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'");
-    if(!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='audience'").get())
-      db.exec('ALTER TABLE messages ADD COLUMN audience TEXT');
-    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='moderation'").get())
-      db.exec("UPDATE moderation SET status='retired' WHERE status='pending'");
-    db.exec(`CREATE TABLE IF NOT EXISTS context_sent(
-      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
-      seqs TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS context_deliveries ON deliveries(target_member_id,binding_epoch,state);
-      CREATE TABLE IF NOT EXISTS model_windows(
-        product TEXT, model TEXT, tokens INTEGER NOT NULL, PRIMARY KEY(product,model));`);
-    if(!db.prepare("SELECT 1 FROM pragma_table_info('members') WHERE name='allow_native_output'").get())db.exec(`
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='mentions_json'").get())
+    db.exec("ALTER TABLE messages ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'");
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='audience'").get())
+    db.exec('ALTER TABLE messages ADD COLUMN audience TEXT');
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='moderation'").get())
+    db.exec("UPDATE moderation SET status='retired' WHERE status='pending'");
+  db.exec(`CREATE TABLE IF NOT EXISTS context_sent(
+    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    seqs TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS context_deliveries ON deliveries(target_member_id,binding_epoch,state);
+    CREATE TABLE IF NOT EXISTS model_windows(
+      product TEXT, model TEXT, tokens INTEGER NOT NULL, PRIMARY KEY(product,model));`);
+  const legacyFolders = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_folders'")
+    .get();
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('members') WHERE name='allow_native_output'").get()) {
+    db.exec(`
       CREATE TABLE IF NOT EXISTS native_targets(
         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         member_id TEXT NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
         PRIMARY KEY(message_id,member_id)
       );
       ALTER TABLE members ADD COLUMN allow_native_output INTEGER NOT NULL DEFAULT 1;
-      UPDATE members SET auto_approve=(
-        SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value<>'native_output'
-      ) WHERE auto_approve LIKE '%native_output%';
-      -- Expire old questions, never turn a pending approval into a submission on upgrade.
       UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
         WHERE tool_name='native_output' AND status='pending';
-      INSERT OR IGNORE INTO native_targets SELECT n.message_id,d.target_member_id FROM native_requests n
-        JOIN deliveries d ON d.message_id=n.message_id JOIN native_folders f ON f.delivery_id=d.id;
     `);
-    // Retire per-tool and model grants without changing isolated worktree preferences.
-    db.exec(`UPDATE members SET auto_approve=(
-      SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value='worktree.write'
-    ) WHERE auto_approve NOT IN ('[]','["worktree.write"]');
-    UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      WHERE tool_name='acp.allow_once' AND status='pending';`);
-    db.exec('COMMIT');
-    finishFiles(db,true);
-  }catch(error){
-    finishFiles(db,false);
-    db.exec('ROLLBACK');
-    throw error;
+    if (legacyFolders) {
+      db.exec(`INSERT OR IGNORE INTO native_targets SELECT n.message_id,d.target_member_id FROM native_requests n
+        JOIN deliveries d ON d.message_id=n.message_id JOIN native_folders f ON f.delivery_id=d.id`);
+    }
   }
+  // Only old databases with recorded folders need the opt-in cleanup service.
+  if (legacyFolders && !db.prepare('SELECT 1 FROM native_folders LIMIT 1').get())
+    db.exec('DROP TABLE native_folders');
+  // Retire per-tool and model grants without changing isolated worktree preferences.
+  db.exec(`UPDATE members SET auto_approve=(
+    SELECT json_group_array(value) FROM json_each(members.auto_approve) WHERE value='worktree.write'
+  ) WHERE auto_approve NOT IN ('[]','["worktree.write"]');
+  UPDATE approvals SET status='expired',resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE tool_name='acp.allow_once' AND status='pending';`);
+  migrateDeliveryReasons(db);
 }
 
 function migrateToV1(db: DatabaseSync) {
@@ -411,7 +448,6 @@ function migrateToV1(db: DatabaseSync) {
     );
     CREATE TABLE IF NOT EXISTS native_requests(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);
 
-    CREATE TABLE IF NOT EXISTS native_folders(delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,folder TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS seat_avatars (
       member_id TEXT PRIMARY KEY REFERENCES members(member_id) ON DELETE CASCADE,
       id TEXT NOT NULL UNIQUE, mime TEXT NOT NULL, content BLOB NOT NULL
@@ -443,14 +479,24 @@ function migrateToV1(db: DatabaseSync) {
       updated_at TEXT NOT NULL
     );
   `);
-  const columns=db.prepare('PRAGMA table_info(members)').all().map(r=>r.name);
-  if(!columns.includes('is_manager'))db.exec("ALTER TABLE members ADD COLUMN is_manager INTEGER NOT NULL DEFAULT 0");
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS room_manager ON members(room_id) WHERE is_manager=1 AND left_at IS NULL");
-  if(!columns.includes('avatar'))db.exec("ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT 'auto'");
-  if(!columns.includes('tool_scope'))db.exec("ALTER TABLE members ADD COLUMN tool_scope TEXT NOT NULL DEFAULT 'collaborate'");
-  if(!columns.includes('auto_approve'))db.exec("ALTER TABLE members ADD COLUMN auto_approve TEXT NOT NULL DEFAULT '[]'");
-  if(!columns.includes('approval_epoch'))db.exec("ALTER TABLE members ADD COLUMN approval_epoch INTEGER");
-  if(!columns.includes('allow_exports'))db.exec("ALTER TABLE members ADD COLUMN allow_exports INTEGER NOT NULL DEFAULT 1");
+  const columns = db
+    .prepare('PRAGMA table_info(members)')
+    .all()
+    .map((r) => r.name);
+  if (!columns.includes('is_manager'))
+    db.exec('ALTER TABLE members ADD COLUMN is_manager INTEGER NOT NULL DEFAULT 0');
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS room_manager ON members(room_id) WHERE is_manager=1 AND left_at IS NULL',
+  );
+  if (!columns.includes('avatar'))
+    db.exec("ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT 'auto'");
+  if (!columns.includes('tool_scope'))
+    db.exec("ALTER TABLE members ADD COLUMN tool_scope TEXT NOT NULL DEFAULT 'collaborate'");
+  if (!columns.includes('auto_approve'))
+    db.exec("ALTER TABLE members ADD COLUMN auto_approve TEXT NOT NULL DEFAULT '[]'");
+  if (!columns.includes('approval_epoch')) db.exec('ALTER TABLE members ADD COLUMN approval_epoch INTEGER');
+  if (!columns.includes('allow_exports'))
+    db.exec('ALTER TABLE members ADD COLUMN allow_exports INTEGER NOT NULL DEFAULT 1');
 }
 
 // Keep existing checkouts and pending write approvals tied to their original room and member.
@@ -488,6 +534,5 @@ function migrateWorktrees(db: DatabaseSync) {
     DROP TABLE IF EXISTS task_trees;
     DROP TABLE IF EXISTS tasks;
     DROP TABLE IF EXISTS conclusions;
-    PRAGMA user_version=4;
   `);
 }

@@ -64,10 +64,19 @@ export async function cleanup(store: RoomStore, selection?: unknown) {
     throw new RangeError('请重新预览清理范围');
   const ids = remove ? new Set(selection as string[]) : undefined;
   const items = [];
+  // Only older installations with recorded delivery folders can have this index.
+  const legacy = store.db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_folders'")
+    .get();
   const rows = store.db
     .prepare(
       `SELECT 'tree' kind,id FROM worktrees WHERE archived=1
-    UNION ALL SELECT 'drop',delivery_id FROM native_folders JOIN deliveries ON deliveries.id=delivery_id WHERE deliveries.state='published'`,
+    ${
+      legacy
+        ? `UNION ALL SELECT 'drop',delivery_id FROM native_folders
+      JOIN deliveries ON deliveries.id=delivery_id WHERE deliveries.state='published'`
+        : ''
+    }`,
     )
     .all();
   for (const row of rows) {

@@ -25,10 +25,16 @@ const scheduler = new RoomScheduler(store, adapters);
 for(let i=1;i<=115;i++) scheduler.sendMessage({roomId:'room_demo_mat',mode:'post_only',text:'page-test-'+i});
 const app = createHttpServer(store, scheduler, adapters, new AgentChatMcpHandler(store, scheduler),
   {port: 0, staticDir: process.argv[1]});
+process.stdin.once('data', () => {
+  store.transaction(() => {
+    for (let i = 0; i < 600; i++) store.emitEvent('room_demo_render', 'delivery.updated', {});
+    store.emitEvent('room_demo_mat', 'delivery.updated', {});
+  });
+});
 console.log((await app.listen()).url);
 """
 
-def verify(url):
+def verify(url, fixture):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 950})
@@ -94,6 +100,18 @@ def verify(url):
         expect(page.locator(".room-overview h1")).to_have_text("材质工具开发")
         expect(page.locator(".title-status")).to_have_attribute("data-connection","online")
         page.wait_for_timeout(150)
+        # Delivery bursts from a different group must not reload global snapshots.
+        calls=[]
+        def track_delta(req):
+            if "/v1/rooms/room_demo_mat/messages?" in req.url:
+                calls.append(req.url)
+        page.on("request",track_delta)
+        with page.expect_response(lambda res: "/v1/rooms/room_demo_mat/messages?" in res.url):
+            fixture.write("emit\n")
+            fixture.flush()
+        page.wait_for_timeout(150)
+        page.remove_listener("request",track_delta)
+        assert len(calls)==1 and "afterSeq=" in calls[0],calls
         page.remove_listener("request",track_snapshot)
         assert not snapshots,snapshots
         tab("设置")
@@ -1017,7 +1035,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
             dict(id="del_read",nativeRequestId="del_read",targetDisplayName="已读成员",targetProduct="antigravity",
                  state="accepted",recipientRead=True,review="waiting",attemptCount=1),
             dict(id="del_past",targetDisplayName="旧任务",targetProduct="antigravity",review="check",
-                 state="cancelled",errorText="topic_expired",attemptCount=1),
+                 state="cancelled",reasonCode="topic_expired",errorText="topic_expired",attemptCount=1),
             dict(id="del_other",nativeRequestId="del_other",targetDisplayName="小林",targetProduct="codex",
                  state="published",attemptCount=1),
             dict(id="del_late",targetDisplayName="晚到成员",state="ambiguous",review="check",
@@ -1050,7 +1068,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
             assert body["state"]==chip["state"] and body["updatedAt"]=="current"
             reviews.append((delivery,body["action"]))
             if chip["state"]=="accepted":
-                chip.update(state="cancelled",errorText="人工结束等待")
+                chip.update(state="cancelled",reasonCode="owner_closed",errorText="人工结束等待")
             chip.update(review="adopted" if body["action"]=="adopt" else "closed")
             route.fulfill(json={"ok":True})
         def worktrees(route):
@@ -1179,9 +1197,9 @@ if __name__ == "__main__":
         subprocess.run(["node", ROOT / "node_modules/vite/bin/vite.js", "build", "--outDir", out],
                        cwd=ROOT / "apps/web", check=True, creationflags=hidden)
         with subprocess.Popen(["node", "--input-type=module", "-e", SERVER, out],
-                              cwd=ROOT, stdout=subprocess.PIPE, text=True, creationflags=hidden) as server:
+                              cwd=ROOT, stdout=subprocess.PIPE, stdin=subprocess.PIPE, text=True, creationflags=hidden) as server:
             try:
-                verify(server.stdout.readline().strip())
+                verify(server.stdout.readline().strip(), server.stdin)
                 print("Headless smoke test passed")
             finally:
                 server.terminate()

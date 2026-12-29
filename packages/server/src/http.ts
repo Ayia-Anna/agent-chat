@@ -69,8 +69,7 @@ export function createHttpServer(
     opts.credentialDir && path.join(opts.credentialDir, 'opencode-' + boundPort + '.json'),
   );
 
-  const isAllowedHost = (hostHeader: string | undefined): boolean => {
-    if (!hostHeader) return false;
+  const isAllowedHost = (hostHeader: string): boolean => {
     const lower = hostHeader.toLowerCase();
     return (
       lower === `127.0.0.1:${boundPort}` ||
@@ -79,23 +78,17 @@ export function createHttpServer(
     );
   };
 
-  const isAllowedOrigin = (origin: string | undefined): boolean => {
-    if (!origin) return true; // Non-browser curl/desktop client
-    try {
-      const u = new URL(origin);
-      if (u.protocol !== 'http:' || u.origin !== origin) return false;
-      const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
-      if (!isLoopback) return false;
-      // Allow same port or Vite dev server port (5173)
-      return u.port === String(boundPort) || u.port === '5173' || u.port === '4173';
-    } catch {
-      return false;
-    }
-  };
-
   const updates = new UpdateManager();
   const desktopKey = process.env.AGENT_CHAT_DESKTOP_UPDATE_KEY;
   delete process.env.AGENT_CHAT_DESKTOP_UPDATE_KEY;
+  // A different Vite project can bind either common dev port. Only trust the
+  // exact origin explicitly selected for this development server.
+  const devOrigin =
+    !desktopKey && process.env.AGENT_CHAT_DESKTOP !== '1' ? process.env.AGENT_CHAT_DEV_ORIGIN : undefined;
+  const isAllowedOrigin = (origin: string, host: string): boolean =>
+    origin === 'http://' + host.toLowerCase() ||
+    (origin === devOrigin && /^http:\/\/(?:127\.0\.0\.1|localhost):(?:5173|4173)$/.test(origin));
+
   const streams = new Set<http.ServerResponse>();
   const checkAuth = (req: http.IncomingMessage): boolean => {
     const auth = req.headers.authorization;
@@ -104,24 +97,29 @@ export function createHttpServer(
 
   // Desktop hosts can preconnect to the bridge and leave a socket open without
   // ever sending HTTP headers. Drain actual responses, then close those sockets.
-  let closing=false, activeResponses=0;
+  let closing = false,
+    activeResponses = 0;
   const server = http.createServer(async (req, res) => {
-    if(closing){res.destroy();return;}
+    if (closing) {
+      res.destroy();
+      return;
+    }
     activeResponses++;
-    res.once('close',()=>{
+    res.once('close', () => {
       activeResponses--;
-      if(closing && !activeResponses)server.closeAllConnections();
+      if (closing && !activeResponses) server.closeAllConnections();
     });
     try {
       // 1. Strict Host header check (anti-DNS Rebinding, Section 11 & T12)
-      if (!isAllowedHost(req.headers.host)) {
+      const hostHeader = req.headers.host;
+      if (!hostHeader || !isAllowedHost(hostHeader)) {
         sendJson(res, 403, { error: 'Forbidden Host header (anti-DNS Rebinding)' });
         return;
       }
 
       const origin = req.headers.origin;
-      if (origin) {
-        if (!isAllowedOrigin(origin)) {
+      if (origin !== undefined) {
+        if (!isAllowedOrigin(origin, hostHeader)) {
           sendJson(res, 403, { error: 'Forbidden Origin header' });
           return;
         }
@@ -149,10 +147,6 @@ export function createHttpServer(
 
       // Same-origin UI session bootstrap: returns a per-instance Bearer token for local UI
       if (method === 'GET' && pathname === '/v1/bootstrap') {
-        if (origin && !isAllowedOrigin(origin)) {
-          sendJson(res, 403, { error: 'Forbidden Origin' });
-          return;
-        }
         sendJson(res, 200, { ok: true, token: bearerToken, port: boundPort });
         return;
       }
@@ -212,7 +206,7 @@ export function createHttpServer(
       }
 
       if (method !== 'GET' && updates.status().phase === 'applying' && pathname !== '/v1/desktop') {
-        sendJson(res, 503, {error:'正在安装更新，请稍后重试。'});
+        sendJson(res, 503, { error: '正在安装更新，请稍后重试。' });
         return;
       }
       for (const handle of routes) if ((await handle(context)) !== false) return;
@@ -252,9 +246,9 @@ export function createHttpServer(
             if (
               opts.port === 0 &&
               ((boundPort >= 6665 && boundPort <= 6669) ||
-                [1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6679, 6697, 10080].includes(
-                  boundPort,
-                ))
+                [
+                  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6679, 6697, 10080,
+                ].includes(boundPort))
             ) {
               server.close(() => bind());
               return;
@@ -266,11 +260,11 @@ export function createHttpServer(
       });
     },
     close(): Promise<void> {
-      closing=true;
+      closing = true;
       for (const stream of streams) stream.end();
-      return new Promise(resolve=>{
-        server.close(()=>resolve());
-        if(!activeResponses)server.closeAllConnections();
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+        if (!activeResponses) server.closeAllConnections();
       });
     },
   };

@@ -1,6 +1,6 @@
-import {startFiles,finishFiles} from './file-store.ts';
+import { startFiles, finishFiles } from './file-store.ts';
 import * as rounds from './store/rounds.ts';
-import {queueAlert} from './desktop-alerts.ts';
+import { queueAlert } from './desktop-alerts.ts';
 import { type MessageRecord, type RoomEventRecord } from '@agent-chat/shared';
 import type { DatabaseSync } from 'node:sqlite';
 import { nowIso } from './store/shared.ts';
@@ -50,7 +50,16 @@ export class RoomStore {
       payload,
       createdAt,
     };
-    if (eventType==='message.created' && payload.message) queueAlert(this,payload.message as MessageRecord);
+    // Bound the replay window even for events written by detached workers.
+    if (event.seq % 128 === 0) {
+      this.db
+        .prepare(
+          'DELETE FROM events WHERE seq < (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET 1999)',
+        )
+        .run();
+    }
+    if (eventType === 'message.created' && payload.message)
+      queueAlert(this, payload.message as MessageRecord);
     if (this.pendingEvents) this.pendingEvents.push(event);
     else this.notify(event);
     return event;
@@ -89,14 +98,14 @@ export class RoomStore {
     try {
       const result = fn();
       this.db.exec('COMMIT');
-      finishFiles(this.db,true);
+      finishFiles(this.db, true);
       this.pendingEvents = null;
       for (const event of events) this.notify(event);
       return result;
     } catch (err) {
       this.pendingEvents = null;
       try {
-        finishFiles(this.db,false);
+        finishFiles(this.db, false);
         this.db.exec('ROLLBACK');
       } catch {
         // ignore rollback error
@@ -161,12 +170,12 @@ export class RoomStore {
   readonly releaseSessionLease = hosts.releaseSessionLease;
   readonly retrySidecarNotice = hosts.retrySidecarNotice;
   readonly acknowledgeSidecar = hosts.acknowledgeSidecar;
-  readonly revokeHosting=rounds.revokeHosting;
-readonly roundPolicy=rounds.roundPolicy;
-readonly inlineRound=rounds.inlineRound;
-  readonly roundRevoked=rounds.roundRevoked;
-readonly savePolicy=rounds.savePolicy;
-readonly refundBudget=rounds.refundBudget;
+  readonly revokeHosting = rounds.revokeHosting;
+  readonly roundPolicy = rounds.roundPolicy;
+  readonly inlineRound = rounds.inlineRound;
+  readonly roundRevoked = rounds.roundRevoked;
+  readonly savePolicy = rounds.savePolicy;
+  readonly refundBudget = rounds.refundBudget;
   readonly claimSidecar = hosts.claimSidecar;
   readonly recordHookEvidence = hosts.recordHookEvidence;
   readonly consumeHookEvidence = hosts.consumeHookEvidence;
@@ -192,6 +201,7 @@ readonly refundBudget=rounds.refundBudget;
       this.db.exec("DELETE FROM projects WHERE mode='demo' AND name<>'默认项目'");
       this.db.exec("UPDATE projects SET pin_order=0 WHERE mode='demo'");
       this.db.exec('DELETE FROM bindings WHERE is_demo = 1');
+      this.emitEvent(null, 'workspace.reset', {});
     });
   }
 }

@@ -4,6 +4,8 @@
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
 
+**v0.3.8**　支持[补收旧版漏掉的 Codex 正式回复](docs/offline-recovery.md)，修复停止讨论误报、立即补充阻塞和引用丢失。减少后台群刷新和 Codex 进程反复启动，收紧本机网页访问范围。详见[代码评审处理记录](docs/review-v0.3.7.md)。
+
 **v0.3.7**　群聊支持[忙时排队和立即补充](docs/chat-layout.md#给正在工作的成员补充消息)。修复 Codex 项目写入权限和最终回复识别，精简五种 Agent 的附件回传提示。
 
 **v0.3.5**　五种 Agent 支持[退出后的回复补收和继续等待](docs/offline-recovery.md)，取消 30 分钟自动核对限制。异常处理移至原消息的成员状态标签，群聊设置和隔离工作树独立保留。升级会移除旧版「本群任务」和「讨论结论」数据，请提前保存需要的内容。
@@ -54,6 +56,10 @@ npm run probe:m0
 npm run build:web
 npm run dev:server
 ```
+
+前端热更新调试时，先在服务端启动窗口执行 `$env:AGENT_CHAT_DEV_ORIGIN = 'http://127.0.0.1:5173'`，再执行 `npm run dev:server`。在另一个窗口执行 `npm run dev:web` 并使用上面指定的地址。普通服务默认只接受同源网页请求，桌面版始终忽略该开发变量。
+
+开发检查用 `npm run lint`。按文件格式化用 `npx prettier --write <文件路径>`，批量格式化源码用 `npm run format`。`npm run check:staged` 对暂存的 JS 和 TS 源码运行 ESLint 与 Prettier 检查，保留未暂存的改动。如需每次提交时自动检查，可在本仓库执行 `git config --local core.hooksPath .githooks`。已有自定义钩子时，可在原有钩子中调用 `npm run check:staged`。
 
 新版群聊的项目分组、右栏邀请、模型设置和附件使用方法见[群聊工作台](docs/chat-layout.md)。
 

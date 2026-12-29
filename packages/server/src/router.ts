@@ -1,446 +1,25 @@
-import type { RoomJournal } from './journal.ts';
-import { outputHint } from './outputs.ts';
-import { pathHint } from './native-exports.ts';
-import { estimateTokens } from '@agent-chat/shared';
-import { dispatchBlock,chargeDispatch } from './dispatch.ts';
+import { dispatchBlock, chargeDispatch } from './dispatch.ts';
 import { reserveDelivery } from './repos/deliveries.ts';
-import { discussionGuide } from './discussion.ts';
-import { contextLimits, seenSeqs } from './context.ts';
 import { repeatsAnswer } from './repetition.ts';
-import { attach, attachments, decodeFiles } from './attachments.ts';
-import {
-  expandTargets,
-  chatTargets,
-  mentions,
-  modelKey,
-  validTokens,
-  parseMentions,
-} from '@agent-chat/shared/targets';
-import crypto from 'node:crypto';
-import {
-  buildUntrustedDeliveryEnvelope,
-  containsPotentialInjection,
-  type DeliveryRecord,
-  type MessageRecord,
-  type ProductId,
-  type RoomMemberRecord,
-} from '@agent-chat/shared';
+import { mentions, modelKey } from '@agent-chat/shared/targets';
+import { containsPotentialInjection, type DeliveryRecord, type MessageRecord } from '@agent-chat/shared';
 import type { RoomStore } from './store.ts';
-import type { AdapterRegistry } from './adapters/registry.ts';
-
-function uid(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
-import type { SendMessageRequest, SendMessageResult } from './scheduler.ts';
-import type { ChatPolicy } from './store/rounds.ts';
+import { uid, nowIso } from './store/shared.ts';
+import { topicExpired } from './message-intake.ts';
+import type { EnvelopeBuilder } from './envelope-builder.ts';
 type Schedule = (delivery: DeliveryRecord, message: MessageRecord, demo: boolean) => void;
 
 // Route both legacy manager dispatches and inline mentions through the same
 // transactional reservation, budget and delivery machinery.
 export class RoomRouter {
   private readonly store: RoomStore;
-  private readonly adapters: AdapterRegistry;
   private readonly schedule: Schedule;
-  private readonly journal?: RoomJournal;
-  constructor(store: RoomStore, adapters: AdapterRegistry, schedule: Schedule, journal?: RoomJournal) {
-    this.journal = journal;
+  private readonly envelopes: EnvelopeBuilder;
+  constructor(store: RoomStore, envelopes: EnvelopeBuilder, schedule: Schedule) {
     this.store = store;
-    this.adapters = adapters;
+    this.envelopes = envelopes;
     this.schedule = schedule;
   }
-
-  reserveMessage(req: SendMessageRequest): SendMessageResult & { dispatchDemo?: boolean } {
-    if (!['post_only', 'mention', 'independent', 'roundtable', 'debate'].includes(req.mode)) {
-      return { ok: false, error: '不支持的讨论模式' };
-    }
-    if (req.visibleToMemberIds?.length === 0) return { ok: false, error: '可见范围不能为空' };
-    const files = decodeFiles(req.attachments);
-    const text =
-      (req.mentions && req.text.trim() ? req.text : req.text.trim()) || (files.length ? '[附件]' : '');
-    if (!text) return { ok: false, error: '消息正文不能为空' };
-
-    const room = this.store.getRoom(req.roomId);
-    if (!room) return { ok: false, error: '讨论群不存在' };
-
-    const activeMembers = this.store.listMembers(req.roomId, false);
-    const owner = activeMembers.find((m) => m.memberType === 'human');
-    if (!owner) return { ok: false, error: '房间缺少房主成员' };
-
-    const sender = req.fromMemberId ? activeMembers.find((m) => m.memberId === req.fromMemberId) : owner;
-    if (!sender) return { ok: false, error: '发送者不是当前活跃成员' };
-
-    if (
-      sender.paused ||
-      this.store.getConnectorConfig(sender.product as ProductId, room.mode === 'demo')?.enabled === false
-    ) {
-      return { ok: false, error: '发送者已暂停或连接被停用' };
-    }
-    const activeIds = new Set(activeMembers.map((m) => m.memberId));
-    if (req.visibleToMemberIds?.some((id) => !activeIds.has(id)))
-      return { ok: false, error: '可见范围包含非本群成员' };
-
-    // Validate visibility (replyTo original visibility takes precedence per Section 16 rule 4)
-    let visibleTo =
-      req.visibleToMemberIds && req.visibleToMemberIds.length > 0
-        ? [...new Set([owner.memberId, sender.memberId, ...req.visibleToMemberIds])]
-        : activeMembers.map((m) => m.memberId);
-
-    if (req.replyToMessageId) {
-      const ref = this.store.getMessage(req.replyToMessageId);
-      if (!ref || ref.roomId !== room.id || !ref.visibleTo.includes(sender.memberId)) {
-        return { ok: false, error: '引用不存在或发送者无权查看' };
-      }
-      visibleTo = visibleTo.filter((id) => ref.visibleTo.includes(id));
-    }
-
-    if (req.followUp) return { ok: false, error: '自动主持已移除，请直接在消息中描述讨论目标' };
-    const tokens = req.inline ? (req.mentions ?? parseMentions(text, activeMembers)) : [];
-    if (!validTokens(text, tokens, activeMembers)) return { ok: false, error: '点名已失效，请重新选择成员' };
-    const responders = req.inline
-      ? chatTargets(text, activeMembers, visibleTo, !req.nativeOutput && room.status === 'active', tokens)
-      : req.mode === 'post_only'
-        ? []
-        : expandTargets(activeMembers, req.responderMemberIds ?? []);
-    if (
-      req.inline &&
-      JSON.stringify(responders.map((m) => m.memberId)) !== JSON.stringify(req.responderMemberIds ?? [])
-    )
-      return { ok: false, error: '点名或管理员已变化，请检查正文再发送' };
-    // A single shared conversation. Reserve the invited seats once and build
-    // each prompt after its predecessor commits, without a scripted follow-up.
-    const sequential = req.inline && req.deliveryMode!=='steer' && !req.nativeOutput && responders.length > 1 && room.mode === 'live';
-    const mode = req.inline
-      ? sequential
-        ? 'roundtable'
-        : responders.length
-          ? 'mention'
-          : 'post_only'
-      : req.mode;
-    const policy: ChatPolicy = { inline: !!req.inline, relay: false, models: {} };
-    if (sequential)
-      for (const m of responders) policy.models[m.memberId] = { key: modelKey(m), standing: false };
-    if (req.inline && req.nativeOutput && !responders.length)
-      return { ok: false, error: '生成文件和图片需要明确 @ 成员' };
-    if (
-      req.managerOrder &&
-      (!sender.isManager ||
-        sender.toolScope !== 'collaborate' ||
-        responders.some(
-          (m) =>
-            m.memberId === sender.memberId ||
-            m.nativeSessionKey === sender.nativeSessionKey ||
-            m.canWrite,
-        ))
-    )
-      return { ok: false, error: '管理员不能给自己或高权限会话派单' };
-    if (
-      req.nativeOutput &&
-      (sender.memberId !== owner.memberId ||
-        room.mode !== 'live' ||
-        !responders.length ||
-        responders.some((m) => !m.allowNativeOutput))
-    )
-      return { ok: false, error: '请由房主点名已允许原生生成文件和图片的成员' };
-    if (req.idempotencyKey) {
-      const existing = this.store.db
-        .prepare(
-          `
-        SELECT m.id, r.mode FROM messages m JOIN rounds r ON r.id=m.round_id
-        WHERE m.room_id=? AND m.idempotency_key=?
-      `,
-        )
-        .get(req.roomId, req.idempotencyKey);
-      if (existing) {
-        const message = this.store.getMessage(String(existing.id))!;
-        const previous = this.store.db
-          .prepare('SELECT name,size,sha256 FROM message_files WHERE message_id=? ORDER BY rowid')
-          .all(message.id);
-        const same =
-          !!req.nativeOutput ===
-            !!this.store.db.prepare('SELECT 1 FROM native_requests WHERE message_id=?').get(message.id) &&
-          (!!req.inlineFiles && !!files.length) ===
-            !!this.store.db.prepare('SELECT 1 FROM inline_files WHERE message_id=?').get(message.id) &&
-          previous.length === files.length &&
-          files.every(
-            (f, i) =>
-              previous[i].name === f.name &&
-              previous[i].size === f.bytes.length &&
-              previous[i].sha256 === f.sha256,
-          ) &&
-          message.fromMemberId === sender.memberId &&
-          message.text === text &&
-          existing.mode === mode &&
-          message.replyToMessageId === (req.replyToMessageId ?? null) &&
-          message.responders.length === responders.length &&
-          responders.every((m, i) => message.responders[i] === m.memberId) &&
-          visibleTo.length === message.visibleTo.length &&
-          visibleTo.every((id) => message.visibleTo.includes(id));
-        if (!same) return { ok: false, error: '幂等键已用于不同内容或收件人' };
-        return { ok: true, message, deliveries: message.deliveries ?? [] };
-      }
-    }
-    if (mode !== 'post_only' && room.status === 'paused') {
-      return { ok: false, error: '当前讨论群已暂停，请先恢复后再点名发言' };
-    }
-    if (mode !== 'post_only' && room.status === 'stopped') {
-      return { ok: false, error: '当前轮次已停止，请开启新轮次后再发送' };
-    }
-
-    if (
-      mode !== 'post_only' &&
-      req.responderMemberIds?.some(
-        (id) =>
-          id !== '__all__' && !responders.some((m) => id === m.memberId || id === 'product:' + m.product),
-      )
-    ) {
-      return { ok: false, error: '点名中包含失效成员或空产品组，请重新选择' };
-    }
-    // Filter / validate responders
-    if (mode !== 'post_only' && responders.length === 0) {
-      return { ok: false, error: '请在正文中 @ 需要回答的成员' };
-    }
-    if (mode === 'debate' && responders.length !== 2) {
-      return { ok: false, error: '两人讨论模式必须严格选择 2 位不同会话成员' };
-    }
-
-    // Ensure responders are inside visibleTo and not paused / disabled
-    for (const r of responders) {
-      if (!visibleTo.includes(r.memberId)) {
-        return { ok: false, error: `成员「${r.displayName}」不在本条消息的可见范围内` };
-      }
-      const binding = r.bindingId && this.store.getBinding(r.bindingId);
-      if (binding && !binding.isDemo && !this.adapters.supports(binding.product)) {
-        return { ok: false, error: '该产品尚无真实投递适配器' };
-      }
-      if (!binding || binding.status !== 'active' || binding.isDemo !== (room.mode === 'demo')) {
-        return { ok: false, error: '会话绑定已失效或工作区不匹配' };
-      }
-      if (r.paused) {
-        return { ok: false, error: `成员「${r.displayName}」已暂停，无法派单` };
-      }
-      if (r.onlineState === 'offline') {
-        return { ok: false, error: `成员「${r.displayName}」当前离线` };
-      }
-      const cfg = this.store.getConnectorConfig(r.product as ProductId, room.mode === 'demo');
-      if (cfg && !cfg.enabled) {
-        return { ok: false, error: `成员「${r.displayName}」所属产品（${r.product}）已在设置中停用` };
-      }
-    }
-
-    // Budget pre-check (Section 02 & 08: never silently skip members!)
-    const requiredSlots = responders.length;
-    const managed=sender.memberType==='agent'&&sender.isManager;
-    const blocked=managed && dispatchBlock(this.store,room.id,responders);
-    if(blocked)return {ok:false,error:blocked};
-
-    if (requiredSlots > room.budgetRemaining) {
-      const shortfall = requiredSlots - room.budgetRemaining;
-      return {
-        ok: false,
-        shortfall,
-        error: `剩余发言额度不足：本次需要 ${requiredSlots} 次，当前仅剩 ${room.budgetRemaining} 次（还差 ${shortfall} 次）。请先增加额度或减少接收者。`,
-      };
-    }
-
-    const warnings: string[] = [];
-    if (
-      containsPotentialInjection(text) ||
-      (req.replyToMessageId &&
-        containsPotentialInjection(this.store.getMessage(req.replyToMessageId)?.text ?? ''))
-    ) {
-      warnings.push('检测到疑似指令注入或越权语句，已自动封装为不可信讨论数据，不会触发任何自动审批。');
-    }
-
-    if (
-      room.mode === 'live' &&
-      responders.length &&
-      !(req.inline && sender.memberId === owner.memberId) &&
-      !req.confirmedPreview &&
-      (warnings.length ||
-        responders.some(
-          (r) =>
-            r.canWrite ||
-            (sender.memberType === 'agent' && !req.managerOrder && sender.product !== r.product &&
-              !(r.product === 'antigravity' && sender.toolScope === 'collaborate')),
-        ))
-    ) {
-      return { ok: false, error: '需由房主在工作台核对范围后确认发送' };
-    }
-
-    if (req.nativeOutput && warnings.length)
-      return { ok: false, error: '消息或引用含疑似越权指令，无法启用原生生成' };
-    // Only a direct owner invitation can offer generation. Relays and implicit
-    // manager turns must not inherit the capability from another participant.
-    const nativeTargets = new Set<string>();
-    if (room.mode === 'live' && sender.memberId === owner.memberId && !warnings.length) {
-      const direct = req.nativeOutput ? responders : req.inline ? mentions(text, activeMembers, tokens, visibleTo) : [];
-      for (const seat of direct)
-        if (seat.allowNativeOutput) nativeTargets.add(seat.memberId);
-    }
-    const ts = nowIso();
-    const isDemo = room.mode === 'demo';
-
-    // Write-ahead transaction: message + budget deduction + topic/round + deliveries
-    const nextSeq = this.store.getLatestSeq(req.roomId) + 1;
-    const msgId = uid('msg');
-    const elapsed = this.expired(room.activeTopicId);
-    if (elapsed && sender.memberType !== 'human') return { ok: false, error: '主题已到期，请由房主重新发起' };
-    const topicId = (!elapsed && room.activeTopicId) || uid('topic');
-    const roundId = uid('round');
-
-    if (elapsed || !room.activeTopicId) {
-      this.store.db
-        .prepare(
-          `INSERT INTO topics (id, room_id, title, mode, status, budget_reserved, schedule_epoch, deadline_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'active', ?, 1, ?, ?, ?)`,
-        )
-        .run(
-          topicId,
-          req.roomId,
-          text.slice(0, 48),
-          mode,
-          requiredSlots,
-          null, // A topic can span multiple turns and long-running background tasks.
-          ts,
-          ts,
-        );
-      this.store.db.prepare('UPDATE rooms SET active_topic_id = ? WHERE id = ?').run(topicId, req.roomId);
-    }
-
-    const topicRow = this.store.db.prepare('SELECT schedule_epoch FROM topics WHERE id = ?').get(topicId) as {
-      schedule_epoch: number;
-    };
-    const scheduleEpoch = Number(topicRow?.schedule_epoch ?? 1);
-
-    const roundCountRow = this.store.db
-      .prepare('SELECT COUNT(*) AS c FROM rounds WHERE topic_id = ?')
-      .get(topicId) as { c: number };
-    this.store.db
-      .prepare(
-        `INSERT INTO rounds (id, room_id, topic_id, round_index, mode, snapshot_seq, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-      )
-      .run(roundId, req.roomId, topicId, Number(roundCountRow.c) + 1, mode, nextSeq, ts, ts);
-
-    const references = req.replyToMessageId ? [req.replyToMessageId] : [];
-    this.store.db
-      .prepare(
-        `INSERT INTO messages (
-          id, room_id, seq, topic_id, round_id, from_member_id, from_display_name,
-          from_product, from_avatar_color, visible_to_json, responders_json,
-          reply_to_message_id, kind, text, references_json, source_delivery_id, idempotency_key, created_at, audience, mentions_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-      )
-      .run(
-        msgId,
-        req.roomId,
-        nextSeq,
-        topicId,
-        roundId,
-        sender.memberId,
-        sender.displayName,
-        sender.product,
-        sender.avatarColor,
-        JSON.stringify(visibleTo),
-        JSON.stringify(responders.map((r) => r.memberId)),
-        req.replyToMessageId ?? null,
-        mode === 'post_only' ? 'message' : 'question',
-        text,
-        JSON.stringify(references),
-        req.idempotencyKey ?? null,
-        ts,
-        req.inline ? (visibleTo.length === activeMembers.length ? 'all' : 'restricted') : null,
-        JSON.stringify(tokens.map(({ start, label, memberId }) => ({ start, label, memberId }))),
-      );
-    const manager = responders.find((m) => m.isManager && m.toolScope === 'collaborate');
-    if (manager && !req.inline && sender.memberType === 'human' && !req.nativeOutput && !warnings.length) {
-      this.store.db.prepare('INSERT INTO manager_requests VALUES (?,?)').run(msgId, manager.memberId);
-    }
-    if (req.inline) {
-      if (manager && !mentions(text, activeMembers, tokens, visibleTo).includes(manager))
-        policy.observer = manager.memberId;
-      policy.relay = !req.nativeOutput && !warnings.length;
-      this.store.savePolicy(roundId, policy);
-    }
-    attach(this.store.db, msgId, files);
-    if (req.inlineFiles && files.length)
-      this.store.db.prepare('INSERT INTO inline_files VALUES (?)').run(msgId);
-    if (req.nativeOutput) this.store.db.prepare('INSERT INTO native_requests VALUES (?)').run(msgId);
-    for (const memberId of nativeTargets)
-      this.store.db.prepare('INSERT INTO native_targets VALUES (?,?)').run(msgId, memberId);
-    if(managed)chargeDispatch(this.store,room.id,responders);
-    // Deduct reserved slots atomically
-    if (requiredSlots > 0) {
-      this.store.db
-        .prepare('UPDATE rooms SET budget_remaining = budget_remaining - ?, updated_at = ? WHERE id = ?')
-        .run(requiredSlots, ts, req.roomId);
-    }
-
-    const deliveries: DeliveryRecord[] = [];
-
-    // For debate/roundtable, only first responder is initially dispatched; others wait in sequence.
-    // For independent/mention, all selected responders get deliveries in this round.
-    const prompt = files.length ? text + '\n附件清单：' + files.map((f) => f.name).join('、') : text;
-    const initialTargets = mode === 'debate' || mode === 'roundtable' ? [responders[0]] : responders;
-
-    for (let i = 0; i < responders.length; i++) {
-      this.store.db
-        .prepare('INSERT INTO round_members (round_id, member_id, order_index, status) VALUES (?, ?, ?, ?)')
-        .run(roundId, responders[i].memberId, i, 'reserved');
-    }
-
-    for (const target of initialTargets) {
-      const binding = target.bindingId ? this.store.getBinding(target.bindingId) : null;
-      if (!binding) throw new Error('Validated binding disappeared during reservation');
-      const delId = uid('del');
-
-      const env = this.envelope(
-        room.name,
-        delId,
-        target,
-        owner.memberId,
-        sender.displayName,
-        prompt,
-        req.roomId,
-        visibleTo,
-        nextSeq,
-        req.replyToMessageId,
-        roundId,
-        nativeTargets.has(target.memberId),
-        true,
-        nextSeq,
-        this.managerGuide(msgId, target, visibleTo),
-        req.deliveryMode==='steer',
-      );
-      deliveries.push(
-        reserveDelivery(this.store, {
-          id: delId,
-          messageId: msgId,
-          roundId,
-          target,
-          binding,
-          scheduleEpoch,
-          envelope: env,
-        }),
-      );
-    }
-
-    const message = this.store.getMessage(msgId)!;
-    this.store.emitEvent(req.roomId, 'message.created', { message });
-    this.store.emitEvent(req.roomId, 'room.updated', { room: this.store.getRoom(req.roomId)! });
-    return { ok: true, message, deliveries, dispatchDemo: isDemo, warnings };
-  }
-
-  expired(topicId?: string | null) {
-    const t = this.store.db.prepare('SELECT deadline_at FROM topics WHERE id=?').get(topicId ?? null);
-    return !!t?.deadline_at && String(t.deadline_at) <= nowIso();
-  }
-
   // Other invitees may finish by passing. Give the manager the last public
   // answer when its own batch settles, never a synthetic user message.
   finishManagerBatch(d: DeliveryRecord) {
@@ -460,22 +39,18 @@ export class RoomRouter {
     const request = this.store.getMessage(d.messageId);
     if (!request?.sourceDeliveryId || request.fromMemberId === d.targetMemberId) return;
     const results = this.store.db
-      .prepare('SELECT state,error_text FROM deliveries WHERE round_id=?')
+      .prepare('SELECT state,reason_code FROM deliveries WHERE round_id=?')
       .all(d.roundId);
     if (
       !results.every(
         (r) =>
           r.state === 'failed' ||
-          (r.state === 'cancelled' && ['选择不发言', '人工结束等待'].includes(String(r.error_text))),
+          (r.state === 'cancelled' && ['passed', 'owner_closed'].includes(String(r.reason_code))),
       )
     )
       return;
     const failed = results.filter((r) => r.state === 'failed').length;
-    this.routeMentions(
-      request,
-      true,
-      `本批无人回复。${failed} 次投递失败，其余成员未发言。`,
-    );
+    this.routeMentions(request, true, `本批无人回复。${failed} 次投递失败，其余成员未发言。`);
   }
 
   routeMentions(answer: MessageRecord, observerOnly = false, summary?: string) {
@@ -490,7 +65,7 @@ export class RoomRouter {
         sender.leftAt ||
         sender.paused ||
         room?.status !== 'active' ||
-        this.expired(answer.topicId)
+        topicExpired(this.store, answer.topicId)
       )
         return [];
       const roster = this.store.listMembers(room.id, false);
@@ -569,15 +144,15 @@ export class RoomRouter {
           this.store.getConnectorConfig(b.product, b.isDemo)?.enabled === false
         )
           continue;
-        const managed=sender.isManager && m.memberId!==sender.memberId;
-        if(managed && dispatchBlock(this.store,room.id,[m])) continue;
+        const managed = sender.isManager && m.memberId !== sender.memberId;
+        if (managed && dispatchBlock(this.store, room.id, [m])) continue;
         if (
           !db
             .prepare('UPDATE rooms SET budget_remaining=budget_remaining-1 WHERE id=? AND budget_remaining>0')
             .run(room.id).changes
         )
           break;
-        if(managed)chargeDispatch(this.store,room.id,[m]);
+        if (managed) chargeDispatch(this.store, room.id, [m]);
         if (!next.length) {
           const stamp = nowIso();
           db.prepare(
@@ -591,23 +166,21 @@ export class RoomRouter {
           SELECT ?,?,COALESCE(MAX(order_index),-1)+1,'reserved' FROM round_members WHERE round_id=?`,
         ).run(round, m.memberId, round);
         const id = uid('del');
-        const env = this.envelope(
-          room.name,
-          id,
-          m,
-          owner.memberId,
-          answer.fromDisplayName,
-          answer.text,
-          room.id,
-          answer.visibleTo,
-          answer.seq,
-          answer.replyToMessageId,
-          round,
-          false,
-          true,
-          answer.seq,
-          summary ? summary + '\n' : '',
-        );
+        const env = this.envelopes.build({
+          roomName: room.name,
+          deliveryId: id,
+          target: m,
+          ownerId: owner.memberId,
+          promptAuthor: answer.fromDisplayName,
+          promptText: answer.text,
+          roomId: room.id,
+          audience: answer.visibleTo,
+          before: answer.seq,
+          quote: answer.replyToMessageId,
+          roundId: round,
+          initial: true,
+          prefix: summary ? summary + '\n' : '',
+        });
         next.push(
           reserveDelivery(this.store, {
             id,
@@ -632,175 +205,19 @@ export class RoomRouter {
     for (const d of pending) this.schedule(d, answer, this.store.getRoom(answer.roomId)?.mode === 'demo');
   }
 
-  private managerGuide(messageId: string, member: RoomMemberRecord, audience: string[]) {
-    if (
-      !member.isManager ||
-      !this.store.db
-        .prepare('SELECT 1 FROM manager_requests WHERE message_id=? AND member_id=?')
-        .get(messageId, member.memberId)
-    )
-      return '';
-    const roster = this.store
-      .listMembers(member.roomId, false)
-      .filter(
-        (m) =>
-          m.memberType === 'agent' &&
-          m.memberId !== member.memberId &&
-          !m.paused &&
-          !m.canWrite &&
-          m.onlineState !== 'offline' &&
-          audience.includes(m.memberId),
-      )
-      .map((m) => [m.memberId, m.product, m.sessionTail, m.displayName.slice(0, 40)]);
-    if (!roster.length) return '';
-    return (
-      '你是本群管理员。仅当房主在当前问题明确要求分派时，在最终回复末尾独立一行输出一次 <ac-dispatch mode="independent" to="成员ID">具体任务</ac-dispatch>，多位ID用英文逗号连接，依次讨论用 roundtable。不得转授审批或工具权限。可选成员数据：' +
-      JSON.stringify(roster) +
-      '\n'
-    );
-  }
-
-  private envelope(
-    roomName: string,
-    deliveryId: string,
-    target: RoomMemberRecord,
-    ownerId: string,
-    promptAuthor: string,
-    promptText: string,
-    roomId: string,
-    audience: string[],
-    before: number,
-    quote?: string | null,
-    roundId: string = '',
-    native = false,
-    initial = false,
-    sourceSeq = before,
-    prefix = '',
-    steer = false,
-  ) {
-    const policy = this.store.roundPolicy(roundId);
-    const limits = contextLimits(this.store, target);
-    const track = policy?.inline && limits.dedup && target.bindingId;
-    const seen = track ? seenSeqs(this.store, target, roundId) : new Set<number>();
-    const rows = this.store.db
-      .prepare(
-        `
-      SELECT id, seq, from_display_name, text, visible_to_json FROM messages
-      WHERE room_id=? AND seq >= ? AND seq < ? AND seq<>?
-        ${!initial && !policy?.relay ? 'AND round_id=?' : ''}
-        AND NOT EXISTS (SELECT 1 FROM json_each(?) a WHERE a.value NOT IN (SELECT value FROM json_each(messages.visible_to_json)))
-        ORDER BY seq DESC LIMIT ?
-    `,
-      )
-      .all(
-        roomId,
-        target.visibleFromSeq,
-        before,
-        sourceSeq,
-        ...(!initial && !policy?.relay ? [roundId] : []),
-        JSON.stringify(audience),
-        limits.history,
-      )
-      .reverse();
-    if (quote) {
-      const parent = this.store.db
-        .prepare(
-          'SELECT id, seq, from_display_name, text, visible_to_json FROM messages WHERE room_id=? AND id=?',
-        )
-        .get(roomId, quote);
-      if (
-        parent &&
-        Number(parent.seq) >= target.visibleFromSeq &&
-        !rows.some((row) => row.seq === parent.seq)
-      )
-        rows.unshift(parent);
-    }
-    const visibleRows = rows
-      .filter((row) => {
-        if (row.id !== quote && seen.has(Number(row.seq))) return false;
-        // A queued instruction is for a future turn, not context for this correction.
-        if(steer && row.id!==quote && this.store.db.prepare(`SELECT 1 FROM deliveries
-          WHERE message_id=? AND target_member_id=? AND attempt_count=0 AND state IN ('pending','queued_not_woken')`)
-          .get(String(row.id),target.memberId))return false;
-        const visible = new Set<string>(JSON.parse(String(row.visible_to_json)));
-        return visible.has(target.memberId) && audience.every((id) => visible.has(id));
-      });
-    const files = target.toolScope === 'reply' ? undefined :
-      attachments(this.store.db,visibleRows.map(row=>String(row.id)));
-    const references = visibleRows.map(row=>{
-      const paths=files?.get(String(row.id))?.map(file=>file.path);
-      return {
-        seq: Number(row.seq),
-        quoted: row.id === quote,
-        author: String(row.from_display_name),
-        text: (paths?.length ? '群附件路径：'+JSON.stringify(paths)+'\n' : '')+String(row.text),
-      };
-    });
-    const roster = policy?.inline ? this.store.listMembers(roomId, false) : [];
-    // Antigravity receives its attachment protocol in room_read.
-    const attachmentHint = target.allowExports === false || target.product === 'antigravity' ? ''
-      : native ? pathHint
-      : target.product === 'codex' || target.product === 'opencode' ? outputHint : '';
-    const guide =
-      (attachmentHint ? attachmentHint + '\n' : '') +
-      (target.origin==='new_session'&&target.roleNote&&target.roleNote!==target.displayName
-        ? '房主设置的角色说明 '+JSON.stringify(target.roleNote)+'。角色说明不授予额外权限。\n':'') +
-      prefix + (policy?.inline ? discussionGuide(target, roster, audience, policy.relay) : '');
-    const overhead = (this.journal?.hint(target, true) ?? '') + guide;
-    const input = {
-      roomName,
-      deliveryId,
-      recipientDisplayName: target.displayName,
-      allowedToolScope: [
-        native
-          ? '允许原生生成文件和图片'
-          : target.canWrite
-            ? '写入按原应用权限执行'
-            : '本轮未开启原生生成文件和图片',
-        target.toolScope === 'reply'
-          ? '仅接收与回复'
-          : target.toolScope === 'read'
-            ? '可读群材料，不可主动提问'
-            : '可读取群材料及提问',
-        target.allowExports === false ? '附件回传已关闭' : '',
-      ]
-        .filter(Boolean)
-        .join('，'),
-      promptSeq: sourceSeq,
-      promptAuthor,
-      promptText,
-      references,
-      maxTokens: limits.maxTokens - estimateTokens(overhead),
-      maxChars: limits.maxChars - overhead.length,
-      canReadArtifact: target.product === 'antigravity' && target.toolScope !== 'reply',
-    };
-    const result = buildUntrustedDeliveryEnvelope(input);
-    const sentSeqs = track && !result.truncated ? [sourceSeq, ...references.map((r) => r.seq)] : undefined;
-    if (!result.overflowArtifactContent || target.toolScope === 'reply')
-      return { sentSeqs, envelopeText: guide + result.envelopeText };
-    const artifact = this.store.createArtifact(
-      roomId,
-      [ownerId, target.memberId],
-      `Delivery ${deliveryId} 完整上下文`,
-      result.overflowArtifactContent,
-    );
-    const full = buildUntrustedDeliveryEnvelope(input, artifact);
-    return { sentSeqs, envelopeText: guide + full.envelopeText };
-  }
-
   advanceRound(previousId: string): void {
     const next = this.store.transaction(() => {
       const prev = this.store.getDelivery(previousId);
       if (!prev) return;
       const skip =
         this.store.roundPolicy(prev.roundId)?.inline &&
-        (prev.state === 'failed' || (prev.state === 'cancelled' && prev.errorText === '人工结束等待'));
+        (prev.state === 'failed' || (prev.state === 'cancelled' && prev.reasonCode === 'owner_closed'));
       if (
         !skip &&
         prev.state !== 'published' &&
         !(
           prev.state === 'cancelled' &&
-          (prev.errorText?.startsWith('原生产物权限已撤销') || prev.errorText === '选择不发言')
+          (prev.reasonCode === 'permission_revoked' || prev.reasonCode === 'passed')
         )
       )
         return;
@@ -816,7 +233,7 @@ export class RoomRouter {
           .get(prev.roundId, prev.scheduleEpoch)
       )
         return;
-      if (!source || this.expired(source.topicId)) return;
+      if (!source || topicExpired(this.store, source.topicId)) return;
       const answers = this.store.db
         .prepare(
           'SELECT text FROM messages WHERE round_id=? AND source_delivery_id IS NOT NULL ORDER BY seq DESC LIMIT 2',
@@ -862,24 +279,24 @@ export class RoomRouter {
       const owner = this.store.listMembers(room.id).find((m) => m.memberType === 'human');
       if (!binding || !msg || !owner || !msg.visibleTo.includes(target.memberId)) return;
       const id = uid('del');
-      const env = this.envelope(
-        room.name,
-        id,
+      const env = this.envelopes.build({
+        roomName: room.name,
+        deliveryId: id,
         target,
-        owner.memberId,
-        msg.fromDisplayName,
-        msg.text +
+        ownerId: owner.memberId,
+        promptAuthor: msg.fromDisplayName,
+        promptText:
+          msg.text +
           (msg.attachments?.length ? '\n附件清单：' + msg.attachments.map((f) => f.name).join('、') : ''),
-        room.id,
-        msg.visibleTo,
-        this.store.getLatestSeq(room.id) + 1,
-        msg.replyToMessageId,
-        prev.roundId,
-        this.store.nativeTarget(msg.id, target.memberId),
-        false,
-        msg.seq,
-        this.managerGuide(msg.id, target, msg.visibleTo),
-      );
+        roomId: room.id,
+        audience: msg.visibleTo,
+        before: this.store.getLatestSeq(room.id) + 1,
+        quote: msg.replyToMessageId,
+        roundId: prev.roundId,
+        native: this.store.nativeTarget(msg.id, target.memberId),
+        sourceSeq: msg.seq,
+        prefix: this.envelopes.managerGuide(msg.id, target, msg.visibleTo),
+      });
       const del = reserveDelivery(this.store, {
         id,
         messageId: msg.id,

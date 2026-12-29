@@ -17,43 +17,33 @@ interface ChatViewProps {
   requests: ApprovalRecord[];
   rooms: RoomWithMembers[];
   activeRoomId: string;
-  mentionTarget?: {roomId:string;messageId:string};
-  onMentionOpened: ()=>void;
+  mentionTarget?: { roomId: string; messageId: string };
+  onMentionOpened: () => void;
   onSelectRoom: (roomId: string) => void;
   onOpenInvite: () => void;
   projects: string[];
   pinnedProjects: string[];
-  versions: ReadonlyMap<string,import("../api").ProjectVersion>;
+  versions: ReadonlyMap<string, import('../api').ProjectVersion>;
   projectFolders: ReadonlyMap<string, string[]>;
   workspaceMode: 'demo' | 'live';
   onOpenCreateRoom: (project: string) => void;
   refreshSignal: number;
+  deskSignal: number;
   onMutated: () => void;
 }
 
 export function ChatView(props: ChatViewProps) {
-  const {
-    rooms,
-    activeRoomId,
-    onSelectRoom,
-    onOpenInvite,
-    onOpenCreateRoom,
-    refreshSignal,
-    onMutated,
-  } = props;
+  const { rooms, activeRoomId, onSelectRoom, onOpenInvite, onOpenCreateRoom, refreshSignal, onMutated } =
+    props;
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
   const projectName = activeRoom?.projectName ?? '默认项目';
-  const timeline = useRoomTimeline(
-    activeRoomId,
-    refreshSignal,
-    activeRoom,
-  );
-  useEffect(()=>{
-    if(!props.mentionTarget || props.mentionTarget.roomId!==activeRoomId)return;
-    timeline.go({aroundId:props.mentionTarget.messageId});
+  const timeline = useRoomTimeline(activeRoomId, refreshSignal, activeRoom);
+  useEffect(() => {
+    if (!props.mentionTarget || props.mentionTarget.roomId !== activeRoomId) return;
+    timeline.go({ aroundId: props.mentionTarget.messageId });
     props.onMentionOpened();
-  },[props.mentionTarget,activeRoomId]);
+  }, [props.mentionTarget, activeRoomId]);
   const { room, members } = timeline;
   const agentMembers = useMemo(() => members.filter((m) => m.memberType === 'agent'), [members]);
 
@@ -89,7 +79,8 @@ export function ChatView(props: ChatViewProps) {
         <Projects
           names={props.projects}
           pinnedProjects={props.pinnedProjects}
-          versions={props.versions} projectFolders={props.projectFolders}
+          versions={props.versions}
+          projectFolders={props.projectFolders}
           rooms={rooms}
           active={activeRoomId}
           mode={props.workspaceMode}
@@ -158,7 +149,8 @@ export function ChatView(props: ChatViewProps) {
             key={activeRoomId}
             room={activeRoomId}
             projectName={projectName}
-            version={props.versions.get(projectName)!} folders={props.projectFolders.get(projectName) ?? []}
+            version={props.versions.get(projectName)!}
+            folders={props.projectFolders.get(projectName) ?? []}
             members={agentMembers}
             targets={selectedTargets}
             mode={props.workspaceMode}
@@ -175,7 +167,7 @@ export function ChatView(props: ChatViewProps) {
                 members={agentMembers}
                 folders={props.projectFolders.get(room.projectName) ?? []}
                 requests={props.requests}
-                refresh={refreshSignal}
+                refresh={props.deskSignal}
                 changed={onMutated}
               />
             </div>

@@ -7,13 +7,13 @@ import type {
 } from '@agent-chat/shared';
 
 export interface DiscoveredSession {
-  openProjectId?:string;
+  openProjectId?: string;
   antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
   codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   nativeSessionId: string;
   nativeTitle: string;
-  model?:string;
-  effort?:string;
+  model?: string;
+  effort?: string;
   projectPath: string;
   surface: string;
   storeLocator?: string;
@@ -26,11 +26,11 @@ export interface DiscoveredSession {
 export interface Supplement {
   id: string;
   text: string;
-  settle: (result:'merged'|'defer'|'unknown') => void;
+  settle: (result: 'merged' | 'defer' | 'unknown') => void;
 }
 export interface SubmitDeliveryInput {
-  steer?:boolean;
-  takeSupplement?:()=>Supplement|undefined;
+  steer?: boolean;
+  takeSupplement?: () => Supplement | undefined;
   antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
   codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   customBinaryPath?: string | null;
@@ -39,21 +39,22 @@ export interface SubmitDeliveryInput {
   binding: BindingRecord;
   envelopeText: string;
   promptText: string;
-  nativeOutput?:boolean;
-  files?:{name:string;uri:string}[];
-  model?:string;
-  effort?:string;
+  nativeOutput?: boolean;
+  files?: { name: string; uri: string }[];
+  model?: string;
+  effort?: string;
   authorDisplayName: string;
   recipientDisplayName: string;
   isDemo: boolean;
   canSubmit?: () => boolean;
   isRunning?: () => boolean;
-  onRunning?: (turnId?:string) => void;
+  onRunning?: (turnId?: string) => void;
 }
 
 export interface SubmitDeliveryResult {
-  deferred?:boolean;
-  uploads?:import('../attachments.ts').Upload[];
+  reasonCode?: import('@agent-chat/shared').DeliveryReason;
+  deferred?: boolean;
+  uploads?: import('../attachments.ts').Upload[];
   state: DeliveryState;
   nativeRequestId?: string | null;
   nativeTurnId?: string | null;
@@ -62,9 +63,9 @@ export interface SubmitDeliveryResult {
 }
 
 export interface ReconcileResult {
-  mergedInto?:string;
+  mergedInto?: string;
   nativeTurnId?: string | null;
-  uploads?:import('../attachments.ts').Upload[];
+  uploads?: import('../attachments.ts').Upload[];
   state: DeliveryState;
   replyText?: string | null;
   errorText?: string | null;
@@ -73,10 +74,25 @@ export interface ReconcileResult {
 export interface AgentAdapter {
   readonly product: ProductId;
   readonly displayName: string;
-  probe(customBinaryPath?: string | null): Promise<Omit<ConnectorStatusRecord, 'enabled' | 'boundSessionCount'>>;
+  probe(
+    customBinaryPath?: string | null,
+  ): Promise<Omit<ConnectorStatusRecord, 'enabled' | 'boundSessionCount'>>;
   discover(projectPath?: string): Promise<DiscoveredSession[]>;
-  verify(binding: BindingRecord): Promise<{ ok: boolean; onlineState: BindingRecord['onlineState']; reason?: string }>;
+  verify(
+    binding: BindingRecord,
+  ): Promise<{ ok: boolean; onlineState: BindingRecord['onlineState']; reason?: string }>;
   submit(input: SubmitDeliveryInput): Promise<SubmitDeliveryResult>;
-  reconcile(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null,nativeOutput?:boolean,customBinaryPath?:string|null,supplements?:string[]): Promise<ReconcileResult>;
-  cancel(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null): Promise<{ cancelled: boolean; detail: string }>;
+  reconcile(
+    binding: BindingRecord,
+    deliveryId: string,
+    nativeRequestId: string | null,
+    nativeOutput?: boolean,
+    customBinaryPath?: string | null,
+    supplements?: string[],
+  ): Promise<ReconcileResult>;
+  cancel(
+    binding: BindingRecord,
+    deliveryId: string,
+    nativeRequestId: string | null,
+  ): Promise<{ cancelled: boolean; detail: string }>;
 }

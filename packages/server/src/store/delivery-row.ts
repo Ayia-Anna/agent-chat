@@ -11,12 +11,18 @@ function reviewState(r: Record<string, unknown>): DeliveryRecord['review'] {
   if (r.review_outcome === 'adopt') return 'adopted';
   if (r.review_outcome === 'close') return 'closed';
   switch (r.state) {
-    case 'pending': case 'running': case 'accepted': case 'queued_not_woken':
+    case 'pending':
+    case 'running':
+    case 'accepted':
+    case 'queued_not_woken':
       return 'waiting';
-    case 'unknown_submit': case 'ambiguous': case 'failed': case 'candidate':
+    case 'unknown_submit':
+    case 'ambiguous':
+    case 'failed':
+    case 'candidate':
       return 'check';
     case 'cancelled':
-      if (r.candidate_text || r.error_text === 'topic_expired') return 'check';
+      if (r.candidate_text || r.reason_code === 'topic_expired') return 'check';
   }
 }
 
@@ -33,6 +39,7 @@ export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
     bindingId: String(r.binding_id),
     bindingEpoch: Number(r.binding_epoch),
     scheduleEpoch: Number(r.schedule_epoch),
+    reasonCode: (r.reason_code as DeliveryRecord['reasonCode']) ?? null,
     state: String(r.state) as DeliveryState,
     recipientRead: Boolean(r.recipient_read),
     review: reviewState(r),
@@ -40,7 +47,10 @@ export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
     nativeTurnId: (r.native_turn_id as string | null) ?? null,
     attemptCount: Number(r.attempt_count),
     candidateText: (r.candidate_text as string | null) ?? null,
-    errorText: r.state === 'published' && r.error_text!=='已补充' && r.error_text!=='已合并' ? null : ((r.error_text as string | null) ?? null),
+    errorText:
+      r.state === 'published' && r.reason_code !== 'supplemented' && r.reason_code !== 'merged'
+        ? null
+        : ((r.error_text as string | null) ?? null),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

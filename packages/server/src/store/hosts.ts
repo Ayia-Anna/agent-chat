@@ -1,3 +1,4 @@
+import { sessionBusySql } from '../repos/session-queue.ts';
 import type { RoomStore } from '../store.ts';
 import { type ProductId } from '@agent-chat/shared';
 import crypto from 'node:crypto';
@@ -28,8 +29,7 @@ export function readArtifact(
   requesterMemberId: string,
 ): { ok: boolean; content?: string; error?: string } {
   const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(artifactId) as
-    | Record<string, unknown>
-    | undefined;
+    Record<string, unknown> | undefined;
   if (!row) return { ok: false, error: '资源不存在' };
   if (row.expires_at && Date.now() > Date.parse(String(row.expires_at))) {
     return { ok: false, error: '资源已过期' };
@@ -65,8 +65,12 @@ export function acquireSessionLease(
       .prepare('SELECT holder_id, lease_epoch, expires_at FROM session_leases WHERE native_session_key = ?')
       .get(nativeSessionKey) as { holder_id: string; lease_epoch: number; expires_at: string } | undefined;
 
-    if (cur && cur.holder_id !== holderId && (Date.now() < Date.parse(cur.expires_at) ||
-        this.db.prepare('SELECT 1 FROM turn_jobs WHERE delivery_id=?').get(cur.holder_id))) {
+    if (
+      cur &&
+      cur.holder_id !== holderId &&
+      (Date.now() < Date.parse(cur.expires_at) ||
+        this.db.prepare('SELECT 1 FROM turn_jobs WHERE delivery_id=?').get(cur.holder_id))
+    ) {
       return { ok: false, leaseEpoch: Number(cur.lease_epoch) };
     }
     const nextEpoch = cur ? Number(cur.lease_epoch) + 1 : 1;
@@ -127,11 +131,14 @@ export function acknowledgeSidecar(
 ) {
   return this.transaction(() => {
     const d = this.getDelivery(id);
-    if (!d || !this.db.prepare('SELECT 1 FROM sidecar_claims WHERE delivery_id=? AND receipt=?').get(id, receipt))
+    if (
+      !d ||
+      !this.db.prepare('SELECT 1 FROM sidecar_claims WHERE delivery_id=? AND receipt=?').get(id, receipt)
+    )
       return false;
-    if (d.recipientRead && d.state==='accepted') return true;
-    if (d.state !== 'submitting' &&
-        !(d.state === 'unknown_submit' && d.errorText === 'recovered_after_crash_needs_reconcile')) return false;
+    if (d.recipientRead && d.state === 'accepted') return true;
+    if (d.state !== 'submitting' && !(d.state === 'unknown_submit' && d.reasonCode === 'crash_recovered'))
+      return false;
     this.updateDeliveryState(id, {
       state: ok ? 'accepted' : 'unknown_submit',
       errorText: ok ? null : 'Sidecar agentapi exit=' + (Number.isInteger(exitCode) ? exitCode : 'unknown'),
@@ -159,8 +166,9 @@ export function claimSidecar(this: RoomStore) {
           AND NOT EXISTS (SELECT 1 FROM sidecar_claims WHERE delivery_id=d.id)
           AND (EXISTS (SELECT 1 FROM delivery_supplements s JOIN deliveries p ON p.id=s.parent_id
             WHERE s.delivery_id=d.id AND p.binding_id=d.binding_id AND p.room_id=d.room_id AND p.state IN ('accepted','running'))
-            OR NOT EXISTS (SELECT 1 FROM deliveries other JOIN bindings ob ON ob.id=other.binding_id
-            WHERE other.state IN ('submitting','accepted','running','unknown_submit') AND ob.native_session_key=b.native_session_key AND other.id<>d.id))
+            OR NOT ` +
+          sessionBusySql('sidecar') +
+          `)
         ORDER BY d.created_at, d.rowid LIMIT 1`,
       )
       .get();

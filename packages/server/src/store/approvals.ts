@@ -1,6 +1,5 @@
 import type { RoomStore } from '../store.ts';
 import { type ApprovalRecord, type ProductId } from '@agent-chat/shared';
-import type { DatabaseSync } from 'node:sqlite';
 import { uid, nowIso } from './shared.ts';
 // ==================== Approvals ====================
 
@@ -38,19 +37,21 @@ export function createApproval(
       expiresAt,
       ts,
     );
-  const created = queryApprovals(this.db, undefined, id)[0]!;
+  const created = queryApprovals(this, undefined, id)[0]!;
   this.emitEvent(input.roomId, 'approval.created', { approval: created });
   return created;
 }
 
 export function listApprovals(this: RoomStore, status?: ApprovalRecord['status']): ApprovalRecord[] {
-  return queryApprovals(this.db, status);
+  return queryApprovals(this, status);
 }
 
-function queryApprovals(db: DatabaseSync, status?: ApprovalRecord['status'], id?: string): ApprovalRecord[] {
-  db.prepare(
-    "UPDATE approvals SET status='expired', resolved_at=? WHERE status='pending' AND expires_at<=?",
-  ).run(nowIso(), nowIso());
+function queryApprovals(store: RoomStore, status?: ApprovalRecord['status'], id?: string): ApprovalRecord[] {
+  const db = store.db;
+  const expired = db
+    .prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE status='pending' AND expires_at<=?")
+    .run(nowIso(), nowIso());
+  if (expired.changes) store.emitEvent(null, 'approval.expired', {});
   const where = id !== undefined ? 'WHERE a.id = ?' : status ? 'WHERE a.status = ?' : '';
   const rows = db
     .prepare(
@@ -96,12 +97,13 @@ export function resolveApproval(
 ): { ok: boolean; error?: string; approval?: ApprovalRecord } {
   const ts = nowIso();
   return this.transaction(() => {
-    const cur = queryApprovals(this.db, undefined, id)[0];
+    const cur = queryApprovals(this, undefined, id)[0];
     if (!cur) return { ok: false, error: '审批记录不存在' };
     if (cur.status === 'expired') return { ok: false, error: '审批已过期，请由成员重新发起' };
     if (cur.status !== 'pending') return { ok: false, error: '该审批已处理，不可重复操作' };
     if (Date.now() > Date.parse(cur.expiresAt)) {
       this.db.prepare("UPDATE approvals SET status = 'expired', resolved_at = ? WHERE id = ?").run(ts, id);
+      this.emitEvent(cur.roomId, 'approval.expired', {});
       return { ok: false, error: '审批已过期，请由成员重新发起' };
     }
     if (decision === 'allowed') {
@@ -125,7 +127,7 @@ export function resolveApproval(
         'UPDATE approvals SET status = ?, resolved_by = ?, resolved_at = ?, resolution_note = ? WHERE id = ?',
       )
       .run(decision, resolvedBy, ts, note ?? null, id);
-    const updated = queryApprovals(this.db, undefined, id)[0]!;
+    const updated = queryApprovals(this, undefined, id)[0]!;
     this.emitEvent(updated.roomId, 'approval.resolved', { approval: updated });
     return { ok: true, approval: updated };
   });

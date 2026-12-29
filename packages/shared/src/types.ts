@@ -11,12 +11,7 @@ export type ProductId =
 
 export type MemberOrigin = 'original' | 'imported_copy' | 'new_session';
 
-export type OnlineState =
-  | 'auto_reply'
-  | 'deliver_only'
-  | 'manual_collect'
-  | 'waiting_human'
-  | 'offline';
+export type OnlineState = 'auto_reply' | 'deliver_only' | 'manual_collect' | 'waiting_human' | 'offline';
 
 export type CapabilityLevel = 'verified' | 'unverified' | 'unsupported';
 
@@ -78,10 +73,10 @@ export interface RoomRecord {
 }
 
 export interface RoomMemberRecord {
-  model?:string;
-  effort?:string;
-  modelOverride?:string;
-  effortOverride?:string;
+  model?: string;
+  effort?: string;
+  modelOverride?: string;
+  effortOverride?: string;
   memberId: string;
   roomId: string;
   memberType: 'human' | 'agent';
@@ -93,12 +88,12 @@ export interface RoomMemberRecord {
   roleNote: string;
   origin: MemberOrigin | 'human';
   onlineState: OnlineState;
-  avatar?:string;
-  isManager?:boolean;
-  toolScope?:'reply'|'read'|'collaborate';
-  allowExports?:boolean;
-  allowNativeOutput?:boolean;
-  autoApprove?:string[];
+  avatar?: string;
+  isManager?: boolean;
+  toolScope?: 'reply' | 'read' | 'collaborate';
+  allowExports?: boolean;
+  allowNativeOutput?: boolean;
+  autoApprove?: string[];
   toolPermissionLabel: string;
   muted: boolean;
   paused: boolean;
@@ -115,12 +110,7 @@ export interface RoomMemberRecord {
   speechCount?: number;
 }
 
-export type DiscussionMode =
-  | 'mention'
-  | 'debate'
-  | 'independent'
-  | 'roundtable'
-  | 'post_only';
+export type DiscussionMode = 'mention' | 'debate' | 'independent' | 'roundtable' | 'post_only';
 
 export type DeliveryState =
   | 'recorded'
@@ -137,13 +127,28 @@ export type DeliveryState =
   | 'cancelled'
   | 'failed';
 
-export interface Attachment { path?:string;id:string; name:string; mime:string; size:number }
-export interface ModelOption { id:string; efforts:string[]; defaultEffort?:string }
-export interface MentionToken {start:number; label:string; memberId:string; automatic?:boolean}
+export interface Attachment {
+  path?: string;
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+export interface ModelOption {
+  id: string;
+  efforts: string[];
+  defaultEffort?: string;
+}
+export interface MentionToken {
+  start: number;
+  label: string;
+  memberId: string;
+  automatic?: boolean;
+}
 
 export interface MessageRecord {
-  mentions?:MentionToken[];
-  attachments?:Attachment[];
+  mentions?: MentionToken[];
+  attachments?: Attachment[];
   id: string;
   roomId: string;
   seq: number;
@@ -155,7 +160,7 @@ export interface MessageRecord {
   fromAvatarColor: string;
   fromSessionTail?: string;
   visibleTo: string[];
-  audience?:'all'|'named'|'self'|'restricted';
+  audience?: 'all' | 'named' | 'self' | 'restricted';
   responders: string[];
   replyToMessageId: string | null;
   replyToPreview?: {
@@ -172,7 +177,31 @@ export interface MessageRecord {
   deliveries?: DeliveryRecord[];
 }
 
+export type DeliveryReason =
+  | 'passed'
+  | 'owner_closed'
+  | 'owner_stopped'
+  | 'topic_expired'
+  | 'permission_revoked'
+  | 'member_left'
+  | 'guard_failed'
+  | 'crash_recovered'
+  | 'legacy_timeout'
+  | 'legacy_final_review'
+  | 'daemon_unavailable'
+  | 'queued'
+  | 'priority_queued'
+  | 'supplementing'
+  | 'supplemented'
+  | 'merged'
+  | 'pending_tool_review'
+  | 'unmatched_tool'
+  | 'late_reply'
+  | 'member_left_late'
+  | 'stale_binding';
+
 export interface DeliveryRecord {
+  reasonCode?: DeliveryReason | null;
   id: string;
   messageId: string;
   roomId: string;
@@ -254,7 +283,7 @@ export interface RoomEventRecord {
 }
 
 export function buildNativeSessionKey(parts: NativeSessionKeyParts): string {
-  const norm = (s:string)=>s.trim().replace(/%/g,'%25').replace(/\|/g,'%7C');
+  const norm = (s: string) => s.trim().replace(/%/g, '%25').replace(/\|/g, '%7C');
   return [
     norm(parts.product),
     norm(parts.storeLocator || 'local'),

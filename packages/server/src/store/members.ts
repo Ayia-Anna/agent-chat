@@ -183,7 +183,9 @@ export function listMembers(this: RoomStore, roomId: string, includeLeft = false
 }
 
 export function nativeTarget(this: RoomStore, messageId: string, memberId: string): boolean {
-  return !!this.db.prepare('SELECT 1 FROM native_targets WHERE message_id=? AND member_id=?').get(messageId, memberId);
+  return !!this.db
+    .prepare('SELECT 1 FROM native_targets WHERE message_id=? AND member_id=?')
+    .get(messageId, memberId);
 }
 
 export function updateMember(
@@ -208,8 +210,10 @@ export function updateMember(
   return this.transaction(() => {
     const cur = this.getMember(memberId);
     if (!cur || cur.roomId !== roomId || cur.leftAt) return null;
-    if (patch.allowNativeOutput !== undefined &&
-        (cur.allowNativeOutput === undefined || typeof patch.allowNativeOutput !== 'boolean'))
+    if (
+      patch.allowNativeOutput !== undefined &&
+      (cur.allowNativeOutput === undefined || typeof patch.allowNativeOutput !== 'boolean')
+    )
       throw new RangeError('该成员不支持原生生成文件和图片');
     if (patch.autoApprove !== undefined) {
       const allowed = ['worktree.write'];
@@ -289,11 +293,19 @@ export function updateMember(
           AND d.state IN ('pending','submitting','waiting_approval','queued_not_woken','running','accepted','unknown_submit','candidate','ambiguous')`,
         )
         .all(memberId, roomId);
-      this.db.prepare(`DELETE FROM native_targets WHERE member_id=? AND message_id IN (
+      this.db
+        .prepare(
+          `DELETE FROM native_targets WHERE member_id=? AND message_id IN (
         SELECT m.id FROM messages m JOIN round_members rm ON rm.round_id=m.round_id
-        WHERE rm.member_id=? AND rm.status='reserved')`).run(memberId,memberId);
+        WHERE rm.member_id=? AND rm.status='reserved')`,
+        )
+        .run(memberId, memberId);
       for (const row of revoked) {
-        this.updateDeliveryState(String(row.id), { state: 'cancelled', errorText: '原生产物权限已撤销' });
+        this.updateDeliveryState(String(row.id), {
+          state: 'cancelled',
+          reasonCode: 'permission_revoked',
+          errorText: '原生产物权限已撤销',
+        });
       }
     }
     this.emitEvent(roomId, 'member.updated', { member: updated });
@@ -326,7 +338,11 @@ export function removeMember(
       )
       .all(memberId);
     for (const d of cancelled)
-      this.updateDeliveryState(String(d.id), { state: 'cancelled', errorText: 'member_left_room' });
+      this.updateDeliveryState(String(d.id), {
+        state: 'cancelled',
+        reasonCode: 'member_left',
+        errorText: 'member_left_room',
+      });
     this.releaseUnsent(roomId, { memberId });
     // Deny pending approvals owned by removed member
     this.db
@@ -368,8 +384,11 @@ function mapMember(r: Record<string, unknown>): RoomMemberRecord {
     avatar: String(r.avatar),
     toolScope: r.tool_scope as RoomMemberRecord['toolScope'],
     allowExports: !!r.allow_exports,
-    allowNativeOutput: r.member_type === 'agent' && ['codex', 'opencode', 'antigravity', 'deepseek-harness', 'kimi-code'].includes(String(r.product))
-      ? !!r.allow_native_output : undefined,
+    allowNativeOutput:
+      r.member_type === 'agent' &&
+      ['codex', 'opencode', 'antigravity', 'deepseek-harness', 'kimi-code'].includes(String(r.product))
+        ? !!r.allow_native_output
+        : undefined,
     toolPermissionLabel: String(r.tool_permission_label),
     muted: Number(r.muted) === 1,
     paused: Number(r.paused) === 1,

@@ -9,6 +9,8 @@ build/
 .env
 .env.local
 *.log
+adapter-errors.jsonl
+adapter-errors.jsonl.1
 tmp/
 /AgentChat-del_*/
 .agent-chat-drops/

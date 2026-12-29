@@ -1,5 +1,7 @@
+import { parseChange, type Change } from './event-refresh';
 import type {
-  ApprovalRecord, ModelOption,
+  ApprovalRecord,
+  ModelOption,
   BindingRecord,
   ConnectorStatusRecord,
   DeliveryRecord,
@@ -18,21 +20,32 @@ export interface RoomWithMembers extends RoomRecord {
 }
 
 export interface RoleTemplate {
-  id:string; title:string; roleNote:string; product:ProductId; model?:string; effort?:string;
+  id: string;
+  title: string;
+  roleNote: string;
+  product: ProductId;
+  model?: string;
+  effort?: string;
 }
 export interface NewSessionProfile {
-  capabilities?:{ userNotification?:boolean;maxRoots:number|null;modelTiming:string;recovery:string;projectStrategy:string };
+  capabilities?: {
+    userNotification?: boolean;
+    maxRoots: number | null;
+    modelTiming: string;
+    recovery: string;
+    projectStrategy: string;
+  };
   options: (ModelOption & { label?: string })[];
   detail: string;
   prepare?: boolean;
   model?: string;
 }
 
-export type ProjectVersion = { projectId:string; revision:number };
+export type ProjectVersion = { projectId: string; revision: number };
 
 interface NewSessionRequest extends ProjectVersion {
-  confirmUserNotification?:boolean;
-  roleNote?:string;
+  confirmUserNotification?: boolean;
+  roleNote?: string;
   product: ProductId;
   title?: string;
   model?: string;
@@ -47,7 +60,9 @@ let cachedToken: string | null = null;
 let booting: Promise<string> | undefined;
 
 export function bootstrapSession(): Promise<string> {
-  return booting ??= loadToken().finally(() => { booting = undefined; });
+  return (booting ??= loadToken().finally(() => {
+    booting = undefined;
+  }));
 }
 
 async function loadToken(): Promise<string> {
@@ -73,73 +88,146 @@ export async function apiFetch<T>(url: string, init?: RequestInit, retryAuth = t
     if (cachedToken === token) cachedToken = null;
     return apiFetch<T>(url, init, false);
   }
-  const data = (res.status === 204 ? {} : await res.json().catch(error => {
-    if (res.ok || init?.signal?.aborted) throw error;
-    return {};
-  })) as T & { error?: string };
+  const data = (
+    res.status === 204
+      ? {}
+      : await res.json().catch((error) => {
+          if (res.ok || init?.signal?.aborted) throw error;
+          return {};
+        })
+  ) as T & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
   }
   return data;
 }
 
-export async function fileBlob(id:string,retry=true,resource:'files'|'avatars'='files'):Promise<Blob>{
-  const token=await bootstrapSession();
-  const res=await fetch('/v1/'+resource+'/'+id,{headers:{Authorization:'Bearer '+token}});
-  if(res.status===401 && retry){
-    if(cachedToken===token)cachedToken=null;
-    return fileBlob(id,false,resource);
+export async function fileBlob(
+  id: string,
+  retry = true,
+  resource: 'files' | 'avatars' = 'files',
+): Promise<Blob> {
+  const token = await bootstrapSession();
+  const res = await fetch('/v1/' + resource + '/' + id, { headers: { Authorization: 'Bearer ' + token } });
+  if (res.status === 401 && retry) {
+    if (cachedToken === token) cachedToken = null;
+    return fileBlob(id, false, resource);
   }
-  if(!res.ok)throw Error('附件读取失败');
+  if (!res.ok) throw Error('附件读取失败');
   return res.blob();
 }
 
 export const api = {
-  createProject:(name:string,mode:RoomRecord['mode'],folders:string[])=>apiFetch('/v1/projects',{method:'POST',body:JSON.stringify({name,mode,folders})}),
-  changeProject:(mode:RoomRecord['mode'],name:string,change:({newName:string}|{pinned:boolean}|{folders:string[]})&ProjectVersion)=>
-    apiFetch('/v1/projects',{method:'PATCH',body:JSON.stringify({mode,name,...change})}),
-  deleteProject:(mode:RoomRecord['mode'],name:string,version:ProjectVersion,deleteRoomIds?:string[])=>
-    apiFetch('/v1/projects',{method:'DELETE',body:JSON.stringify({mode,name,...version,deleteRoomIds})}),
-  changeRoom:(mode:RoomRecord['mode'],id:string,change:{name:string}|{pinned:boolean}|{projectName:string}|null)=>
-    apiFetch('/v1/rooms/'+encodeURIComponent(id),{method:change?'PATCH':'DELETE',body:JSON.stringify({mode,...change})}),
-  profile:(member:RoomMemberRecord,change?:object)=>apiFetch<{
-    kind:'demo'|'readonly'|'codex'|'opencode'|'antigravity';options:ModelOption[];member:RoomMemberRecord
-  }>('/v1/rooms/'+member.roomId+'/members/'+member.memberId+'/model',change?{method:'PATCH',body:JSON.stringify(change)}:undefined),
+  createProject: (name: string, mode: RoomRecord['mode'], folders: string[]) =>
+    apiFetch('/v1/projects', { method: 'POST', body: JSON.stringify({ name, mode, folders }) }),
+  changeProject: (
+    mode: RoomRecord['mode'],
+    name: string,
+    change: ({ newName: string } | { pinned: boolean } | { folders: string[] }) & ProjectVersion,
+  ) => apiFetch('/v1/projects', { method: 'PATCH', body: JSON.stringify({ mode, name, ...change }) }),
+  deleteProject: (
+    mode: RoomRecord['mode'],
+    name: string,
+    version: ProjectVersion,
+    deleteRoomIds?: string[],
+  ) =>
+    apiFetch('/v1/projects', {
+      method: 'DELETE',
+      body: JSON.stringify({ mode, name, ...version, deleteRoomIds }),
+    }),
+  changeRoom: (
+    mode: RoomRecord['mode'],
+    id: string,
+    change: { name: string } | { pinned: boolean } | { projectName: string } | null,
+  ) =>
+    apiFetch('/v1/rooms/' + encodeURIComponent(id), {
+      method: change ? 'PATCH' : 'DELETE',
+      body: JSON.stringify({ mode, ...change }),
+    }),
+  profile: (member: RoomMemberRecord, change?: object) =>
+    apiFetch<{
+      kind: 'demo' | 'readonly' | 'codex' | 'opencode' | 'antigravity';
+      options: ModelOption[];
+      member: RoomMemberRecord;
+    }>(
+      '/v1/rooms/' + member.roomId + '/members/' + member.memberId + '/model',
+      change ? { method: 'PATCH', body: JSON.stringify(change) } : undefined,
+    ),
   copyRoom: (room: RoomWithMembers, format: 'directory' | 'markdown') =>
-    apiFetch<{text:string}>('/v1/rooms/'+encodeURIComponent(room.id)+'/copy?mode='+room.mode+'&format='+format),
-  listRooms: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ rooms: RoomWithMembers[];projects:string[];pinnedProjects:string[];projectVersions:Record<string,ProjectVersion>;projectFolders:Record<string,string[]> }>(`/v1/rooms?mode=${mode}`,{signal}),
-  createRoom: (body: { roles?:string[]; confirmUserNotification?:boolean; version?:ProjectVersion; name: string; projectName: string; mode: 'demo' | 'live'; bindingIds: string[]; exclusive?:boolean; isolateHosts?:boolean; budgetTotal?: number }) =>
-    apiFetch<{ room: RoomWithMembers; seats:{title:string;error?:string}[] }>('/v1/rooms', { method: 'POST', body: JSON.stringify(body) }),
-  openCodeAccess: (method = 'GET', body?: object) => apiFetch<{endpoint:string; configured:boolean}>(
-    '/v1/opencode/access',{method, body:body && JSON.stringify(body)}),
-  reviewDelivery: ({roomId,id,state,updatedAt}: DeliveryRecord, action:'close'|'adopt') =>
-    apiFetch<{ok:boolean}>(`/v1/rooms/${roomId}/deliveries/${id}/review`,
-      {method:'POST',body:JSON.stringify({action,state,updatedAt})}),
+    apiFetch<{ text: string }>(
+      '/v1/rooms/' + encodeURIComponent(room.id) + '/copy?mode=' + room.mode + '&format=' + format,
+    ),
+  listRooms: (mode: 'demo' | 'live', signal?: AbortSignal) =>
+    apiFetch<{
+      rooms: RoomWithMembers[];
+      projects: string[];
+      pinnedProjects: string[];
+      projectVersions: Record<string, ProjectVersion>;
+      projectFolders: Record<string, string[]>;
+    }>(`/v1/rooms?mode=${mode}`, { signal }),
+  createRoom: (body: {
+    roles?: string[];
+    confirmUserNotification?: boolean;
+    version?: ProjectVersion;
+    name: string;
+    projectName: string;
+    mode: 'demo' | 'live';
+    bindingIds: string[];
+    exclusive?: boolean;
+    isolateHosts?: boolean;
+    budgetTotal?: number;
+  }) =>
+    apiFetch<{ room: RoomWithMembers; seats: { title: string; error?: string }[] }>('/v1/rooms', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  openCodeAccess: (method = 'GET', body?: object) =>
+    apiFetch<{ endpoint: string; configured: boolean }>('/v1/opencode/access', {
+      method,
+      body: body && JSON.stringify(body),
+    }),
+  reviewDelivery: ({ roomId, id, state, updatedAt }: DeliveryRecord, action: 'close' | 'adopt') =>
+    apiFetch<{ ok: boolean }>(`/v1/rooms/${roomId}/deliveries/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ action, state, updatedAt }),
+    }),
   retryNotice: (id: string, attemptCount: number) =>
-    apiFetch<{ok:boolean}>(`/v1/deliveries/${id}/retry-notice`,
-      {method:'POST',body:JSON.stringify({attemptCount,confirmed:true})},false),
-  getRoomMessages: (roomId: string, query = '',signal?:AbortSignal) =>
-    apiFetch<{ room: RoomRecord; members: RoomMemberRecord[]; messages: MessageRecord[]; latestSeq:number;
-      deliveryUpdates:Record<string,MessageRecord['deliveries']> }>(`/v1/rooms/${roomId}/messages${query}`,{signal}),
+    apiFetch<{ ok: boolean }>(
+      `/v1/deliveries/${id}/retry-notice`,
+      { method: 'POST', body: JSON.stringify({ attemptCount, confirmed: true }) },
+      false,
+    ),
+  getRoomMessages: (roomId: string, query = '', signal?: AbortSignal) =>
+    apiFetch<{
+      room: RoomRecord;
+      members: RoomMemberRecord[];
+      messages: MessageRecord[];
+      latestSeq: number;
+      deliveryUpdates: Record<string, MessageRecord['deliveries']>;
+    }>(`/v1/rooms/${roomId}/messages${query}`, { signal }),
   sendMessage: (
     roomId: string,
     body: {
       text: string;
       mode: DiscussionMode;
-      deliveryMode?: 'steer'|'queue';
+      deliveryMode?: 'steer' | 'queue';
       responderMemberIds: string[];
-      visibleToMemberIds?:string[];
+      visibleToMemberIds?: string[];
       replyToMessageId?: string | null;
       idempotencyKey: string;
-      inlineFiles?:boolean;
-      attachments?:{name:string;data:string}[];
-      inline?:boolean;mentions?:import('@agent-chat/shared').MentionToken[];
+      inlineFiles?: boolean;
+      attachments?: { name: string; data: string }[];
+      inline?: boolean;
+      mentions?: import('@agent-chat/shared').MentionToken[];
     },
   ) =>
-    apiFetch<{ ok: boolean; message?: MessageRecord; error?: string; shortfall?: number; warnings?: string[] }>(
-      `/v1/rooms/${roomId}/messages`,
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
+    apiFetch<{
+      ok: boolean;
+      message?: MessageRecord;
+      error?: string;
+      shortfall?: number;
+      warnings?: string[];
+    }>(`/v1/rooms/${roomId}/messages`, { method: 'POST', body: JSON.stringify(body) }),
   pauseRoom: (roomId: string) => apiFetch(`/v1/rooms/${roomId}/pause`, { method: 'POST' }),
   resumeRoom: (roomId: string) => apiFetch(`/v1/rooms/${roomId}/resume`, { method: 'POST' }),
   stopRoom: (roomId: string) =>
@@ -159,28 +247,49 @@ export const api = {
       { signal },
     ),
   prepareSessionMember: (roomId: string, body: NewSessionRequest) =>
-    apiFetch<NewSessionProfile>(
-      `/v1/rooms/${encodeURIComponent(roomId)}/new-session`,
-      { method: 'POST', body: JSON.stringify({ ...body, prepare: true }) },
+    apiFetch<NewSessionProfile>(`/v1/rooms/${encodeURIComponent(roomId)}/new-session`, {
+      method: 'POST',
+      body: JSON.stringify({ ...body, prepare: true }),
+    }),
+  createSessionMember: (roomId: string, body: NewSessionRequest) =>
+    apiFetch<{ member: RoomMemberRecord }>(`/v1/rooms/${encodeURIComponent(roomId)}/new-session`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sessionRules: (seat: RoomMemberRecord, blocked?: boolean) =>
+    apiFetch<{ blocked: boolean; external: boolean }>(
+      '/v1/rooms/' + seat.roomId + '/members/' + seat.memberId + '/opencode-rules',
+      blocked === undefined
+        ? undefined
+        : { method: 'PATCH', body: JSON.stringify({ blocked, confirmed: true }) },
     ),
-  createSessionMember: (roomId: string, body: NewSessionRequest) => apiFetch<{ member: RoomMemberRecord }>(
-    `/v1/rooms/${encodeURIComponent(roomId)}/new-session`,
-    { method: 'POST', body: JSON.stringify(body) },
-  ),
-  sessionRules:(seat:RoomMemberRecord,blocked?:boolean)=>apiFetch<{blocked:boolean;external:boolean}>(
-    '/v1/rooms/'+seat.roomId+'/members/'+seat.memberId+'/opencode-rules',
-    blocked===undefined?undefined:{method:'PATCH',body:JSON.stringify({blocked,confirmed:true})}),
-  updateMember: (roomId: string, memberId: string, patch: { displayName?: string; paused?: boolean; muted?: boolean;avatar?:string;toolScope?:string;isManager?:boolean;allowExports?:boolean;allowNativeOutput?:boolean;autoApprove?:string[] }) =>
-    apiFetch(`/v1/rooms/${roomId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  updateMember: (
+    roomId: string,
+    memberId: string,
+    patch: {
+      displayName?: string;
+      paused?: boolean;
+      muted?: boolean;
+      avatar?: string;
+      toolScope?: string;
+      isManager?: boolean;
+      allowExports?: boolean;
+      allowNativeOutput?: boolean;
+      autoApprove?: string[];
+    },
+  ) => apiFetch(`/v1/rooms/${roomId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   removeMember: (roomId: string, memberId: string) =>
-    apiFetch<{ ok: boolean; cancelledDeliveries: number }>(
-      `/v1/rooms/${roomId}/members/${memberId}`,
-      { method: 'DELETE' },
-    ),
-  stopWorkspace:(mode:'live'|'demo')=>apiFetch<{stopped:number;externalWarnings:string[]}>('/v1/desktop',{
-    method:'POST',body:JSON.stringify({mode,confirmed:true,action:'stop'})}),
-  revokeBinding:(id:string)=>apiFetch('/v1/bindings/'+encodeURIComponent(id),{method:'DELETE'}),
-  listCandidates: (mode: 'demo' | 'live') => apiFetch<{ bindings: BindingRecord[] }>(`/v1/candidates?mode=${mode}`),
+    apiFetch<{ ok: boolean; cancelledDeliveries: number }>(`/v1/rooms/${roomId}/members/${memberId}`, {
+      method: 'DELETE',
+    }),
+  stopWorkspace: (mode: 'live' | 'demo') =>
+    apiFetch<{ stopped: number; externalWarnings: string[] }>('/v1/desktop', {
+      method: 'POST',
+      body: JSON.stringify({ mode, confirmed: true, action: 'stop' }),
+    }),
+  revokeBinding: (id: string) => apiFetch('/v1/bindings/' + encodeURIComponent(id), { method: 'DELETE' }),
+  listCandidates: (mode: 'demo' | 'live') =>
+    apiFetch<{ bindings: BindingRecord[] }>(`/v1/candidates?mode=${mode}`),
   discoverCandidates: (product: ProductId, projectPath?: string) =>
     apiFetch<{ discovered: number; bindings: BindingRecord[] }>('/v1/candidates/discover', {
       method: 'POST',
@@ -192,7 +301,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ product, projectPath }),
     }),
-  claimPairing: (code: string, body: { product: ProductId; nativeSessionId: string; nativeTitle: string; projectPath: string }) =>
+  claimPairing: (
+    code: string,
+    body: { product: ProductId; nativeSessionId: string; nativeTitle: string; projectPath: string },
+  ) =>
     apiFetch<{ ok: boolean; pairing: PairingRecord }>(`/v1/pairings/${encodeURIComponent(code)}/claim`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -201,21 +313,29 @@ export const api = {
     apiFetch<{ ok: boolean; binding: BindingRecord }>(`/v1/pairings/${encodeURIComponent(code)}/confirm`, {
       method: 'POST',
     }),
-  listApprovals: (mode: 'demo' | 'live', signal?:AbortSignal) => apiFetch<{ approvals: ApprovalRecord[] }>(`/v1/approvals?mode=${mode}`,{signal}),
+  listApprovals: (mode: 'demo' | 'live', signal?: AbortSignal) =>
+    apiFetch<{ approvals: ApprovalRecord[] }>(`/v1/approvals?mode=${mode}`, { signal }),
   resolveApproval: (id: string, decision: 'allowed' | 'denied', note?: string) =>
     apiFetch(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
   listConnectors: (mode: 'demo' | 'live') =>
     apiFetch<{ connectors: ConnectorStatusRecord[] }>(`/v1/connectors?mode=${mode}`),
   updateConnector: (product: ProductId, enabled: boolean, mode: 'demo' | 'live') =>
-    apiFetch(`/v1/connectors/${product}?mode=${mode}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
-  exportSanitized: (mode: 'demo' | 'live') => apiFetch<Record<string, unknown>>(`/v1/export/sanitized?mode=${mode}`),
+    apiFetch(`/v1/connectors/${product}?mode=${mode}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  exportSanitized: (mode: 'demo' | 'live') =>
+    apiFetch<Record<string, unknown>>(`/v1/export/sanitized?mode=${mode}`),
   resetDemo: () => apiFetch('/v1/demo/reset', { method: 'POST' }),
 };
 
 /**
  * Authenticated Fetch SSE subscription (Section 11: never leaks Bearer token in URL!).
  */
-export function subscribeRoomEvents(onEvent: () => void, onConnection?: (connected:boolean)=>void): () => void {
+export function subscribeRoomEvents(
+  onEvent: (changes: Change[] | null) => void,
+  onConnection?: (connected: boolean) => void,
+): () => void {
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -223,19 +343,30 @@ export function subscribeRoomEvents(onEvent: () => void, onConnection?: (connect
   let delay = 500;
   // This stream invalidates snapshots. Re-read once on every connection rather
   // than replaying the entire event log on each mount.
-  const invalidate = () => {
-    if (!signal.aborted) refresh ??= setTimeout(() => { refresh = undefined; onEvent(); }, 75);
+  const pending = new Map<string, Change>();
+  let reset = false;
+  const invalidate = (change: Change | null) => {
+    if (signal.aborted) return;
+    if (!change) reset = true;
+    else if (!reset) pending.set(change.eventType + '/' + change.roomId, change);
+    refresh ??= setTimeout(() => {
+      refresh = undefined;
+      onEvent(reset ? null : [...pending.values()]);
+      pending.clear();
+      reset = false;
+    }, 75);
   };
   async function connect() {
     try {
       const token = await bootstrapSession();
       const res = await fetch('/v1/rooms/all/events?after=latest', {
-        headers: { Authorization: `Bearer ${token}` }, signal,
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
       });
       if (res.status === 401 && cachedToken === token) cachedToken = null;
       if (!res.ok || !res.body) return;
-      if(!signal.aborted)onConnection?.(true);
-      invalidate();
+      if (!signal.aborted) onConnection?.(true);
+      invalidate(null);
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = '';
       while (!signal.aborted) {
@@ -244,7 +375,7 @@ export function subscribeRoomEvents(onEvent: () => void, onConnection?: (connect
         delay = 500;
         const frames = (buffer + value).split('\n\n');
         buffer = frames.pop() ?? '';
-        if (frames.some(f => f.includes('event:'))) invalidate();
+        for (const frame of frames) if (/^event:/m.test(frame)) invalidate(parseChange(frame));
       }
     } catch {
       // Service restart or component unmount.
@@ -257,5 +388,9 @@ export function subscribeRoomEvents(onEvent: () => void, onConnection?: (connect
     }
   }
   void connect();
-  return () => { controller.abort(); clearTimeout(timer); clearTimeout(refresh); };
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+    clearTimeout(refresh);
+  };
 }

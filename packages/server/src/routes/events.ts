@@ -32,9 +32,27 @@ export async function eventsRoute({
     streams.add(res);
     const scope = roomId === 'all' ? null : roomId;
     let blocked = false;
+    const bounds = store.db.prepare(
+      'SELECT (SELECT MIN(seq) FROM events) AS oldest, (SELECT MAX(seq) FROM events) AS newest',
+    );
     const pump = () => {
       if (blocked || res.destroyed || res.writableEnded) return;
-      const batch = store.listEvents(scope, cursor, 100);
+      let batch = store.listEvents(scope, cursor, 100);
+      // Read the bounds after the page: a worker may trim the log concurrently.
+      // A missing prefix, stale Last-Event-ID or restored database needs a
+      // fresh snapshot. Do not present the retained tail as a complete replay.
+      const { oldest, newest } = bounds.get()!;
+      if (cursor < Number(oldest) - 1 || cursor > Number(newest)) {
+        batch = [
+          {
+            seq: Number(newest),
+            roomId: null,
+            eventType: 'stream.reset',
+            payload: {},
+            createdAt: new Date().toISOString(),
+          },
+        ];
+      }
       for (const ev of batch) {
         cursor = ev.seq;
         if (!res.write(`id: ${ev.seq}\nevent: ${ev.eventType}\ndata: ${JSON.stringify(ev)}\n\n`)) {

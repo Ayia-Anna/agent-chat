@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 const child = spawn(process.argv[2], ['app-server', '--stdio'], {
   windowsHide: true,
-  stdio: ['pipe', 'pipe', 'ignore'],
+  stdio: ['pipe', 'pipe', 'pipe'],
 });
 let orphan = false,
   closing = false,
@@ -51,7 +51,14 @@ process.stdin.on('error', disconnect);
 process.stdout.on('error', disconnect);
 child.stdin.on('error', () => {});
 child.on('error', () => process.exit(1));
-child.once('close', () => process.exit());
+// Forward diagnostics only while the parent is listening. Continue draining
+// stderr after disconnect so a live read-only job cannot fail on a closed pipe.
+process.stderr.on('error', () => {});
+child.stderr.on('error', () => {});
+child.stderr.on('data', (chunk) => {
+  if (!orphan && process.stderr.writable) process.stderr.write(chunk);
+});
+child.once('close', (code) => process.exit(code ?? 1));
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
   if (orphan) return;
   const msg = parse(line);

@@ -14,11 +14,8 @@ export function getDelivery(
   this: RoomStore,
   deliveryId: string,
 ): (DeliveryRecord & { envelopeText: string | null }) | null {
-  const row = this.db
-    .prepare(
-      `${deliverySelect} WHERE d.id = ?`,
-    )
-    .get(deliveryId) as Record<string, unknown> | undefined;
+  const row = this.db.prepare(`${deliverySelect} WHERE d.id = ?`).get(deliveryId) as
+    Record<string, unknown> | undefined;
   if (!row) return null;
   return {
     ...mapDelivery(row),
@@ -49,15 +46,37 @@ export function releaseUnsent(
       filter.topicId ?? null,
       filter.topicId ?? null,
     );
-  if (result.changes)
-    this.refundBudget(roomId,Number(result.changes));
+  if (result.changes) this.refundBudget(roomId, Number(result.changes));
 }
+
+// Responses and recovery can skip intermediate notifications. Terminal rows
+// are immutable, except for deliberately retaining a late candidate for review.
+const replies: DeliveryState[] = ['candidate', 'published', 'ambiguous', 'failed', 'cancelled'];
+const inFlight: DeliveryState[] = [...replies, 'accepted', 'running', 'unknown_submit', 'queued_not_woken'];
+const transitions: Record<DeliveryState, DeliveryState[]> = {
+  recorded: ['pending', 'cancelled', 'failed'],
+  pending: ['submitting', 'waiting_approval', ...inFlight],
+  waiting_approval: ['pending', 'cancelled', 'failed'],
+  submitting: ['pending', ...inFlight],
+  queued_not_woken: ['pending', 'submitting', ...inFlight],
+  accepted: inFlight,
+  running: inFlight,
+  unknown_submit: inFlight,
+  ambiguous: [...replies, 'unknown_submit'],
+  candidate: replies,
+  failed: [],
+  cancelled: [],
+  published: [],
+};
 
 export function updateDeliveryState(
   this: RoomStore,
   deliveryId: string,
   patch: {
     state: DeliveryState;
+    reasonCode?: DeliveryRecord['reasonCode'];
+    resetUnsent?: boolean;
+    refundRejected?: boolean;
     nativeRequestId?: string | null;
     nativeTurnId?: string | null;
     candidateText?: string | null;
@@ -69,13 +88,31 @@ export function updateDeliveryState(
   return this.transaction(() => {
     const cur = this.getDelivery(deliveryId);
     if (!cur) return null;
-    if (['published', 'cancelled', 'failed'].includes(cur.state)) return cur;
-    const attempt = cur.attemptCount + (patch.incrementAttempt ? 1 : 0);
+    if (!transitions[cur.state].length) return cur;
+    if (cur.state !== patch.state && !transitions[cur.state].includes(patch.state))
+      throw new RangeError(`无效投递状态变更 ` + cur.state + ' → ' + patch.state);
+    if (patch.resetUnsent) {
+      if (
+        cur.state !== 'submitting' ||
+        cur.nativeTurnId ||
+        cur.attemptCount !== 1 ||
+        !['pending', 'queued_not_woken'].includes(patch.state)
+      )
+        throw new RangeError('不能重置已投递的请求');
+      this.db
+        .prepare(
+          "UPDATE round_members SET status='reserved' WHERE round_id=? AND member_id=? AND status='attempted'",
+        )
+        .run(cur.roundId, cur.targetMemberId);
+    }
+    const attempt = patch.resetUnsent ? 0 : cur.attemptCount + (patch.incrementAttempt ? 1 : 0);
+    const same = patch.state === cur.state;
+    const reason = patch.reasonCode === undefined ? (same ? cur.reasonCode : null) : patch.reasonCode;
     this.db
       .prepare(
         `UPDATE deliveries
            SET state = ?, native_request_id = ?, native_turn_id = ?, attempt_count = ?,
-               candidate_text = ?, error_text = ?, updated_at = ?
+               candidate_text = ?, error_text = ?, reason_code=?, updated_at = ?
            WHERE id = ?`,
       )
       .run(
@@ -84,10 +121,33 @@ export function updateDeliveryState(
         patch.nativeTurnId !== undefined ? patch.nativeTurnId : cur.nativeTurnId,
         attempt,
         patch.candidateText !== undefined ? patch.candidateText : cur.candidateText,
-        patch.errorText !== undefined ? patch.errorText : cur.errorText,
+        patch.errorText !== undefined ? patch.errorText : same ? cur.errorText : null,
+        reason ?? null,
         ts,
         deliveryId,
       );
+    if (patch.state === 'cancelled' && reason !== 'owner_closed') {
+      this.db
+        .prepare(
+          `UPDATE turn_jobs SET cancel_requested_at=COALESCE(cancel_requested_at,?)
+        WHERE delivery_id=? AND response IS NULL`,
+        )
+        .run(ts, deliveryId);
+    }
+    if (
+      (patch.state === 'published' && (reason === 'merged' || reason === 'supplemented')) ||
+      (patch.refundRejected && patch.state === 'failed' && cur.state === 'submitting')
+    ) {
+      if (
+        this.db
+          .prepare(
+            `UPDATE round_members SET status='released'
+        WHERE round_id=? AND member_id=? AND status IN ('reserved','attempted')`,
+          )
+          .run(cur.roundId, cur.targetMemberId).changes
+      )
+        this.refundBudget(cur.roomId);
+    }
     // First local Sidecar enqueue does not imply a host call. Once claimed or
     // manually read, cancellation cannot prove that the model did not run.
     if (
@@ -109,8 +169,7 @@ export function updateDeliveryState(
           WHERE round_id=? AND member_id=? AND status='attempted'`,
         )
         .run(cur.roundId, cur.targetMemberId);
-      if (credited.changes)
-        this.refundBudget(cur.roomId);
+      if (credited.changes) this.refundBudget(cur.roomId);
     }
     if (patch.state === 'cancelled' && !attempt)
       this.releaseUnsent(cur.roomId, { memberId: cur.targetMemberId, roundId: cur.roundId });
@@ -163,34 +222,41 @@ export function publishDeliveryReply(
       text = (text === '[附件]' ? '' : text) + '[本群已禁用附件回传]';
     if (!text.trim() && (files.length || filePaths?.length)) text = '[附件]';
     if (controls?.pass) text = '<ac-pass/>';
-    if (!text.trim() || del.state === 'failed') return { ok: false, error: '无效的投递回复' };
+    if (!text.trim() || del.state === 'failed' || del.state === 'published')
+      return { ok: false, error: '无效的投递回复' };
     if (del.state === 'waiting_approval') return { ok: false, error: '尚未批准' };
     if (del.state === 'cancelled') {
-      if ((del.errorText === 'stopped_by_user' || del.errorText === 'topic_expired') && !del.candidateText && del.review !== 'closed') {
-        this.db.prepare('UPDATE deliveries SET candidate_text=?,updated_at=? WHERE id=?').run(text,ts,deliveryId);
-        this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      if (
+        (del.reasonCode === 'owner_stopped' || del.reasonCode === 'topic_expired') &&
+        !del.candidateText &&
+        del.review !== 'closed'
+      ) {
+        this.db
+          .prepare('UPDATE deliveries SET candidate_text=?,updated_at=? WHERE id=?')
+          .run(text, ts, deliveryId);
+        this.emitEvent(del.roomId, 'delivery.updated', { delivery: this.getDelivery(deliveryId)! });
       }
       return { ok: false, error: '投递已取消，迟到回复不会自动发布' };
     }
 
     const room = this.getRoom(del.roomId);
     if (!room || room.status === 'stopped') {
-      this.db
-        .prepare(
-          "UPDATE deliveries SET state = 'ambiguous', candidate_text = ?, error_text = 'room_stopped_late_reply', updated_at = ? WHERE id = ?",
-        )
-        .run(text, ts, deliveryId);
-      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      this.updateDeliveryState(deliveryId, {
+        state: 'ambiguous',
+        reasonCode: 'late_reply',
+        candidateText: text,
+        errorText: 'room_stopped_late_reply',
+      });
       return { ok: false, error: '房间已停止，请点击原消息下的成员状态核对迟到回复' };
     }
 
     if (!member || member.leftAt) {
-      this.db
-        .prepare(
-          "UPDATE deliveries SET state = 'cancelled', candidate_text = ?, error_text = 'member_left_late_reply', updated_at = ? WHERE id = ?",
-        )
-        .run(text, ts, deliveryId);
-      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      this.updateDeliveryState(deliveryId, {
+        state: 'cancelled',
+        reasonCode: 'member_left_late',
+        candidateText: text,
+        errorText: 'member_left_late_reply',
+      });
       return { ok: false, error: '该成员已离群，迟到回复不可转交给其他成员' };
     }
 
@@ -204,12 +270,12 @@ export function publishDeliveryReply(
     }
     const binding = this.getBinding(del.bindingId);
     if (!binding || binding.status !== 'active' || binding.bindingEpoch !== del.bindingEpoch) {
-      this.db
-        .prepare(
-          "UPDATE deliveries SET state = 'cancelled', candidate_text = ?, error_text = 'stale_binding_epoch', updated_at = ? WHERE id = ?",
-        )
-        .run(text, ts, deliveryId);
-      this.emitEvent(del.roomId, 'delivery.updated', {delivery:this.getDelivery(deliveryId)!});
+      this.updateDeliveryState(deliveryId, {
+        state: 'cancelled',
+        reasonCode: 'stale_binding',
+        candidateText: text,
+        errorText: 'stale_binding_epoch',
+      });
       return { ok: false, error: '绑定代次已失效，拒绝旧代次响应' };
     }
 
@@ -224,6 +290,7 @@ export function publishDeliveryReply(
       this.updateDeliveryState(deliveryId, {
         state: 'ambiguous',
         candidateText: text,
+        reasonCode: 'topic_expired',
         errorText: 'topic_expired',
       });
       return { ok: false, error: '已超时，等待人工核对' };
@@ -241,14 +308,24 @@ export function publishDeliveryReply(
         return { ok: false, error: '引用超出本轮可见范围' };
       }
     }
-    const project = exportAllowed && member.allowNativeOutput && !binding.isDemo &&
-      this.nativeTarget(del.messageId, member.memberId) ? binding : undefined;
+    const project =
+      exportAllowed &&
+      member.allowNativeOutput &&
+      !binding.isDemo &&
+      this.nativeTarget(del.messageId, member.memberId)
+        ? binding
+        : undefined;
     ({ text, files } = projectReply(this.db, project, text, files, filePaths));
-    const inline=this.inlineRound(del.roundId);
+    const inline = this.inlineRound(del.roundId);
     if (controls && !inline) return { ok: false, error: '当前投递不支持结构化群聊控制' };
     if (controls?.pass && files.length) return { ok: false, error: '有附件时不能跳过' };
     if (inline && (controls ? controls.pass : text.trim() === '<ac-pass/>') && !files.length) {
-      this.updateDeliveryState(del.id, { state: 'cancelled', errorText: '选择不发言', candidateText: null });
+      this.updateDeliveryState(del.id, {
+        state: 'cancelled',
+        reasonCode: 'passed',
+        errorText: '选择不发言',
+        candidateText: null,
+      });
       return { ok: true };
     }
     // A directive is valid only on the assigned manager's answer to the owner's own message.
@@ -339,12 +416,6 @@ export function publishDeliveryReply(
         ts,
       );
 
-    this.db
-      .prepare(
-        "UPDATE deliveries SET state = 'published', candidate_text = ?, error_text = NULL, updated_at = ? WHERE id = ?",
-      )
-      .run(text, ts, deliveryId);
-
     if (inline) {
       const tokens = parseMentions(text, this.listMembers(del.roomId, false));
       if (autoAuthor && tokens[0]?.start === 0) tokens[0].automatic = true;
@@ -352,8 +423,12 @@ export function publishDeliveryReply(
     }
     attach(this.db, msgId, files);
     const message = this.getMessage(msgId)!;
-    this.emitEvent(del.roomId, 'message.created', { message, delegation });
-    this.emitEvent(del.roomId, 'delivery.updated', { delivery: this.getDelivery(deliveryId)! });
+    this.emitEvent(del.roomId, 'message.created', {
+      message,
+      delegation,
+      historyOnly: del.reasonCode === 'legacy_final_review',
+    });
+    this.updateDeliveryState(deliveryId, { state: 'published', candidateText: text, errorText: null });
     return { ok: true, message };
   });
 }

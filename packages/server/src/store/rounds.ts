@@ -19,9 +19,12 @@ export function savePolicy(this: RoomStore, id: string, policy: ChatPolicy) {
 }
 export function refundBudget(this: RoomStore, id: string, count = 1) {
   if (!Number.isSafeInteger(count) || count < 0) throw new RangeError('无效的退回额度');
-  this.db
-    .prepare('UPDATE rooms SET budget_remaining=min(budget_total,budget_remaining+?) WHERE id=?')
+  const result = this.db
+    .prepare(
+      'UPDATE rooms SET budget_remaining=min(budget_total,budget_remaining+?) WHERE id=? AND budget_remaining<budget_total',
+    )
     .run(count, id);
+  if (count && result.changes) this.emitEvent(id, 'room.updated', { room: this.getRoom(id) });
 }
 export function revokeHosting(this: RoomStore, memberId: string, standingOnly = false) {
   const rows = this.db

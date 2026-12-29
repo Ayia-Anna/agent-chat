@@ -1,6 +1,6 @@
 {
   "name": "agent-chat",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "private": true,
   "description": "Agent Chat — 跨 AI 编程工具的本地对话协作与多会话群聊平台",
   "type": "module",
@@ -17,6 +17,9 @@
     "probe:m0": "node packages/probes/m0-probe.mjs",
     "mcp": "node packages/server/src/cli.ts mcp",
     "test": "node --import ./tests/isolated-env.mjs --test tests/*.test.ts",
+    "lint": "eslint apps/web/src packages plugins tests scripts --max-warnings 0",
+    "format": "prettier --write \"apps/web/src/**/*.{ts,tsx}\" \"packages/*/src/**/*.{ts,tsx,mjs}\" \"plugins/**/*.{ts,js,mjs}\" \"scripts/*.mjs\" \"tests/*.{ts,mjs}\"",
+    "check:staged": "node scripts/check-staged.mjs",
     "typecheck": "tsc -p tsconfig.base.json --noEmit && tsc -p apps/web --noEmit",
     "test:headless": "python -X utf8 tests/headless.py"
   },
@@ -24,6 +27,9 @@
     "node": ">=22.18.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12"
+    "@types/node": "^26.6.12",
+    "@typescript-eslint/parser": "^8.79.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3"
   }
 }
