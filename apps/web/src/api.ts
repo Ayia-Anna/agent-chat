@@ -188,7 +188,7 @@ export const api = {
       method,
       body: body && JSON.stringify(body),
     }),
-  reviewDelivery: ({ roomId, id, state, updatedAt }: DeliveryRecord, action: 'close' | 'adopt') =>
+  reviewDelivery: ({ roomId, id, state, updatedAt }: DeliveryRecord, action: 'close' | 'adopt' | 'release') =>
     apiFetch<{ ok: boolean }>(`/v1/rooms/${roomId}/deliveries/${id}/review`, {
       method: 'POST',
       body: JSON.stringify({ action, state, updatedAt }),
@@ -225,6 +225,7 @@ export const api = {
       messages: MessageRecord[];
       latestSeq: number;
       deliveryUpdates: Record<string, MessageRecord['deliveries']>;
+      reservationUpdates: Record<string, MessageRecord['reservations']>;
     }>(`/v1/rooms/${roomId}/messages${query}`, { signal }),
   sendMessage: (
     roomId: string,
@@ -255,8 +256,13 @@ export const api = {
     apiFetch<{ ok: boolean; cancelled: number; externalWarnings: string[] }>(`/v1/rooms/${roomId}/stop`, {
       method: 'POST',
     }),
-  addBudget: (roomId: string, delta = 1) =>
-    apiFetch(`/v1/rooms/${roomId}/budget`, { method: 'POST', body: JSON.stringify({ delta }) }),
+  addBudget: (roomId: string, delta: number | 'fill') =>
+    apiFetch(`/v1/rooms/${roomId}/budget`, {
+      method: 'POST',
+      body: JSON.stringify(delta === 'fill' ? { fill: true } : { delta }),
+    }),
+  setBudgetLimit: (roomId: string, budgetTotal: number | null) =>
+    apiFetch(`/v1/rooms/${roomId}/budget`, { method: 'PATCH', body: JSON.stringify({ budgetTotal }) }),
   addMembers: (roomId: string, bindingIds: string[]) =>
     apiFetch<{ results: Array<{ bindingId: string; status: string }>; members: RoomMemberRecord[] }>(
       `/v1/rooms/${roomId}/members`,

@@ -89,11 +89,11 @@ export class RoomRouter {
         if (!sender.isManager || sender.toolScope !== 'collaborate') return [];
         observer = sender.memberId;
         targets.push(sender);
-      } else if (manager && !explicit.includes(manager)) {
+      } else if (manager) {
         const parent = this.store.getMessage(source.messageId);
         const managerBatch = parent?.fromMemberId === manager.memberId;
-        // A manager's parallel requests need a single catch-up opportunity.
-        // Explicit invitations do not have to wait for the rest of the batch.
+        // An explicit invitation from an earlier reply already schedules the
+        // manager after the batch. Its refreshed context includes all answers.
         const waiting =
           managerBatch &&
           db
@@ -102,14 +102,27 @@ export class RoomRouter {
           AND state NOT IN ('published','cancelled','failed') LIMIT 1`,
             )
             .get(source.roundId);
-        if (!waiting && (!observerOnly || managerBatch)) {
+        const invited =
+          managerBatch &&
+          db
+            .prepare(
+              `SELECT 1 FROM deliveries original
+          JOIN messages reply ON reply.source_delivery_id=original.id
+          JOIN deliveries followup ON followup.message_id=reply.id
+          WHERE original.round_id=? AND followup.target_member_id=? LIMIT 1`,
+            )
+            .get(source.roundId, manager.memberId);
+        if (invited && targets.includes(manager)) targets.splice(targets.indexOf(manager), 1);
+        if (!waiting && !invited && !explicit.includes(manager) && (!observerOnly || managerBatch)) {
           observer = manager.memberId;
           targets.push(manager);
         }
       }
       const round = uid('round');
+      const planned: string[] = [];
       for (const m of targets) {
         if (
+          (observerOnly && answer.responders.includes(m.memberId)) ||
           db
             .prepare('SELECT 1 FROM deliveries WHERE message_id=? AND target_member_id=?')
             .get(answer.id, m.memberId)
@@ -145,15 +158,13 @@ export class RoomRouter {
         )
           continue;
         const managed = sender.isManager && m.memberId !== sender.memberId;
-        if (managed && dispatchBlock(this.store, room.id, [m])) continue;
-        if (
-          !db
+        const available =
+          !(managed && dispatchBlock(this.store, room.id, [m])) &&
+          !!db
             .prepare('UPDATE rooms SET budget_remaining=budget_remaining-1 WHERE id=? AND budget_remaining>0')
-            .run(room.id).changes
-        )
-          break;
-        if (managed) chargeDispatch(this.store, room.id, [m]);
-        if (!next.length) {
+            .run(room.id).changes;
+        if (!available && !explicit.includes(m)) continue;
+        if (!planned.length) {
           const stamp = nowIso();
           db.prepare(
             `INSERT INTO rounds(id,room_id,topic_id,round_index,mode,snapshot_seq,status,created_at,updated_at)
@@ -161,10 +172,15 @@ export class RoomRouter {
           ).run(round, room.id, answer.topicId, answer.seq, stamp, stamp, answer.topicId);
           this.store.savePolicy(round, { ...policy, observer, summaryCatchup: !!summary });
         }
-        db.prepare(
-          `INSERT INTO round_members(round_id,member_id,order_index,status)
-          SELECT ?,?,COALESCE(MAX(order_index),-1)+1,'reserved' FROM round_members WHERE round_id=?`,
-        ).run(round, m.memberId, round);
+        db.prepare('INSERT INTO round_members(round_id,member_id,order_index,status) VALUES (?,?,?,?)').run(
+          round,
+          m.memberId,
+          planned.length,
+          available ? 'reserved' : 'budget_exhausted',
+        );
+        planned.push(m.memberId);
+        if (!available) continue;
+        if (managed) chargeDispatch(this.store, room.id, [m]);
         const id = uid('del');
         const env = this.envelopes.build({
           roomName: room.name,
@@ -192,10 +208,12 @@ export class RoomRouter {
             envelope: env,
           }),
         );
+        if (summary)
+          db.prepare('INSERT INTO delivery_prompts(delivery_id,prefix) VALUES (?,?)').run(id, summary + '\n');
       }
-      if (next.length) {
+      if (planned.length) {
         db.prepare('UPDATE messages SET responders_json=? WHERE id=?').run(
-          JSON.stringify([...new Set([...answer.responders, ...next.map((d) => d.targetMemberId)])]),
+          JSON.stringify([...new Set([...answer.responders, ...planned])]),
           answer.id,
         );
         this.store.emitEvent(room.id, 'room.updated', { room: this.store.getRoom(room.id)! });

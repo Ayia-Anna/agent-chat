@@ -1,6 +1,6 @@
 {
   "name": "agent-chat",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "description": "Agent Chat — 跨 AI 编程工具的本地对话协作与多会话群聊平台",
   "type": "module",

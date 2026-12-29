@@ -21,9 +21,9 @@ export async function settingsRoute(
   if (pathname === '/v1/preferences' && method === 'PATCH') {
     const body = await readBody();
     if (body.context !== undefined) body.context = contextOptions(body.context);
-    for (const [k, v] of Object.entries(body)) {
-      store.setPreference(k, v);
-    }
+    store.transaction(() => {
+      for (const [k, v] of Object.entries(body)) store.setPreference(k, v);
+    });
     return { ok: true, preferences: store.getPreferences() };
   }
 }

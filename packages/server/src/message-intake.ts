@@ -252,7 +252,10 @@ export class MessageIntake {
       return {
         ok: false,
         shortfall,
-        error: `剩余发言额度不足：本次需要 ${requiredSlots} 次，当前仅剩 ${room.budgetRemaining} 次（还差 ${shortfall} 次）。请先增加额度或减少接收者。`,
+        error:
+          requiredSlots > room.budgetTotal
+            ? `本次需要 ${requiredSlots} 次，超过本群 ${room.budgetTotal} 次的发言上限。请调高上限或减少点名。`
+            : `剩余发言额度不足：本次需要 ${requiredSlots} 次，当前仅剩 ${room.budgetRemaining} 次（还差 ${shortfall} 次）。请先补充额度或减少接收者。`,
       };
     }
 
@@ -449,7 +452,7 @@ export class MessageIntake {
             `INSERT INTO delivery_supplements(delivery_id,parent_id,supplement_text)
           SELECT ?,p.id,? FROM deliveries p JOIN messages original ON original.id=p.message_id
           WHERE p.room_id=? AND p.binding_id=? AND p.binding_epoch=? AND p.target_member_id=?
-            AND p.id<>? AND p.state IN ('pending','submitting','running','accepted')
+            AND p.id<>? AND p.state IN ('submitting','running','accepted')
             AND NOT EXISTS(SELECT 1 FROM json_each(original.visible_to_json)
               WHERE value NOT IN (SELECT value FROM json_each(?)))
             AND NOT EXISTS(SELECT 1 FROM delivery_supplements s WHERE s.delivery_id=p.id AND p.native_request_id IS NULL)

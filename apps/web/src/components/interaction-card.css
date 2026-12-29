@@ -132,7 +132,7 @@
 }
 
 .interaction-card textarea,
-.interaction-card input[type='password'] {
+.interaction-card .interaction-field {
   display: block;
   width: 100%;
   border: 1px solid var(--line);
@@ -142,6 +142,14 @@
   resize: vertical;
 }
 
+.interaction-card .interaction-clear {
+  color: var(--dim);
+  font-size: 13px;
+  padding: 2px 0;
+}
+.interaction-card .interaction-clear:hover {
+  color: var(--accent);
+}
 .interaction-card footer {
   justify-content: flex-end;
   padding-top: 12px;

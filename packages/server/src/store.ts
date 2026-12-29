@@ -149,6 +149,7 @@ export class RoomStore {
 
   // messages
   readonly deliveryMap = messages.deliveryMap;
+  readonly reservationMap = messages.reservationMap;
   readonly listMessages = messages.listMessages;
   readonly getMessage = messages.getMessage;
 

@@ -1,5 +1,9 @@
 import { type DeliveryRecord, type DeliveryState, type ProductId } from '@agent-chat/shared';
 export const deliverySelect = `SELECT d.*, v.outcome AS review_outcome,
+    CASE WHEN d.reason_code='owner_closed' THEN
+      CASE WHEN EXISTS(SELECT 1 FROM closed_turns WHERE delivery_id=d.id) THEN 'host'
+           WHEN EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=d.id AND response IS NULL) THEN 'worker'
+      END END AS awaiting_native_exit,
     EXISTS(SELECT 1 FROM codex_branches WHERE delivery_id=d.id) AS codex_branch,
     EXISTS(SELECT 1 FROM reply_challenges c WHERE c.delivery_id=d.id) AS recipient_read,
     m.display_name AS target_display_name, m.product AS target_product, b.session_tail AS target_session_tail
@@ -30,6 +34,7 @@ function reviewState(r: Record<string, unknown>): DeliveryRecord['review'] {
 export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
   return {
     id: String(r.id),
+    awaitingNativeExit: (r.awaiting_native_exit as DeliveryRecord['awaitingNativeExit']) ?? undefined,
     codexBranch: Boolean(r.codex_branch) || undefined,
     messageId: String(r.message_id),
     roomId: String(r.room_id),

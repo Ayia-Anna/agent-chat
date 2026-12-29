@@ -1,3 +1,4 @@
+import { roomBudgetLimit } from '../store/shared.ts';
 import { defaultDirectory } from '../project-folders.ts';
 import { roomMarkdown } from '../room-copy.ts';
 import type { DiscussionMode } from '@agent-chat/shared';
@@ -58,8 +59,10 @@ export async function messagesRoute({
       undefined,
       q.size ? { beforeSeq, afterSeq, limit } : undefined,
     );
+    const reserved = store.reservationMap(roomId, watch);
     sendJson(res, 200, {
       room: store.getRoom(roomId),
+      reservationUpdates: Object.fromEntries(watch.map((id) => [id, reserved.get(id) ?? []])),
       members: store.listMembers(roomId, false),
       messages,
       latestSeq: store.getLatestSeq(roomId),
@@ -181,6 +184,14 @@ export async function messagesRoute({
 
   // Room controls: pause, resume, stop, budget
   const roomCtrlMatch = /^\/v1\/rooms\/([^/]+)\/(pause|resume|stop|budget)$/.exec(pathname);
+  if (roomCtrlMatch?.[2] === 'budget' && method === 'PATCH') {
+    const body = await readJsonBody(req);
+    const budgetTotal = body.budgetTotal === null ? null : roomBudgetLimit(body.budgetTotal);
+    const room = store.updateRoom(decodeURIComponent(roomCtrlMatch[1]), { budgetTotal });
+    if (!room) throw new RangeError('群聊不存在或已删除');
+    sendJson(res, 200, { ok: true, room });
+    return;
+  }
   if (roomCtrlMatch && method === 'POST') {
     const roomId = decodeURIComponent(roomCtrlMatch[1]);
     const action = roomCtrlMatch[2];
@@ -199,8 +210,12 @@ export async function messagesRoute({
     }
     if (action === 'budget') {
       const body = await readJsonBody(req);
-      const out = scheduler.addBudget(roomId, Number(body.delta ?? 1));
-      sendJson(res, out.ok ? 200 : 400, { ...out, room: store.getRoom(roomId) });
+      if ('fill' in body && (body.fill !== true || 'delta' in body))
+        throw new RangeError('无效的额度补充方式');
+      if (body.fill !== true && typeof body.delta !== 'number') throw new RangeError('补充次数必须为正整数');
+      const out = scheduler.addBudget(roomId, body.fill === true ? 'fill' : Number(body.delta));
+      if (!out.ok) throw new RangeError('群聊不存在或补充次数无效');
+      sendJson(res, 200, { ...out, room: store.getRoom(roomId) });
       return;
     }
   }
@@ -209,11 +224,15 @@ export async function messagesRoute({
   if (review && method === 'POST') {
     const { action, state, updatedAt } = await readJsonBody(req);
     if (
-      (action !== 'adopt' && action !== 'close') ||
+      (action !== 'adopt' && action !== 'close' && action !== 'release') ||
       typeof state !== 'string' ||
       typeof updatedAt !== 'string'
     )
       throw new RangeError('无效的投递操作');
+    if (action === 'release') {
+      sendJson(res, 200, scheduler.releaseClosedTurn(review[1], review[2], { state, updatedAt }));
+      return;
+    }
     sendJson(res, 200, scheduler.review(review[1], review[2], action === 'adopt', { state, updatedAt }));
     return;
   }

@@ -1189,8 +1189,14 @@ button.del-chip:hover,button.del-chip[aria-expanded=true],button.del-chip:focus-
 
 .quota-box,.quota-menu>div,.quota-menu label,.quota-menu footer,.desk-choice{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .quota-box{position:relative;flex:none;gap:16px}
-.quota-meter{width:clamp(156px,12vw,194px)}
-.quota-add{display:flex;gap:4px;align-items:center;border:1px solid var(--line);color:var(--accent);font-size:13px;white-space:nowrap}
+.quota-meter{min-width:0;width:clamp(166px,13vw,206px)}
+.room-budget span{white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.quota-actions{display:flex;flex:none}
+.quota-actions button{display:flex;gap:4px;align-items:center;justify-content:center;height:34px;border:1px solid var(--line);color:var(--accent);font-size:13px;white-space:nowrap}
+.quota-actions .quota-add{padding:0 10px}
+.quota-actions .quota-options{width:30px;padding:0;margin-left:-1px}
+.quota-actions button:hover:not(:disabled),.quota-options[aria-expanded=true]{background:var(--shade);border-color:var(--accent);z-index:1}
+.quota-actions button:disabled{color:var(--dim);opacity:.7}
 .quota-add svg{width:15px;height:15px}
 .quota-menu{position:absolute;top:calc(100% + 12px);right:0;width:284px;padding:16px;z-index:10;background:var(--panel);border:1px solid var(--line);border-top:2px solid var(--accent);box-shadow:0 12px 32px #0006;font-size:14px}
 .quota-menu>div,.quota-menu label,.quota-menu footer{margin-top:14px}
@@ -1222,16 +1228,16 @@ details[open]>summary:before{transform:rotate(135deg)}
 .member-permissions label+label{border-top:1px solid var(--divider)}
 .member-permissions label:last-child{padding-bottom:0}
 .member-permissions label small{line-height:1.5}
-.member-permissions input[role=switch]{
+:is(.member-permissions,.project-queue) input[role=switch]{
   appearance:none;position:relative;width:34px;height:18px;padding:0;margin:0;
   border:1px solid #716d64;background:var(--bg);border-radius:2px;cursor:pointer
 }
-.member-permissions input[role=switch]::before{
+:is(.member-permissions,.project-queue) input[role=switch]::before{
   content:'';position:absolute;top:3px;left:3px;width:10px;height:10px;background:var(--dim)
 }
-.member-permissions label:hover input[role=switch]{border-color:var(--accent)}
-.member-permissions input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
-.member-permissions input[role=switch]:checked::before{left:19px;background:var(--bg)}
+:is(.member-permissions,.project-queue) label:hover input[role=switch]{border-color:var(--accent)}
+:is(.member-permissions,.project-queue) input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
+:is(.member-permissions,.project-queue) input[role=switch]:checked::before{left:19px;background:var(--bg)}
 @media(max-width:990px){
   .chat-workspace .projects{grid-row:auto}
   .room-overview{gap:10px}
@@ -1352,6 +1358,16 @@ details[open]>summary:before{transform:rotate(135deg)}
 .room-settings input{border:1px solid var(--line);background:var(--panel);font:inherit;color:var(--fg);padding:6px 8px;min-width:0;width:100%;height:34px}
 .room-settings button{border:1px solid var(--line);background:var(--muted-bg);padding:0 8px;height:34px;justify-content:center;color:var(--fg)}
 .room-settings button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.room-limit form,.room-limit label,.room-limit-source{display:flex;align-items:center;gap:8px}
+.room-limit form{margin:10px 0 6px}
+.room-limit label{min-width:0;flex:1;color:var(--dim)}
+.room-limit input{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.room-limit form button{width:60px;flex:none}
+.room-limit .room-limit-source{color:var(--dim);font-size:12px;gap:4px;min-height:22px;justify-content:space-between;flex-wrap:wrap}
+.room-limit-source button{font-size:12px;color:var(--accent);height:auto;padding:0;border:none;background:none}
+.room-limit-source button:hover{text-decoration:underline}
+.room-settings [role=alert]{color:var(--danger)}
+.project-queue label{display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer}
 .dispatch-limits form,.room-path{display:grid;grid-template-columns:minmax(0,1fr) 66px 60px;gap:8px;align-items:center;margin-top:12px}
 .dispatch-limits small{display:block;color:var(--dim);font-size:12px}
 .room-path{grid-template-columns:minmax(0,1fr) auto;align-items:end}

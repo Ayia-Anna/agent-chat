@@ -48,13 +48,16 @@ export function useRoomTimeline(activeRoomId: string, refreshSignal: number, sna
     query.set('limit', '50');
     if (delta) {
       query.set('afterSeq', String(historyRef.current ? Number.MAX_SAFE_INTEGER : currentPage.at(-1)!.seq));
-      const watch = currentPage.filter((m) =>
-        m.deliveries?.some(
-          (d) =>
-            !['failed', 'cancelled', 'published'].includes(d.state) ||
-            d.review === 'check' ||
-            (!d.review && d.reasonCode === 'owner_stopped'),
-        ),
+      const watch = currentPage.filter(
+        (m) =>
+          m.reservations?.some((seat) => seat.status === 'reserved') ||
+          m.deliveries?.some(
+            (d) =>
+              !['failed', 'cancelled', 'published'].includes(d.state) ||
+              d.awaitingNativeExit ||
+              d.review === 'check' ||
+              (!d.review && d.reasonCode === 'owner_stopped'),
+          ),
       );
       if (historyRef.current && !watch.length) return;
       if (watch.length) query.set('watch', watch.map((m) => m.id).join(','));
@@ -77,9 +80,11 @@ export function useRoomTimeline(activeRoomId: string, refreshSignal: number, sna
           const published = new Set(res.messages.map((m) => m.sourceDeliveryId).filter(Boolean));
           const updated = currentPage.map((m) => {
             const deliveries = res.deliveryUpdates[m.id] ?? m.deliveries;
+            const reservations = res.reservationUpdates[m.id] ?? m.reservations;
             if (deliveries?.some((d) => published.has(d.id) && d.state !== 'published')) {
               return {
                 ...m,
+                reservations,
                 deliveries: deliveries.map((d) =>
                   published.has(d.id)
                     ? { ...d, state: 'published' as const, review: undefined, errorText: null }
@@ -87,7 +92,9 @@ export function useRoomTimeline(activeRoomId: string, refreshSignal: number, sna
                 ),
               };
             }
-            return deliveries === m.deliveries ? m : { ...m, deliveries };
+            return deliveries === m.deliveries && reservations === m.reservations
+              ? m
+              : { ...m, deliveries, reservations };
           });
           next = [...updated, ...res.messages].slice(-100);
         }

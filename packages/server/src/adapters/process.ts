@@ -1,5 +1,5 @@
 import { processErrors, type ProcessContext } from './process-errors.ts';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 /** No shell expansion, no console window, bounded runtime and captured output. */
 export function runTool(file: string, args: string[], timeout = 6000) {
@@ -30,11 +30,23 @@ export function openDiscovery(
     request?: (msg: Json) => Promise<Json | undefined>;
     frameLimit?: number;
     permission?: (params: Json) => Promise<string | undefined>;
+    ipc?: (message: unknown, reply: (message: Json) => void) => void;
     env?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const { env = process.env, frameLimit = 4 * 1024 * 1024, observe, permission } = options;
-  const child = spawn(file, args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  // The IPC overload loses type inference for the three explicitly piped streams.
+  const child = spawn(file, args, {
+    env,
+    windowsHide: true,
+    stdio: options.ipc ? ['pipe', 'pipe', 'pipe', 'ipc'] : 'pipe',
+  }) as ChildProcessWithoutNullStreams;
+  if (options.ipc)
+    child.on('message', (message) =>
+      options.ipc?.(message, (reply) => {
+        if (!ended && child.connected) child.send(reply, () => {});
+      }),
+    );
   const errors = processErrors(env, options);
   child.stderr.on('data', errors.append);
   child.stderr.on('error', () => {});

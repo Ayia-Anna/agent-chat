@@ -33,7 +33,10 @@ export function deliveryFeedback(
   if (state === 'queued_not_woken' && (reason === 'queued' || reason === 'priority_queued'))
     return {
       label: reason === 'queued' ? '排队中' : '优先排队',
-      title: reason === 'queued' ? '上一轮结束后自动发送。' : '正在尝试补充，无法插入时优先发送。',
+      title:
+        reason === 'queued'
+          ? '等前面的任务完成后自动发送，届时会更新讨论上下文。'
+          : '正在尝试补充，无法插入时优先发送。',
     };
   if (state === 'published' && reason === 'merged')
     return { label: '已合并', title: '本轮回复见后续补充消息。' };
@@ -43,7 +46,8 @@ export function deliveryFeedback(
   if (reason === 'guard_failed') return { label: '未投递', title: '发送前会话或群聊状态发生变化。' };
   if (reason === 'topic_expired')
     return { label: '等待超时', title: '群聊已结束等待，原会话可能仍在执行。请先核对原会话。' };
-  if (reason === 'passed') return { label: '未发言', title: error ?? undefined };
+  if (reason === 'passed' && error === '已拒绝计划，本轮未执行') return { label: '已拒绝计划', title: error };
+  if (reason === 'passed') return { label: '已跳过', title: '该成员已收到消息，选择本轮不发言。' };
   if (reason === 'owner_closed' || reason === 'owner_stopped')
     return { label: '已停止等待', title: '已手动停止群聊等待，原会话可能仍在执行。' };
   if (read && ['accepted', 'running', 'submitting', 'queued_not_woken', 'unknown_submit'].includes(state))

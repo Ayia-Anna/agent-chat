@@ -73,6 +73,12 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
     ORDER BY d.rowid LIMIT 1`);
   const findNext = () => next.get(id, new Date().toISOString(), input.nativeOutput ? 1 : 0);
   return {
+    canAskOwnerNow: () => {
+      if (!input.canAskOwner || !store.db.isOpen || !active('running', true)) return false;
+      const current = store.getDelivery(id);
+      const seat = current && store.getMember(current.targetMemberId);
+      return seat?.toolScope === 'collaborate' && seat.bindingId === binding.id && seat.roomId === roomId;
+    },
     recordCodexInput: (turnId: string, inputId: string) =>
       store.transaction(() => {
         if (

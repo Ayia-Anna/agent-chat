@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { DeliveryRecord, InteractionRecord, RoomMemberRecord, RoomRecord } from '@agent-chat/shared';
+import type {
+  DeliveryRecord,
+  InteractionRecord,
+  RoomMemberRecord,
+  RoomRecord,
+  SpeakerReservation,
+} from '@agent-chat/shared';
 import { api } from '../api';
 import { deliveryFeedback } from './chatLabels';
 import { Icon } from './Icon';
@@ -7,6 +13,7 @@ import { interactionLabel } from './InteractionCard';
 
 type Props = {
   items: DeliveryRecord[];
+  reservations?: SpeakerReservation[];
   seats: Map<string, RoomMemberRecord>;
   room: RoomRecord | null;
   interactions?: InteractionRecord[];
@@ -14,6 +21,11 @@ type Props = {
 };
 
 function deliveryStatus(d: DeliveryRecord, interaction?: InteractionRecord) {
+  if (d.awaitingNativeExit)
+    return {
+      label: '等待原会话结束',
+      title: '已结束等待这条回复。原会话可能仍在运行，队列将在它结束后自动继续。',
+    };
   if (interaction)
     return {
       label: interactionLabel(interaction),
@@ -53,13 +65,20 @@ function feedback(d: DeliveryRecord, interaction?: InteractionRecord) {
   };
 }
 
-export function DeliveryBar({ items, seats, room, interactions, changed }: Props) {
+export function DeliveryBar({ items, reservations, seats, room, interactions, changed }: Props) {
+  // Real deliveries keep their original actions. Fill gaps in mention order
+  // only while a speaker has no delivery of their own.
+  const speakers: (DeliveryRecord | SpeakerReservation)[] = [...items];
+  for (const seat of reservations ?? []) {
+    if (!items.some((d) => d.targetMemberId === seat.memberId)) speakers.splice(seat.order, 0, seat);
+  }
   const [selected, select] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const panel = useId();
   const name = (d: DeliveryRecord) =>
     d.targetDisplayName ?? seats.get(d.targetMemberId)?.displayName ?? '原成员';
-  const actionable = (d: DeliveryRecord) => d.review === 'waiting' || d.review === 'check';
+  const actionable = (d: DeliveryRecord) =>
+    d.awaitingNativeExit === 'host' || d.review === 'waiting' || d.review === 'check';
   const current = items.find((d) => d.id === selected && actionable(d));
   const prompt = (d: DeliveryRecord) => interactions?.find((i) => i.deliveryId === d.id);
   const retryable = (d: DeliveryRecord) =>
@@ -94,11 +113,41 @@ export function DeliveryBar({ items, seats, room, interactions, changed }: Props
         }
       }}
     >
-      {items.map((d) => {
+      {speakers.map((d) => {
+        if ('order' in d) {
+          if (d.status === 'budget_exhausted')
+            return (
+              <span
+                key={d.memberId}
+                className="del-chip released"
+                title="群聊或管理员派单额度不足，本次没有发送。补充额度或调整派单上限后可重新点名。"
+              >
+                @{d.displayName} · 额度不足
+              </span>
+            );
+          const released = d.status === 'released';
+          const paused = room?.status === 'paused' || seats.get(d.memberId)?.paused;
+          const title = released
+            ? '本轮已取消该成员的发言安排，消息未发送。'
+            : paused
+              ? '已暂停，消息尚未发送。'
+              : '按点名顺序依次发言。前面的成员处理完后，才会向该成员发送消息。';
+          return (
+            <span key={d.memberId} className={'del-chip ' + d.status} title={title}>
+              @{d.displayName} · {released ? '未投递' : paused ? '已暂停' : '等待发言'}
+            </span>
+          );
+        }
         const question = prompt(d);
         const status = feedback(d, question);
         const text = '@' + name(d) + ' · ' + status.label;
-        const cls = 'del-chip ' + (d.review === 'adopted' || d.review === 'closed' ? d.review : d.state);
+        const cls =
+          'del-chip ' +
+          (d.review === 'adopted' || d.review === 'closed'
+            ? d.review
+            : d.reasonCode === 'passed'
+              ? 'passed'
+              : d.state);
         if (!actionable(d))
           return (
             <span key={d.id} className={cls} title={status.title}>
@@ -171,7 +220,7 @@ function DeliveryPanel({
     area.current?.scrollIntoView({ block: 'nearest' });
   }, []);
   const waiting = item.review === 'waiting';
-  const candidate = !waiting && item.candidateText;
+  const candidate = !waiting && !item.awaitingNativeExit && item.candidateText;
   const detail = retryable
     ? '原会话还没读取消息。只有在通知遗漏时才需要再次通知。'
     : candidate
@@ -195,19 +244,21 @@ function DeliveryPanel({
     }
   }
 
-  async function act(action: 'close' | 'adopt' | 'retry') {
+  async function act(action: 'close' | 'adopt' | 'retry' | 'release') {
     if (busy) return;
     const prompt =
-      action === 'retry'
-        ? '再次通知 ' + name + ' 读取这条消息？不重复扣除群发言额度，可能产生模型费用。'
-        : action === 'adopt'
-          ? '将这段文字以房主身份收录到群聊？'
-          : waiting
-            ? '结束等待 ' + name + ' 的回复？原会话可能仍在运行，后续回复不会自动发到群里。'
-            : '确认已核对 ' +
-              name +
-              ' 的原会话？' +
-              (candidate ? '之后不能再收录这段文字。' : '后续回复不会自动发到群里。');
+      action === 'release'
+        ? '确认原会话已结束？继续队列后，仍在执行的任务可能与下一位同时工作。'
+        : action === 'retry'
+          ? '再次通知 ' + name + ' 读取这条消息？不重复扣除群发言额度，可能产生模型费用。'
+          : action === 'adopt'
+            ? '将这段文字以房主身份收录到群聊？'
+            : waiting
+              ? '结束等待 ' + name + ' 的回复？原会话可能仍在运行，后续回复不会自动发到群里。'
+              : '确认已核对 ' +
+                name +
+                ' 的原会话？' +
+                (candidate ? '之后不能再收录这段文字。' : '后续回复不会自动发到群里。');
     if (!window.confirm(prompt)) return;
     lock(true);
     report('');
@@ -231,10 +282,16 @@ function DeliveryPanel({
       {check && <p role="status">{check}</p>}
       {error && <p role="alert">{error}</p>}
       <div>
-        <button type="button" disabled={busy} onClick={() => act('close')}>
-          {waiting ? '结束等待' : '标记已核对'}
-        </button>
-        {recheck && (
+        {item.awaitingNativeExit ? (
+          <button type="button" disabled={busy} onClick={() => act('release')}>
+            原会话已结束，继续队列
+          </button>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => act('close')}>
+            {waiting ? '结束等待' : '标记已核对'}
+          </button>
+        )}
+        {!item.awaitingNativeExit && recheck && (
           <button type="button" disabled={busy} title="核对原会话回复，不重发任务" onClick={checkReply}>
             重新检查回复
           </button>

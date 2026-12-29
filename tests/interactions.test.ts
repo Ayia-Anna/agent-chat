@@ -284,3 +284,47 @@ test('one-time authorization rejects custom answers and is withdrawn on binding 
   assert.equal(answerInteraction(store, card.id, { answers: { approve: ['once'] } }), false);
   assert.equal(await pending, undefined);
 });
+
+test('two native prompts can be answered out of order without leaking hidden draft fields', async (t) => {
+  const { store, id, roomId } = await fixture(t);
+  const form: InteractionRequest = {
+    kind: 'question',
+    canSkip: true,
+    description: 'form',
+    questions: [
+      { id: 'mode', question: 'Mode', options: [{ label: 'Manual' }, { label: 'Auto' }] },
+      {
+        id: 'n',
+        question: 'How many?',
+        inputType: 'integer',
+        min: 1,
+        max: 5,
+        when: [{ key: 'mode', op: 'eq', value: 'Manual' }],
+      },
+      { id: 'note', question: 'Comment', optional: true },
+    ],
+  };
+  ensureInteraction(store, id, 'left', form);
+  const [first] = listInteractions(store, roomId);
+  assert.equal(first.description, 'form');
+  ensureInteraction(store, id, 'right', form);
+  const second = listInteractions(store, roomId).find((item) => item.id !== first.id)!;
+  for (const n of [[], ['2.5'], ['0'], ['6'], ['NaN']]) {
+    assert.throws(
+      () => answerInteraction(store, second.id, { answers: { mode: ['Manual'], n, note: [] } }),
+      RangeError,
+    );
+  }
+  const manual = { answers: { mode: ['Manual'], n: ['3'], note: ['comment'] } };
+  assert.equal(answerInteraction(store, second.id, manual), true);
+  assert.equal(ensureInteraction(store, id, 'left', form), undefined);
+  assert.deepEqual(ensureInteraction(store, id, 'right', form), manual);
+  const auto = { answers: { mode: ['Auto'], n: [], note: [] } };
+  assert.throws(
+    () => answerInteraction(store, first.id, { answers: { ...auto.answers, n: ['4'] } }),
+    RangeError,
+  );
+  assert.equal(answerInteraction(store, first.id, auto), true);
+  assert.deepEqual(ensureInteraction(store, id, 'left', form), auto);
+  assert.deepEqual(listInteractions(store, roomId), []);
+});

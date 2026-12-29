@@ -530,20 +530,27 @@ function addSecondSession({ app, roomId, binding }: ReturnType<typeof lifecycle>
 
 async function pendingPair(env: ReturnType<typeof lifecycle>) {
   const { app, roomId, member } = env;
-  const other = addSecondSession(env);
-  const sent = app.scheduler.sendMessage({
-    roomId,
-    mode: 'mention',
-    text: 'question',
-    responderMemberIds: [member.memberId, other.memberId],
+  // Separate rooms keep both receipts genuinely in flight under per-room serialization.
+  const otherRoom = app.store.createRoom({ name: 'other', projectName: '', mode: 'live', budgetTotal: 6 });
+  const other = addSecondSession({ ...env, roomId: otherRoom.id });
+  const deliveries = [member, other].map((target) => {
+    const sent = app.scheduler.sendMessage({
+      roomId: target.roomId,
+      mode: 'mention',
+      text: 'question',
+      responderMemberIds: [target.memberId],
+    });
+    assert.ok(sent.ok, sent.error);
+    return sent.deliveries![0];
   });
-  assert.ok(sent.ok, sent.error);
   await app.scheduler.drain();
   const historyOnly: boolean[] = [];
   app.store.onEvent((event) => {
     if (event.eventType === 'message.created') historyOnly.push(event.payload.historyOnly === true);
   });
-  return { deliveries: sent.deliveries!, historyOnly };
+  assert.equal(deliveries[0].roomId, roomId);
+  assert.equal(deliveries[1].roomId, otherRoom.id);
+  return { deliveries, historyOnly };
 }
 
 test('manual recheck via HTTP collects only the selected Antigravity receipt without another notice', async (t) => {
@@ -600,7 +607,12 @@ test('manual recheck via HTTP collects only the selected Antigravity receipt wit
       store.listMessages(roomId).map((m) => m.text),
       ['question', 'reply ' + first.id],
     );
-    assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+    assert.equal(store.getRoom(second.roomId)?.budgetRemaining, 5);
+    assert.deepEqual(
+      store.listMessages(second.roomId).map((m) => m.text),
+      ['question'],
+    );
   } finally {
     await server.close();
   }
@@ -638,7 +650,12 @@ for (const product of ['kimi-code', 'deepseek-harness'] as const)
       store.listMessages(roomId).map((m) => m.text),
       ['question', 'reply ' + first.id],
     );
-    assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+    assert.equal(store.getRoom(second.roomId)?.budgetRemaining, 5);
+    assert.deepEqual(
+      store.listMessages(second.roomId).map((m) => m.text),
+      ['question'],
+    );
   });
 
 async function legacyCodexFinal(t: import('node:test').TestContext) {

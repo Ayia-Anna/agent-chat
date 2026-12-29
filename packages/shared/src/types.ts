@@ -65,6 +65,7 @@ export interface RoomRecord {
   mode: 'demo' | 'live';
   status: 'active' | 'paused' | 'stopped';
   budgetTotal: number;
+  budgetFollowsDefault: boolean;
   budgetRemaining: number;
   deadlineAt: string | null;
   activeTopicId: string | null;
@@ -146,6 +147,14 @@ export interface MentionToken {
   automatic?: boolean;
 }
 
+// A sequential speaker has no delivery until the previous speaker finishes.
+export interface SpeakerReservation {
+  memberId: string;
+  displayName: string;
+  order: number;
+  status: 'reserved' | 'released' | 'budget_exhausted';
+}
+
 export interface MessageRecord {
   mentions?: MentionToken[];
   attachments?: Attachment[];
@@ -175,6 +184,7 @@ export interface MessageRecord {
   sourceDeliveryId: string | null;
   createdAt: string;
   deliveries?: DeliveryRecord[];
+  reservations?: SpeakerReservation[];
 }
 
 export interface InteractionQuestion {
@@ -185,9 +195,19 @@ export interface InteractionQuestion {
   multiple?: boolean;
   allowText?: boolean;
   secret?: boolean;
+  optional?: boolean;
+  when?: { key: string; op: 'eq' | 'neq'; value: string }[];
+  inputType?: 'integer' | 'number' | 'email' | 'url' | 'date' | 'date-time';
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
 }
 
 export interface InteractionRequest {
+  description?: string;
   kind: 'question' | 'approval' | 'external';
   questions: InteractionQuestion[];
   canSkip: boolean;
@@ -249,6 +269,7 @@ export interface DeliveryRecord {
   state: DeliveryState;
   /** A live host read this delivery and has an outstanding reply challenge. */
   recipientRead?: boolean;
+  awaitingNativeExit?: 'host' | 'worker';
   review?: 'waiting' | 'check' | 'closed' | 'adopted';
   nativeRequestId: string | null;
   nativeTurnId: string | null;

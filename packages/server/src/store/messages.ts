@@ -1,5 +1,10 @@
 import type { RoomStore } from '../store.ts';
-import { type DeliveryRecord, type MessageRecord, type ProductId } from '@agent-chat/shared';
+import {
+  type DeliveryRecord,
+  type MessageRecord,
+  type ProductId,
+  type SpeakerReservation,
+} from '@agent-chat/shared';
 import { attachments } from '../attachments.ts';
 import { deliverySelect, mapDelivery } from './delivery-row.ts';
 // ==================== Messages & Deliveries ====================
@@ -8,7 +13,7 @@ export function deliveryMap(this: RoomStore, roomId: string, ids: string[]) {
   const delRows = this.db
     .prepare(
       `${deliverySelect} WHERE d.room_id = ? AND d.message_id IN (SELECT value FROM json_each(?))
-         ORDER BY d.created_at ASC`,
+         ORDER BY d.created_at ASC,d.rowid ASC`,
     )
     .all(roomId, JSON.stringify(ids)) as Array<Record<string, unknown>>;
 
@@ -21,6 +26,44 @@ export function deliveryMap(this: RoomStore, roomId: string, ids: string[]) {
   }
 
   return deliveriesByMsg;
+}
+
+// Reservations are read-only timeline data. A synthetic delivery would make
+// an unsent seat eligible for retries, reviews and scheduler work.
+export function reservationMap(this: RoomStore, roomId: string, ids: string[]) {
+  const result = new Map<string, SpeakerReservation[]>();
+  if (!ids.length) return result;
+  const rows = this.db
+    .prepare(
+      `
+    SELECT m.id, rm.member_id, rm.order_index, rm.status, s.display_name
+    FROM messages m JOIN rounds r ON r.snapshot_seq=m.seq AND r.room_id=m.room_id
+    JOIN round_members rm ON rm.round_id=r.id
+    JOIN members s ON s.member_id=rm.member_id AND s.room_id=m.room_id
+    WHERE m.room_id=? AND m.id IN (SELECT value FROM json_each(?))
+      AND ((r.id=m.round_id AND r.mode IN ('roundtable','debate') AND rm.status IN ('reserved','released'))
+        OR (r.mode='mention' AND rm.status='budget_exhausted'))
+      AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.target_member_id=rm.member_id)
+    ORDER BY rm.order_index`,
+    )
+    .all(roomId, JSON.stringify(ids));
+  for (const r of rows) {
+    const id = String(r.id);
+    const seats = result.get(id) ?? [];
+    seats.push({
+      memberId: String(r.member_id),
+      displayName: String(r.display_name),
+      order: Number(r.order_index),
+      status:
+        r.status === 'budget_exhausted'
+          ? 'budget_exhausted'
+          : r.status === 'reserved'
+            ? 'reserved'
+            : 'released',
+    });
+    result.set(id, seats);
+  }
+  return result;
 }
 
 export function listMessages(
@@ -121,13 +164,18 @@ export function listMessages(
       deliveries: deliveriesByMsg.get(String(r.id)) ?? [],
     });
   }
+  const incomplete = out.filter((m) => m.responders.length > (m.deliveries?.length ?? 0));
+  const reservations = this.reservationMap(
+    roomId,
+    incomplete.map((m) => m.id),
+  );
+  for (const m of incomplete) m.reservations = reservations.get(m.id);
   return out;
 }
 
 export function getMessage(this: RoomStore, messageId: string): MessageRecord | null {
   const row = this.db.prepare('SELECT room_id FROM messages WHERE id = ?').get(messageId) as
-    | { room_id: string }
-    | undefined;
+    { room_id: string } | undefined;
   if (!row) return null;
   return this.listMessages(row.room_id, undefined, messageId)[0] ?? null;
 }

@@ -167,7 +167,7 @@ export function claimSidecar(this: RoomStore) {
           AND (EXISTS (SELECT 1 FROM delivery_supplements s JOIN deliveries p ON p.id=s.parent_id
             WHERE s.delivery_id=d.id AND p.binding_id=d.binding_id AND p.room_id=d.room_id AND p.state IN ('accepted','running'))
             OR NOT ` +
-          sessionBusySql('sidecar') +
+          sessionBusySql() +
           `)
         ORDER BY d.created_at, d.rowid LIMIT 1`,
       )

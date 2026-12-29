@@ -1,18 +1,26 @@
-import {useEffect, useState} from 'react';
-import {MentionEditor, type Draft} from './MentionEditor';
+import { useEffect, useState } from 'react';
+import { MentionEditor, type Draft } from './MentionEditor';
 import { Icon } from './Icon';
 import { Markdown } from './DeferredMarkdown';
 import { DraftFiles } from './DraftFiles';
 import type { useChatDraft } from './useChatDraft';
-function LiveMarkdown({value,openMember}:{value:Draft;openMember:(id:string,x:number,y:number)=>void}) {
-  const [snapshot,setSnapshot]=useState(value);
-  useEffect(()=>{
-    const timer=window.setTimeout(()=>setSnapshot(value),320);
-    return ()=>clearTimeout(timer);
-  },[value]);
-  return <div className="draft-live" aria-label="实时预览">
-    <Markdown text={snapshot.text} tokens={snapshot.tokens} openMember={openMember}/>
-  </div>;
+function LiveMarkdown({
+  value,
+  openMember,
+}: {
+  value: Draft;
+  openMember: (id: string, x: number, y: number) => void;
+}) {
+  const [snapshot, setSnapshot] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSnapshot(value), 320);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return (
+    <div className="draft-live" aria-label="实时预览">
+      <Markdown text={snapshot.text} tokens={snapshot.tokens} openMember={openMember} />
+    </div>
+  );
 }
 
 export function ChatComposer({
@@ -36,7 +44,9 @@ export function ChatComposer({
     hiddenTarget,
     eligible,
     agentMembers,
-    resolvedTargetMembers, deliveryMode, setDeliveryMode,
+    resolvedTargetMembers,
+    deliveryMode,
+    setDeliveryMode,
     replyTo,
     setDraft,
     stripQuote,
@@ -63,8 +73,11 @@ export function ChatComposer({
     missing,
     requiredSlots,
   } = state;
-  const [live,setLive]=useState(true);
-  const richDraft=/(?:`{3,}|~{3,})\s*(?:mermaid|mmd|flowchart|graph|math|latex|tex)\b|\\[([]|\$\$|\$[^\s$][^$\n]*\$/i.test(draft);
+  const [live, setLive] = useState(true);
+  const richDraft =
+    /(?:`{3,}|~{3,})\s*(?:mermaid|mmd|flowchart|graph|math|latex|tex)\b|\\[([]|\$\$|\$[^\s$][^$\n]*\$/i.test(
+      draft,
+    );
   return (
     <div className="composer">
       {menuOpen && (
@@ -101,8 +114,12 @@ export function ChatComposer({
             同时传入内容
           </label>
         )}
-        {deliveryMode==='steer' && resolvedTargetMembers.some(m=>m.product==='kimi-code'||m.product==='deepseek-harness') &&
-          <small className="scope-note">Kimi 和 DeepSeek 忙时会中断当前生成，带上补充在原会话继续。</small>}
+        {deliveryMode === 'steer' &&
+          resolvedTargetMembers.some(
+            (m) => m.product === 'kimi-code' || m.product === 'deepseek-harness',
+          ) && (
+            <small className="scope-note">Kimi 和 DeepSeek 忙时会中断当前生成，带上补充在原会话继续。</small>
+          )}
         {hiddenTarget ? (
           <small className="limited">点名对象超出引用范围</small>
         ) : eligible.length < agentMembers.length ? (
@@ -123,18 +140,23 @@ export function ChatComposer({
             </button>
           </span>
         )}
-        {!preview && richDraft && <button type="button" className="live-switch"
-          aria-pressed={live} onClick={()=>setLive(!live)}>实时预览</button>}
+        {!preview && richDraft && (
+          <button type="button" className="live-switch" aria-pressed={live} onClick={() => setLive(!live)}>
+            实时预览
+          </button>
+        )}
         <button className="md-switch" aria-pressed={preview} onClick={() => switchPreview(!preview)}>
           {preview ? '继续编辑' : 'Markdown 预览'}
         </button>
       </div>
 
-      {!preview && richDraft && live && <LiveMarkdown key={room?.id} value={value} openMember={openMember}/>}
+      {!preview && richDraft && live && <LiveMarkdown key={room?.id} value={value} openMember={openMember} />}
       {preview && (
         <div
           className="md-preview"
-          style={richDraft ? {height:'min(40vh,420px)',maxHeight:'none'} : {height:state.previewHeight}}
+          style={
+            richDraft ? { height: 'min(40vh,420px)', maxHeight: 'none' } : { height: state.previewHeight }
+          }
           ref={previewRef}
           tabIndex={0}
           aria-label="草稿预览"
@@ -155,6 +177,7 @@ export function ChatComposer({
       )}
       <MentionEditor
         draft={value}
+        data-empty={!draft && !composing}
         openMember={openMember}
         hidden={preview}
         ref={inputRef}
@@ -249,23 +272,35 @@ export function ChatComposer({
         </div>
 
         <div className="composer-right">
-          {room?.mode==='live' && resolvedTargetMembers.length>0 &&
-            <select className="delivery-mode" aria-label="对方忙时" value={deliveryMode} disabled={sending}
-              title="排队会等上一轮结束。立即补充会尝试插入当前任务，无法插入时优先排队。Kimi 和 DeepSeek 会中断生成，在原会话继续。"
-              onChange={e=>setDeliveryMode(e.target.value==='steer'?'steer':'queue')}>
+          {room?.mode === 'live' && resolvedTargetMembers.length > 0 && (
+            <select
+              className="delivery-mode"
+              aria-label="对方忙时"
+              value={deliveryMode}
+              disabled={sending}
+              title="同群按顺序发言。立即补充只插入被点名成员的当前任务，其余成员照常排队。Kimi 和 DeepSeek 会中断生成，在原会话继续。"
+              onChange={(e) => setDeliveryMode(e.target.value === 'steer' ? 'steer' : 'queue')}
+            >
               <option value="queue">忙时排队</option>
               <option value="steer">立即补充</option>
-            </select>}
+            </select>
+          )}
           {missing > 0 ? (
             <span
               className="quota-gap"
               role="status"
               title={'本轮需要 ' + requiredSlots + ' 次，剩余 ' + room?.budgetRemaining + ' 次'}
             >
-              还差 {missing} 次
-              <button disabled={sending || addingBudget} onClick={() => handleBudgetPlus(missing)}>
-                补足额度
-              </button>
+              {room && requiredSlots > room.budgetTotal ? (
+                <>本轮需 {requiredSlots} 次，请在群聊设置中调高上限或减少点名</>
+              ) : (
+                <>
+                  还差 {missing} 次
+                  <button disabled={sending || addingBudget} onClick={() => handleBudgetPlus(missing)}>
+                    补足额度
+                  </button>
+                </>
+              )}
             </span>
           ) : (
             <span className="hint-text">Ctrl + Enter</span>

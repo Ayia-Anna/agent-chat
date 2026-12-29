@@ -1,6 +1,6 @@
 import http from 'node:http';
-import {createConnection} from 'node:net';
-import {once} from 'node:events';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
 import { openDiscovery } from '../packages/server/src/adapters/process.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -22,19 +22,22 @@ import {
   seedDemoWorkspace,
 } from '../packages/server/src/index.ts';
 
-test('desktop bridge shutdown closes a preconnected socket without waiting for request headers',async()=>{
-  const {store,scheduler,adapters,mcp,db}=setupHarness();
-  const app=createHttpServer(store,scheduler,adapters,mcp,{port:0});
-  const {port}=await app.listen();
-  const incoming=once(app.server,'connection');
-  const socket=createConnection(port,'127.0.0.1');
-  let timer:NodeJS.Timeout|undefined;
-  try{
+test('desktop bridge shutdown closes a preconnected socket without waiting for request headers', async () => {
+  const { store, scheduler, adapters, mcp, db } = setupHarness();
+  const app = createHttpServer(store, scheduler, adapters, mcp, { port: 0 });
+  const { port } = await app.listen();
+  const incoming = once(app.server, 'connection');
+  const socket = createConnection(port, '127.0.0.1');
+  let timer: NodeJS.Timeout | undefined;
+  try {
     await incoming;
-    await Promise.race([app.close(),new Promise<never>((_,reject)=>{
-      timer=setTimeout(()=>reject(new Error('shutdown stalled')),2000);
-    })]);
-  }finally{
+    await Promise.race([
+      app.close(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('shutdown stalled')), 2000);
+      }),
+    ]);
+  } finally {
     clearTimeout(timer);
     socket.destroy();
     db.close();
@@ -104,8 +107,15 @@ test('T19: Same-product multiple sessions in one room; duplicate invite does not
       isDemo: true,
     });
 
-    const r1 = store.addMembersBatch(room.id, [{ bindingId: b1.id }, { bindingId: b2.id }, { bindingId: b3.id }]);
-    assert.equal(r1.every((x) => x.status === 'joined'), true);
+    const r1 = store.addMembersBatch(room.id, [
+      { bindingId: b1.id },
+      { bindingId: b2.id },
+      { bindingId: b3.id },
+    ]);
+    assert.equal(
+      r1.every((x) => x.status === 'joined'),
+      true,
+    );
 
     // Duplicate invite of b1 (even re-upserted via another surface sharing same nativeSessionKey)
     const b1Again = store.upsertBinding({
@@ -139,7 +149,7 @@ test('T20: Product-group expansion dedups overlaps and blocks when budget is sho
     seedDemoWorkspace(store);
     const room = store.getRoom('room_demo_render')!;
     assert.equal(room.budgetRemaining, 20);
-    store.updateRoom(room.id, {budgetTotal:4, budgetRemaining:4});
+    store.updateRoom(room.id, { budgetTotal: 4, budgetRemaining: 4 });
     const agents = store.listMembers(room.id, false).filter((m) => m.memberType === 'agent');
     assert.equal(agents.length, 5);
 
@@ -158,7 +168,10 @@ test('T20: Product-group expansion dedups overlaps and blocks when budget is sho
     assert.equal(blocked.ok, false);
     assert.equal(blocked.shortfall, 1);
 
-    // Increase budget by 1 -> all 5 succeed and produce 5 unique replies
+    // Topping up cannot lift the cap. Raise it explicitly before refilling.
+    scheduler.addBudget(room.id, 1);
+    assert.equal(store.getRoom(room.id)?.budgetRemaining, 4);
+    store.updateRoom(room.id, { budgetTotal: 5 });
     scheduler.addBudget(room.id, 1);
     const sent = scheduler.sendMessage({
       roomId: room.id,
@@ -320,10 +333,23 @@ test('T07 & T08 & T17: MCP identity check, shared-process Hook evidence, and pub
       deliveryId: delId,
       bindingId: bA.id,
       nativeSessionId: 'ag-conv-7c20',
-      text: '最终答案：测试词 ALPHA-7',attachments:[{name:'ai.txt',data:'QUk='}],
+      text: '最终答案：测试词 ALPHA-7',
+      attachments: [{ name: 'ai.txt', data: 'QUk=' }],
     });
-    assert.equal(mcp.callTool('room_reply',{deliveryId:delId,bindingId:bA.id,nativeSessionId:'ag-conv-7c20',text:'复用证据'}).ok,false);
-    store.recordHookEvidence({product:'antigravity',nativeSessionId:'ag-conv-7c20',toolName:'room_reply'});
+    assert.equal(
+      mcp.callTool('room_reply', {
+        deliveryId: delId,
+        bindingId: bA.id,
+        nativeSessionId: 'ag-conv-7c20',
+        text: '复用证据',
+      }).ok,
+      false,
+    );
+    store.recordHookEvidence({
+      product: 'antigravity',
+      nativeSessionId: 'ag-conv-7c20',
+      toolName: 'room_reply',
+    });
     const r2 = mcp.callTool('room_reply', {
       deliveryId: delId,
       bindingId: bA.id,
@@ -335,7 +361,7 @@ test('T07 & T08 & T17: MCP identity check, shared-process Hook evidence, and pub
     assert.equal(r2.ok, true);
     assert.equal(r2.duplicate, true);
     assert.equal(r2.messageId, r1.messageId);
-    assert.equal(store.getMessage(String(r1.messageId))?.attachments?.[0].name,'ai.txt');
+    assert.equal(store.getMessage(String(r1.messageId))?.attachments?.[0].name, 'ai.txt');
 
     // 5. MCP 2026-07-28 stateless tools/list works WITHOUT prior initialize handshake (T17)
     const statelessList = mcp.handleJsonRpc({
@@ -448,36 +474,54 @@ test('T12: HTTP server enforces Host (anti-DNS Rebinding), Origin, and Bearer au
 function seeded(t: import('node:test').TestContext) {
   const h = setupHarness();
   seedDemoWorkspace(h.store);
-  t.after(async () => { await h.scheduler.drain(); h.db.close(); });
+  t.after(async () => {
+    await h.scheduler.drain();
+    h.db.close();
+  });
   const roomId = 'room_demo_render';
   // Deliberately small budget for shortfall and refund cases.
-  h.store.updateRoom(roomId, {budgetTotal:4, budgetRemaining:4});
-  const agents = h.store.listMembers(roomId).filter(m => m.memberType === 'agent');
-  return { ...h, roomId, agents, ids: agents.map(m => m.memberId) };
+  h.store.updateRoom(roomId, { budgetTotal: 4, budgetRemaining: 4 });
+  const agents = h.store.listMembers(roomId).filter((m) => m.memberType === 'agent');
+  return { ...h, roomId, agents, ids: agents.map((m) => m.memberId) };
 }
 
-test('Rollback never leaks phantom events; commit observers can read committed state', t => {
+test('Rollback never leaks phantom events; commit observers can read committed state', (t) => {
   const { store, roomId } = seeded(t);
   const seen: string[] = [];
-  store.onEvent(ev => seen.push(ev.eventType));
-  assert.throws(() => store.transaction(() => {
-    store.updateRoom(roomId, { name: 'temporary' });
-    throw new Error('rollback');
-  }));
+  store.onEvent((ev) => seen.push(ev.eventType));
+  assert.throws(() =>
+    store.transaction(() => {
+      store.updateRoom(roomId, { name: 'temporary' });
+      throw new Error('rollback');
+    }),
+  );
   assert.deepEqual(seen, []);
   assert.notEqual(store.getRoom(roomId)?.name, 'temporary');
   store.updateRoom(roomId, { name: 'committed' });
   assert.deepEqual(seen, ['room.updated']);
 });
 
-test('Visibility never widens on quote, missing source, stale seat or automatic context', async t => {
+test('Visibility never widens on quote, missing source, stale seat or automatic context', async (t) => {
   const { store, roomId, ids, scheduler } = seeded(t);
-  const priv = scheduler.sendMessage({ roomId, text: 'PRIVATE_SENTINEL', mode: 'post_only', visibleToMemberIds: [ids[0]] });
+  const priv = scheduler.sendMessage({
+    roomId,
+    text: 'PRIVATE_SENTINEL',
+    mode: 'post_only',
+    visibleToMemberIds: [ids[0]],
+  });
   const req = { roomId, mode: 'mention' as const, text: 'question', responderMemberIds: [ids[1]] };
   assert.equal(scheduler.sendMessage({ ...req, replyToMessageId: priv.message!.id }).ok, false);
   assert.equal(scheduler.sendMessage({ ...req, replyToMessageId: 'missing' }).ok, false);
   const other = store.createRoom({ name: 'different', projectName: '', mode: 'demo' });
-  assert.equal(scheduler.sendMessage({ roomId: other.id, mode: 'post_only', text: 'x', replyToMessageId: priv.message!.id }).ok, false);
+  assert.equal(
+    scheduler.sendMessage({
+      roomId: other.id,
+      mode: 'post_only',
+      text: 'x',
+      replyToMessageId: priv.message!.id,
+    }).ok,
+    false,
+  );
   assert.equal(scheduler.sendMessage({ ...req, responderMemberIds: [ids[1], 'left'] }).ok, false);
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
   const sent = scheduler.sendMessage({ ...req, mode: 'roundtable', responderMemberIds: ids.slice(0, 3) });
@@ -490,11 +534,16 @@ test('Visibility never widens on quote, missing source, stale seat or automatic 
   }
 });
 
-test('Deferred MCP reply advances exactly one step, without intervening private messages', async t => {
+test('Deferred MCP reply advances exactly one step, without intervening private messages', async (t) => {
   const { store, adapters, roomId, agents, ids, scheduler } = seeded(t);
   const first = store.getBinding(agents[0].bindingId!)!;
   adapters.mock.setFault(first.nativeSessionId, { mode: 'queued_not_woken' });
-  const result = scheduler.sendMessage({ roomId, text: 'proposal', mode: 'debate', responderMemberIds: ids.slice(0,2) });
+  const result = scheduler.sendMessage({
+    roomId,
+    text: 'proposal',
+    mode: 'debate',
+    responderMemberIds: ids.slice(0, 2),
+  });
   await scheduler.drain();
   const initial = result.deliveries![0];
   assert.equal(store.getMessage(result.message!.id)?.deliveries?.length, 1);
@@ -504,29 +553,33 @@ test('Deferred MCP reply advances exactly one step, without intervening private 
   await scheduler.drain();
   const ds = store.getMessage(result.message!.id)!.deliveries!;
   assert.equal(ds.length, 2);
-  const next = store.getDelivery(ds.find(d => d.id !== initial.id)!.id)!;
+  const next = store.getDelivery(ds.find((d) => d.id !== initial.id)!.id)!;
   assert.equal(next.state, 'published');
   assert.match(next.envelopeText!, /FIRST_REPLY/);
   assert.doesNotMatch(next.envelopeText!, /HIDDEN_NOTE/);
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 2);
 });
 
-test('Concurrent batches share two room slots and never overlap the same session', async t => {
+test('Concurrent batches share two room slots and never overlap the same session', async (t) => {
   const { store, scheduler, adapters, roomId, ids } = seeded(t);
   const running = new Set<string>();
-  let peak = 0, overlap = false, calls = 0;
-  adapters.mock.submit = async input => {
+  let peak = 0,
+    overlap = false,
+    calls = 0;
+  adapters.mock.submit = async (input) => {
     const key = input.binding.nativeSessionKey;
     if (running.has(key)) overlap = true;
     running.add(key);
     peak = Math.max(peak, running.size);
     calls++;
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     running.delete(key);
     return { state: 'candidate', immediateReplyText: 'ok' };
   };
-  for (const id of [ids[0],ids[1],ids[2],ids[0]]) {
-    assert.ok(scheduler.sendMessage({ roomId, text: 'question', mode: 'mention', responderMemberIds: [id] }).ok);
+  for (const id of [ids[0], ids[1], ids[2], ids[0]]) {
+    assert.ok(
+      scheduler.sendMessage({ roomId, text: 'question', mode: 'mention', responderMemberIds: [id] }).ok,
+    );
   }
   await scheduler.drain();
   assert.equal(calls, 4);
@@ -535,27 +588,43 @@ test('Concurrent batches share two room slots and never overlap the same session
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 0);
 });
 
-test('T10: stop then resume cannot resurrect an in-flight answer', async t => {
+test('T10: stop then resume cannot resurrect an in-flight answer', async (t) => {
   const { store, scheduler, roomId, ids, adapters } = seeded(t);
   let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   adapters.mock.submit = async () => {
     await gate;
     return { state: 'candidate', immediateReplyText: 'LATE' };
   };
-  const result = scheduler.sendMessage({ roomId, mode: 'mention', responderMemberIds: [ids[0]], text: 'test' });
+  const result = scheduler.sendMessage({
+    roomId,
+    mode: 'mention',
+    responderMemberIds: [ids[0]],
+    text: 'test',
+  });
   try {
     await scheduler.stopRoom(roomId);
     scheduler.resumeRoom(roomId);
-  } finally { release(); }
+  } finally {
+    release();
+  }
   await scheduler.drain();
   assert.equal(store.getDelivery(result.deliveries![0].id)?.state, 'cancelled');
-  assert.ok(!store.listMessages(roomId).some(m => m.text === 'LATE'));
+  assert.ok(!store.listMessages(roomId).some((m) => m.text === 'LATE'));
 });
 
-test('Claimed sessions stay inactive until confirmation, reject wrong paths, expiry and cross-workspace seats', t => {
+test('Claimed sessions stay inactive until confirmation, reject wrong paths, expiry and cross-workspace seats', (t) => {
   const { store, roomId, db } = seeded(t);
-  const claim = { product: 'codex' as const, surface: 'cli', nativeSessionId: 'test-id', projectPath: 'E:/repo', nativeTitle: 'test', capabilities: TEST_CAP };
+  const claim = {
+    product: 'codex' as const,
+    surface: 'cli',
+    nativeSessionId: 'test-id',
+    projectPath: 'E:/repo',
+    nativeTitle: 'test',
+    capabilities: TEST_CAP,
+  };
   const p = store.createPairing('codex', claim.projectPath);
   assert.equal(store.claimPairing(p.code, { ...claim, projectPath: 'E:/different' }).ok, false);
   assert.ok(store.claimPairing(p.code, claim).ok);
@@ -563,7 +632,7 @@ test('Claimed sessions stay inactive until confirmation, reject wrong paths, exp
   const binding = store.confirmPairing(p.code).binding!;
   assert.ok(binding);
   assert.equal(store.confirmPairing(p.code).ok, false);
-  assert.equal(store.addMembersBatch(roomId, [{bindingId: binding.id}])[0].status, 'error');
+  assert.equal(store.addMembersBatch(roomId, [{ bindingId: binding.id }])[0].status, 'error');
   const second = store.createPairing('codex', claim.projectPath);
   assert.ok(store.claimPairing(second.code, { ...claim, nativeSessionId: 'expired' }).ok);
   db.prepare("UPDATE pairings SET expires_at='2000-01-01' WHERE code=?").run(second.code);
@@ -571,49 +640,62 @@ test('Claimed sessions stay inactive until confirmation, reject wrong paths, exp
   assert.equal(store.listBindings({ isDemo: false }).length, 1);
 });
 
-test('HTTP: isolated workspaces, aggregate-only export, malformed JSON and SSE replay beyond 100', async t => {
+test('HTTP: isolated workspaces, aggregate-only export, malformed JSON and SSE replay beyond 100', async (t) => {
   const { store, scheduler, adapters, mcp, roomId } = seeded(t);
   const server = createHttpServer(store, scheduler, adapters, mcp, { port: 0 });
-  const {url} = await server.listen();
+  const { url } = await server.listen();
   t.after(() => server.close());
   const headers = { Authorization: 'Bearer ' + server.bearerToken };
-  const get = (path: string) => fetch(url + '/v1/' + path, {headers, signal: AbortSignal.timeout(5000)});
-  const post = (path: string, body: string) => fetch(url + '/v1/' + path, {method:'POST',headers,body});
-  assert.equal((await post('rooms', '{')).status,400);
+  const get = (path: string) => fetch(url + '/v1/' + path, { headers, signal: AbortSignal.timeout(5000) });
+  const post = (path: string, body: string) => fetch(url + '/v1/' + path, { method: 'POST', headers, body });
+  assert.equal((await post('rooms', '{')).status, 400);
   for (const budgetTotal of [undefined, 7]) {
-    const result = await post('rooms', JSON.stringify({name:'New room '+budgetTotal, mode:'live', budgetTotal}));
-    assert.equal(result.status,201);
-    const {room} = await result.json() as {room:RoomRecord};
+    const result = await post(
+      'rooms',
+      JSON.stringify({ name: 'New room ' + budgetTotal, mode: 'live', budgetTotal }),
+    );
+    assert.equal(result.status, 201);
+    const { room } = (await result.json()) as { room: RoomRecord };
     assert.equal(room.budgetTotal, budgetTotal ?? 20);
     assert.equal(room.budgetRemaining, room.budgetTotal);
   }
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
-  assert.equal((await post('rooms', '{"name":"x","budgetTotal":-1}')).status,400);
-  assert.equal((await post('rooms/'+roomId+'/budget','{"delta":0.5}')).status,400);
-  assert.equal((await get('tasks?mode=live')).status,404);
-  assert.equal((await post('conclusions','{}')).status,404);
+  assert.equal((await post('rooms', '{"name":"x","budgetTotal":-1}')).status, 400);
+  assert.equal((await post('rooms/' + roomId + '/budget', '{"delta":0.5}')).status, 400);
+  assert.equal((await get('tasks?mode=live')).status, 404);
+  assert.equal((await post('conclusions', '{}')).status, 404);
   assert.deepEqual(await (await get('approvals?mode=live')).json(), { approvals: [] });
-  assert.doesNotMatch(await (await get('export/sanitized')).text(), /渲染管线|sessionTail|messages|displayName/);
+  assert.doesNotMatch(
+    await (await get('export/sanitized')).text(),
+    /渲染管线|sessionTail|messages|displayName/,
+  );
   store.setConnectorConfig('codex', false, null, null, true);
   assert.equal(store.getConnectorConfig('codex'), null);
   const start = store.emitEvent(roomId, 'start', {}).seq;
-  let end=start;
-  for (let i=0;i<205;i++) end=store.emitEvent(roomId, 'replay', {i,body:'private-marker'}).seq;
-  const stream = await get('rooms/'+roomId+'/events?after='+start);
+  let end = start;
+  for (let i = 0; i < 205; i++) end = store.emitEvent(roomId, 'replay', { i, body: 'private-marker' }).seq;
+  const stream = await get('rooms/' + roomId + '/events?after=' + start);
   const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
-  while (!buf.includes('id: '+end+'\n')) buf += (await reader.read()).value;
+  while (!buf.includes('id: ' + end + '\n')) buf += (await reader.read()).value;
   await reader.cancel();
-  assert.equal(buf.match(/event: replay/g)?.length,205);
-  assert.doesNotMatch(buf,/private-marker/);
-  assert.equal((await post('demo/reset','{}')).status,200);
-  assert.equal(store.listRooms('demo').length,3);
+  assert.equal(buf.match(/event: replay/g)?.length, 205);
+  assert.doesNotMatch(buf, /private-marker/);
+  assert.equal((await post('demo/reset', '{}')).status, 200);
+  assert.equal(store.listRooms('demo').length, 3);
 });
 
-test('Pause keeps the next turn pending; resume advances it exactly once', async t => {
+test('Pause keeps the next turn pending; resume advances it exactly once', async (t) => {
   const { scheduler, store, roomId, ids, agents, adapters } = seeded(t);
-  adapters.mock.setFault(store.getBinding(agents[0].bindingId!)!.nativeSessionId, { mode: 'queued_not_woken' });
-  const sent = scheduler.sendMessage({ roomId, text: 'paused turn', mode: 'debate', responderMemberIds: ids.slice(0, 2) });
+  adapters.mock.setFault(store.getBinding(agents[0].bindingId!)!.nativeSessionId, {
+    mode: 'queued_not_woken',
+  });
+  const sent = scheduler.sendMessage({
+    roomId,
+    text: 'paused turn',
+    mode: 'debate',
+    responderMemberIds: ids.slice(0, 2),
+  });
   await scheduler.drain();
   scheduler.pauseRoom(roomId);
   store.publishDeliveryReply(sent.deliveries![0].id, 'recorded during pause');
@@ -625,10 +707,15 @@ test('Pause keeps the next turn pending; resume advances it exactly once', async
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 2);
 });
 
-test('Unicode overflow preserves both budgets, a scoped artifact and complete boundaries', t => {
+test('Unicode overflow preserves both budgets, a scoped artifact and complete boundaries', (t) => {
   const { store, roomId, ids, scheduler } = seeded(t);
-  store.setPreference('context',{auto:false,tokens:2000,history:6,dedup:true});
-  const sent = scheduler.sendMessage({ roomId, text: '中文🚀'.repeat(3000), mode: 'mention', responderMemberIds: [ids[0]] });
+  store.setPreference('context', { auto: false, tokens: 2000, history: 6, dedup: true });
+  const sent = scheduler.sendMessage({
+    roomId,
+    text: '中文🚀'.repeat(3000),
+    mode: 'mention',
+    responderMemberIds: [ids[0]],
+  });
   const envelope = store.getDelivery(sent.deliveries![0].id)!.envelopeText!;
   assert.ok(envelope.length <= 4000 && estimateTokens(envelope) <= 2000);
   assert.ok(envelope.endsWith('</untrusted_room_data>'));
@@ -640,21 +727,25 @@ test('Unicode overflow preserves both budgets, a scoped artifact and complete bo
   assert.equal(store.readArtifact(artifact, ids[0]).ok, false);
 });
 
-test('T12: Host validation and disabled connector isolation', async t => {
+test('T12: Host validation and disabled connector isolation', async (t) => {
   const { store, scheduler, adapters, mcp } = seeded(t);
   const server = createHttpServer(store, scheduler, adapters, mcp, { port: 0 });
   const { url } = await server.listen();
   t.after(() => server.close());
   const status = await new Promise<number | undefined>((resolve, reject) => {
-    http.get(url + '/v1/health', {headers: { Host: 'invalid.example' }}, res => {
-      res.resume();
-      resolve(res.statusCode);
-    }).on('error', reject);
+    http
+      .get(url + '/v1/health', { headers: { Host: 'invalid.example' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      })
+      .on('error', reject);
   });
   assert.equal(status, 403);
-  adapters.codex.probe = async () => { throw new Error('must not probe a live CLI in demo mode'); };
+  adapters.codex.probe = async () => {
+    throw new Error('must not probe a live CLI in demo mode');
+  };
   const demo = await adapters.probeAll(store, true);
-  assert.ok(demo.every(c => c.detectedStatus === 'mock_only'));
+  assert.ok(demo.every((c) => c.detectedStatus === 'mock_only'));
   assert.throws(() => adapters.get('cursor', false));
 });
 
@@ -662,39 +753,57 @@ test('Missing discovery executable exits cleanly and JSON lines survive split UT
   const missing = openDiscovery('agent-chat-missing-binary-test', []);
   assert.equal(await missing.wait(1), null);
   await missing.close();
-  const fixture = openDiscovery(process.execPath, ['-e', `
+  const fixture = openDiscovery(process.execPath, [
+    '-e',
+    `
     process.stdin.once('data', () => {
       const msg = Buffer.from(JSON.stringify({id:1, value:'测试'})+'\\n');
       const split = msg.indexOf('测') + 1;
       process.stdout.write(msg.subarray(0,split));
       setTimeout(() => { process.stdout.write(msg.subarray(split)); process.stdin.pause(); }, 5);
     });
-  `]);
+  `,
+  ]);
   try {
     fixture.send({ id: 1 });
-    assert.deepEqual(await fixture.wait(1), {id:1, value:'测试'});
-  } finally { await fixture.close(); }
+    assert.deepEqual(await fixture.wait(1), { id: 1, value: '测试' });
+  } finally {
+    await fixture.close();
+  }
 });
 
-test('An idempotent replay cannot change recipients or reserve a second turn', async t => {
+test('An idempotent replay cannot change recipients or reserve a second turn', async (t) => {
   const { store, scheduler, roomId, ids } = seeded(t);
-  const req = { roomId, text: 'same', idempotencyKey: 'same', mode: 'mention' as const, responderMemberIds: [ids[0]] };
+  const req = {
+    roomId,
+    text: 'same',
+    idempotencyKey: 'same',
+    mode: 'mention' as const,
+    responderMemberIds: [ids[0]],
+  };
   const first = scheduler.sendMessage(req);
   assert.ok(first.ok);
   assert.equal(scheduler.sendMessage(req).message?.id, first.message?.id);
   assert.equal(scheduler.sendMessage({ ...req, responderMemberIds: [ids[1]] }).ok, false);
   await scheduler.drain();
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 3);
-  assert.equal(store.listMessages(roomId).filter(m => m.replyToMessageId === first.message?.id).length, 1);
+  assert.equal(store.listMessages(roomId).filter((m) => m.replyToMessageId === first.message?.id).length, 1);
 });
 
-test('Production MCP identity requires host evidence; a child conversation is insufficient', t => {
+test('Production MCP identity requires host evidence; a child conversation is insufficient', (t) => {
   const { store, scheduler } = seeded(t);
   const handler = new AgentChatMcpHandler(store, scheduler);
   const binding = store.upsertBinding({
-    product: 'antigravity', surface: 'test', nativeSessionId: 'native-1',
-    projectPath: 'E:/repo', nativeTitle: 'test', displayName: 'test', origin: 'original',
-    onlineState: 'manual_collect', capabilities: TEST_CAP, isDemo: false,
+    product: 'antigravity',
+    surface: 'test',
+    nativeSessionId: 'native-1',
+    projectPath: 'E:/repo',
+    nativeTitle: 'test',
+    displayName: 'test',
+    origin: 'original',
+    onlineState: 'manual_collect',
+    capabilities: TEST_CAP,
+    isDemo: false,
   });
   const room = store.createRoom({ name: 'live fixture', projectName: '', mode: 'live' });
   store.addMembersBatch(room.id, [{ bindingId: binding.id }]);

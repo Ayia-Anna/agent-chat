@@ -15,6 +15,7 @@ const simulation = `
 import assert from 'node:assert/strict';
 import {createInterface} from 'node:readline';
 const mode=new URL(import.meta.url).hash.slice(1);
+const desktop=mode.startsWith('desktop');
 const thread={id:'source',model:'model1',reasoningEffort:null,projectId:'project',cwd:process.cwd(),status:{type:'idle'}};
 const roots=[thread.cwd], ask={id:'call_color',type:'agentMessage',phase:'final_answer',delivery:'async',
   questions:[{title:'Color?',options:['Red','Blue']}],text:'Color?'};
@@ -37,16 +38,39 @@ for await (const line of createInterface({input:process.stdin})){
    result={thread:{...thread,id:'branch',forkedFromId:thread.id},sandbox:{type:'workspaceWrite'},model:thread.model,runtimeWorkspaceRoots:roots};
  }
  if(method==='thread/queue/list')result={data:[]};
+ if(method==='thread/queue/add'){
+   assert.ok(desktop);assert.equal(p.threadId,'source');
+   if(!started++){
+     assert.equal(p.input[0].text,'original job');
+   }else{
+     assert.equal(started,2);assert.ok(mode==='desktop'||mode==='desktop-open');
+     assert.equal(p.clientUserMessageId,clientId+':answer:first');
+     assert.equal(p.input.length,1);assert.ok(p.input[0].text.includes('Blue'));
+     assert.ok(!p.input[0].text.includes('original job'));
+     turn='second';answer='Blue';
+   }
+   clientId=p.clientUserMessageId;
+   result={queuedSubmission:{id:'queue-'+turn,clientUserMessageId:clientId}};
+   send({method:'turn/completed',params:{threadId:'source',turn:{id:turn}}});
+ }
  if(method==='thread/turns/list'){
    const items=[{type:'userMessage',clientId}];
-   if(p.itemsView==='full'&&turn==='first')items.push(ask);
+   if(p.itemsView==='full'&&turn==='first'){
+     items.push(ask);
+     if(mode==='desktop-change'&&ended)items.push({type:'userMessage',clientId:'other'});
+     if(started&&desktop)ended=true;
+   }
    if(inputId)items.push({type:'userMessage',clientId:inputId});
    items.push({id:'msg_reply',type:'agentMessage',phase:'final_answer',text:answer || ''});
-   result={data:!started?[]:[{id:turn,status:mode!=='continue'&&!ended&&!answer?'inProgress':'completed',items}]};
+   result={data:!started?[]:[{id:turn,status:mode==='desktop-open'&&!answer?'interrupted':!desktop&&mode!=='continue'&&!ended&&!answer?'inProgress':'completed',items}]};
  }
  if(method==='turn/start'||method==='turn/steer'){
+   if(mode==='desktop-open'&&method==='turn/steer'){
+     assert.equal(p.threadId,'source');assert.equal(p.expectedTurnId,'first');
+     send({id,error:{code:-1,message:'thread not found: source'}});continue;
+   }
    assert.equal(p.threadId,'branch');
-   if(method==='turn/start')assert.equal(p.sandboxPolicy.type,'workspaceWrite');
+   if(method==='turn/start'){assert.equal(p.sandboxPolicy.type,'workspaceWrite');assert.equal(p.approvalPolicy,'on-request');}
    if(mode==='race' && method==='turn/steer'){
      assert.ok(!ended);ended=true;send({id,error:{code:-1,message:'no active turn'}});continue;
    }
@@ -76,8 +100,9 @@ for await (const line of createInterface({input:process.stdin})){
 }
 process.exit();`;
 
-for (const mode of ['steer', 'continue', 'race']) {
-  test('writable Codex branch handles async question via ' + mode, { timeout: 15000 }, async (t) => {
+for (const mode of ['steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
+  const desktop = mode.startsWith('desktop');
+  test('Codex handles async question via ' + mode, { timeout: 15000 }, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ac-branch-rpc-'));
     const previous = process.env.NODE_OPTIONS;
     t.after(() => {
@@ -100,7 +125,7 @@ for (const mode of ['steer', 'continue', 'race']) {
       envelopeText: 'original job',
       promptText: 'original job',
       isDemo: false,
-      codexProject: { projectId: 'project', roots: [process.cwd()], accountKey },
+      codexProject: desktop ? undefined : { projectId: 'project', roots: [process.cwd()], accountKey },
       adoptCodexBranch: (id) => {
         events.push(id);
         return true;
@@ -117,7 +142,9 @@ for (const mode of ['steer', 'continue', 'race']) {
         events.push('continue ' + turn);
         return true;
       },
-      onRunning: (turn) => events.push(turn!),
+      onRunning: (turn) => {
+        if (turn) events.push(turn);
+      },
       interaction: async (req) => {
         assert.equal(req.questions.length, 1);
         const q = req.questions[0];
@@ -126,14 +153,19 @@ for (const mode of ['steer', 'continue', 'race']) {
         return { answers: { [q.id]: ['Blue'] } };
       },
     });
+    if (mode === 'desktop-change') {
+      assert.equal(result.state, 'ambiguous');
+      assert.deepEqual(events, ['commit', 'first', 'Color?']);
+      return;
+    }
     assert.equal(result.state, 'candidate', result.errorText ?? '');
     assert.equal(result.immediateReplyText, 'Blue');
     assert.deepEqual(events, [
-      'branch',
+      ...(desktop ? [] : ['branch']),
       'commit',
       'first',
       'Color?',
-      ...(mode !== 'continue' ? ['steer first'] : []),
+      ...((!desktop && mode !== 'continue') || mode === 'desktop-open' ? ['steer first'] : []),
       ...(mode !== 'steer' ? ['continue first', 'second'] : []),
     ]);
   });

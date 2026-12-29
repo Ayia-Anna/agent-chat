@@ -25,7 +25,9 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({
-  section, setSection, updates,
+  section,
+  setSection,
+  updates,
   workspaceMode,
   onChangeWorkspaceMode,
   onMutated,
@@ -105,7 +107,7 @@ export function SettingsView({
           className={section === 'context' ? 'room-item active' : 'room-item'}
           onClick={() => setSection('context')}
         >
-          <span>群聊上下文</span>
+          <span>群聊偏好</span>
           <span className="idx">04</span>
         </button>
         <button
@@ -136,13 +138,17 @@ export function SettingsView({
                   : section === 'prefs'
                     ? '工作区模式'
                     : section === 'context'
-                      ? '群聊上下文'
-                      : section === 'updates' ? '检查更新' : '数据与隐私'}
+                      ? '群聊偏好'
+                      : section === 'updates'
+                        ? '检查更新'
+                        : '数据与隐私'}
               </span>
             </div>
-            {section === 'connectors' && <button onClick={load}>
-              {workspaceMode === 'demo' ? '刷新演示连接' : '↻ 重新探测本机连接器'}
-            </button>}
+            {section === 'connectors' && (
+              <button onClick={load}>
+                {workspaceMode === 'demo' ? '刷新演示连接' : '↻ 重新探测本机连接器'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -215,16 +221,23 @@ export function SettingsView({
               <div className="workspace-choice">
                 <div>
                   <strong>{workspaceMode === 'live' ? '真实工作区' : '演示区'}</strong>
-                  <p>{workspaceMode === 'live'
-                    ? '群聊可调用已授权的本机成员。想先体验功能，可以进入演示区，使用示例群和模拟回复。'
-                    : '仅使用示例数据和模拟回复，不调用真实模型。重新加载工作台会回到真实工作区。'}</p>
+                  <p>
+                    {workspaceMode === 'live'
+                      ? '群聊可调用已授权的本机成员。想先体验功能，可以进入演示区，使用示例群和模拟回复。'
+                      : '仅使用示例数据和模拟回复，不调用真实模型。重新加载工作台会回到真实工作区。'}
+                  </p>
                 </div>
-                <button className="btn-outline" onClick={() => onChangeWorkspaceMode(workspaceMode === 'live' ? 'demo' : 'live')}>
+                <button
+                  className="btn-outline"
+                  onClick={() => onChangeWorkspaceMode(workspaceMode === 'live' ? 'demo' : 'live')}
+                >
                   <Icon name="swap" size={16} />
                   {workspaceMode === 'live' ? '进入演示区' : '返回真实工作区'}
                 </button>
               </div>
-              <p className="workspace-note">两个工作区的数据相互隔离。切换后，原工作区正在执行的任务会继续运行。</p>
+              <p className="workspace-note">
+                两个工作区的数据相互隔离。切换后，原工作区正在执行的任务会继续运行。
+              </p>
               <div className="list-section-head">
                 <span>讨论管理</span>
                 <span className="line-fill" />
@@ -240,7 +253,7 @@ export function SettingsView({
             </div>
           )}
 
-          {section === 'context' && <ContextSettings />}
+          {section === 'context' && <ChatPreferences onMutated={onMutated} />}
           {section === 'privacy' && (
             <div>
               <div className="list-section-head">
@@ -257,19 +270,24 @@ export function SettingsView({
                 >
                   查看脱敏导出摘要
                 </button>
-                <button className="btn-outline" title="本次运行最近 500 条记录，含两个工作区，省略正文、路径和账号"
-                  onClick={async()=>{
-                    try{
-                      const data=await apiFetch('/v1/diagnostics');
-                      const json=JSON.stringify(data,null,2);
+                <button
+                  className="btn-outline"
+                  title="本次运行最近 500 条记录，含两个工作区，省略正文、路径和账号"
+                  onClick={async () => {
+                    try {
+                      const data = await apiFetch('/v1/diagnostics');
+                      const json = JSON.stringify(data, null, 2);
                       setExportData(json);
-                      const link=document.createElement('a');
-                      link.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));
-                      link.download='agent-chat-diagnostics.json';
+                      const link = document.createElement('a');
+                      link.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+                      link.download = 'agent-chat-diagnostics.json';
                       link.click();
-                      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-                    }catch(e){setExportData((e as Error).message)}
-                  }}>
+                      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+                    } catch (e) {
+                      setExportData((e as Error).message);
+                    }
+                  }}
+                >
                   导出运行诊断
                 </button>
                 <button
@@ -383,29 +401,127 @@ function OpenCodeAccess({ reload }: { reload: () => void }) {
 }
 
 type ContextBudget = { auto: boolean; tokens: number; history: number; dedup: boolean };
-function ContextSettings() {
-  const [value, setValue] = useState<ContextBudget>();
-  const [status, setStatus] = useState('');
-  const [saving, setSaving] = useState(false);
+type ChatPrefs = { defaultRoomBudget: number; context?: ContextBudget };
+
+function ChatPreferences({ onMutated }: { onMutated: () => void }) {
+  const [prefs, setPrefs] = useState<ChatPrefs>();
+  const [error, setError] = useState('');
   useEffect(() => {
     const ac = new AbortController();
-    apiFetch<{ preferences: { context?: ContextBudget } }>('/v1/preferences', { signal: ac.signal })
-      .then(({ preferences }) =>
-        setValue(preferences.context ?? { auto: true, tokens: 8192, history: 3, dedup: true }),
-      )
+    apiFetch<{ preferences: ChatPrefs }>('/v1/preferences', { signal: ac.signal })
+      .then(({ preferences }) => setPrefs(preferences))
       .catch((e) => {
-        if (!ac.signal.aborted) setStatus(e.message);
+        if (!ac.signal.aborted) setError(e.message);
       });
     return () => ac.abort();
   }, []);
-  if (!value) return <p>{status || '正在读取设置…'}</p>;
+  if (error) return <p role="alert">{error}</p>;
+  if (!prefs) return <p>正在读取设置…</p>;
+  return (
+    <div style={{ maxWidth: 650 }}>
+      <DefaultRoomBudget initial={prefs.defaultRoomBudget} onMutated={onMutated} />
+      <ContextSettings initial={prefs.context} />
+    </div>
+  );
+}
+
+function DefaultRoomBudget({ initial, onMutated }: { initial: number; onMutated: () => void }) {
+  const [current, setCurrent] = useState(initial);
+  const [draft, setDraft] = useState(String(initial));
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  const limit = Number(draft);
+  const valid = Number.isSafeInteger(limit) && limit > 0;
+
+  async function save() {
+    if (saving || !valid || current === limit) return;
+    setSaving(true);
+    setError('');
+    try {
+      const { preferences } = await apiFetch<{ preferences: ChatPrefs }>('/v1/preferences', {
+        method: 'PATCH',
+        body: JSON.stringify({ defaultRoomBudget: limit }),
+      });
+      setCurrent(preferences.defaultRoomBudget);
+      setDraft(String(preferences.defaultRoomBudget));
+      setSaved(true);
+      onMutated();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="list-section-head">
+        默认发言上限
+        <span className="line-fill" />
+      </div>
+      <div className="field" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+        <label>
+          <input
+            aria-label="默认发言上限"
+            aria-invalid={!valid}
+            required
+            type="number"
+            min={1}
+            max={Number.MAX_SAFE_INTEGER}
+            step={1}
+            style={{ width: 120 }}
+            value={draft}
+            disabled={saving}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setSaved(false);
+              setError('');
+            }}
+          />{' '}
+          次
+        </label>
+        <button
+          className="btn-primary"
+          aria-label="保存默认发言上限"
+          disabled={saving || !valid || current === limit}
+        >
+          {saving ? '保存中' : '保存'}
+        </button>
+        {!valid || error ? (
+          <span role="alert" style={{ color: 'var(--danger)' }}>
+            {error || '请输入正整数'}
+          </span>
+        ) : (
+          saved && <span role="status">默认发言上限已保存</span>
+        )}
+      </div>
+      <p className="workspace-note">
+        适用于新群和跟随默认值的群聊。单独设置过上限的群聊不受影响。
+        调高上限后可在群内补充额度，调低时剩余额度最多保留到新上限。
+      </p>
+    </form>
+  );
+}
+
+function ContextSettings({ initial }: { initial?: ContextBudget }) {
+  const [value, setValue] = useState<ContextBudget>(
+    initial ?? { auto: true, tokens: 8192, history: 3, dedup: true },
+  );
+  const [status, setStatus] = useState('');
+  const [saving, setSaving] = useState(false);
   function update(change: Partial<ContextBudget>) {
-    setValue((v) => ({ ...v!, ...change }));
+    setValue((v) => ({ ...v, ...change }));
     setStatus('');
   }
   return (
     <form
-      style={{ maxWidth: 650, display: 'grid', gap: 18 }}
+      style={{ display: 'grid', gap: 18 }}
       onSubmit={async (e) => {
         e.preventDefault();
         setSaving(true);
@@ -419,8 +535,17 @@ function ContextSettings() {
         }
       }}
     >
-      <div className="list-section-head">每次发送给成员的群聊内容</div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
+      <div className="list-section-head">
+        每次发送给成员的群聊内容
+        <span className="line-fill" />
+      </div>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
+          gap: 18,
+        }}
+      >
         <label className="field">
           预算上限（估算 Token）
           <input

@@ -96,7 +96,8 @@ export const MentionEditor = forwardRef<HTMLDivElement, Props>(function MentionE
       nodes.push(document.createTextNode(draft.text.slice(i, t.start)), chip);
       i = t.start + t.label.length;
     }
-    nodes.push(document.createTextNode(draft.text.slice(i)));
+    // An empty text node after a browser-inserted <br> looks like a real line break to read().
+    if (draft.text) nodes.push(document.createTextNode(draft.text.slice(i)));
     el.replaceChildren(...nodes);
     if (pos !== undefined) caret(el, pos);
   }, [draft]);
@@ -114,7 +115,6 @@ export const MentionEditor = forwardRef<HTMLDivElement, Props>(function MentionE
       className="mention-editor"
       contentEditable="plaintext-only"
       suppressContentEditableWarning
-      data-empty={!draft.text}
       onClick={(e) => {
         props.onClick?.(e);
         const id = (e.target as HTMLElement).dataset.seat;

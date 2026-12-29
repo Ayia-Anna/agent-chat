@@ -44,6 +44,7 @@ function scopes({ roomId, eventType }: Change, active: string): Scope[] {
     case 'approval.resolved':
       return ['approvals'];
     case 'dispatch.updated':
+      return roomId === null || current ? ['desk'] : [];
     case 'worktree.updated':
       return current ? ['desk'] : [];
     case 'room.created':

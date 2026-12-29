@@ -88,6 +88,8 @@ test('SSE isolates delivery updates to the active timeline and batches related i
   });
   assert.deepEqual(refresh(event('approval.expired', null)), { ...initialRefresh, approvals: 1 });
   assert.deepEqual(refresh(event('worktree.updated', 'open')), { ...initialRefresh, desk: 1 });
+  assert.deepEqual(refresh(event('dispatch.updated', null)), { ...initialRefresh, desk: 1 });
+  assert.equal(refresh(event('dispatch.updated', 'background')), initialRefresh);
   const question = event('interaction.updated', 'open');
   assert.deepEqual(refresh(question, question), { ...initialRefresh, interactions: 1 });
   assert.equal(refresh(event('interaction.updated', 'background')), initialRefresh);

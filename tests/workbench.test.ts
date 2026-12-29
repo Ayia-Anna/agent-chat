@@ -148,12 +148,18 @@ test('inline review is scoped to one delivery, refreshes late replies and persis
   });
   await scheduler.drain();
   const [a, b, c] = msg.deliveries!.map((d) => d.id);
+  assert.equal(store.getDelivery(a)?.state, 'accepted');
+  assert.equal(store.getDelivery(b)?.state, 'queued_not_woken');
   store.updateDeliveryState(a, {
     state: 'cancelled',
     reasonCode: 'owner_stopped',
     errorText: 'stopped_by_user',
   });
+  await scheduler.drain();
+  assert.equal(store.getDelivery(b)?.state, 'accepted');
+  assert.equal(store.getDelivery(c)?.state, 'queued_not_woken');
   store.updateDeliveryState(b, { state: 'failed', errorText: 'offline' });
+  await scheduler.drain();
   assert.equal(store.getDelivery(c)?.state, 'accepted');
   const review = (id: string, action: string, room = roomId, updatedAt = store.getDelivery(id)!.updatedAt) =>
     fetch(url + '/v1/rooms/' + room + '/deliveries/' + id + '/review', {
@@ -208,6 +214,7 @@ test('group settings expose journal file paths on load and after saving a dispat
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
+      defaultRoomBudget: 20,
       limits: [{ product: 'codex', used: 0, ceiling: ceiling ?? null }],
       journal: scheduler.journal!.paths(roomId),
     });
@@ -560,6 +567,94 @@ test('isolated Git write, approval consumed once, stale proof rejected', async (
   await assert.rejects(
     workspace(store, roomId, { id: tree.id, action: 'premerge', version: tested.tree!.version }),
   );
+});
+
+test('sequential mentions report every reserved seat and replace it with the actual reply or pass', async (t) => {
+  const { store, scheduler, adapters, roomId, ids, calls } = fixture(t);
+  adapters.codex.submit = async (input) => {
+    calls.push(input.recipientDisplayName);
+    return { state: 'accepted' };
+  };
+  const sent = scheduler.sendMessage({
+    roomId,
+    mode: 'mention',
+    inline: true,
+    text: '@a 先分析，再给 @b 审核，@c 补充',
+    responderMemberIds: ids,
+  });
+  await scheduler.drain();
+  const id = sent.message!.id;
+  assert.deepEqual(calls, ['a']);
+  assert.equal(sent.deliveries?.length, 1);
+  const later = ids
+    .slice(1)
+    .map((memberId, i) => ({ memberId, displayName: ['b', 'c'][i], order: i + 1, status: 'reserved' }));
+  assert.deepEqual(sent.message!.reservations, later);
+  assert.deepEqual(store.getMessage(id)?.reservations, later);
+  const app = createHttpServer(store, scheduler, adapters, new AgentChatMcpHandler(store, scheduler), {
+    port: 0,
+  });
+  const { url } = await app.listen();
+  t.after(() => app.close());
+  async function watch() {
+    const res = await fetch(url + '/v1/rooms/' + roomId + '/messages?afterSeq=1&watch=' + id, {
+      headers: { Authorization: 'Bearer ' + app.bearerToken },
+    });
+    const data = (await res.json()) as {
+      messages: import('@agent-chat/shared').MessageRecord[];
+      deliveryUpdates: Record<string, import('@agent-chat/shared').DeliveryRecord[]>;
+      reservationUpdates: Record<string, import('@agent-chat/shared').SpeakerReservation[]>;
+    };
+    assert.ok(data.messages.every((m) => !m.reservations));
+    return { deliveries: data.deliveryUpdates[id], seats: data.reservationUpdates[id] };
+  }
+  assert.deepEqual((await watch()).seats, later);
+  assert.ok(store.publishDeliveryReply(sent.deliveries![0].id, '请 @b 审核方案').ok);
+  await scheduler.drain();
+  const second = await watch();
+  assert.deepEqual(second.seats, [later[1]]);
+  assert.deepEqual(
+    second.deliveries.map((d) => d.targetMemberId),
+    ids.slice(0, 2),
+  );
+  assert.ok(store.publishDeliveryReply(second.deliveries[1].id, '<ac-pass/>').ok);
+  await scheduler.drain();
+  const last = await watch();
+  assert.deepEqual(last.seats, []);
+  assert.deepEqual(
+    last.deliveries.map((d) => d.targetMemberId),
+    ids,
+  );
+  assert.equal(last.deliveries[1].reasonCode, 'passed');
+  assert.deepEqual(calls, ['a', 'b', 'c']);
+  assert.equal(store.listMessages(roomId).length, 2);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 9);
+});
+
+test('stopping a discussion releases unsent seats without inventing passes or deliveries', async (t) => {
+  const { store, scheduler, adapters, roomId, ids } = fixture(t);
+  adapters.codex.submit = async () => ({ state: 'accepted' });
+  const sent = scheduler.sendMessage({
+    roomId,
+    mode: 'mention',
+    inline: true,
+    text: '@所有成员 讨论',
+    responderMemberIds: ids,
+  });
+  await scheduler.drain();
+  scheduler.pauseRoom(roomId);
+  assert.deepEqual(
+    store.getMessage(sent.message!.id)?.reservations?.map((r) => r.status),
+    ['reserved', 'reserved'],
+  );
+  await scheduler.stopRoom(roomId);
+  const stopped = store.getMessage(sent.message!.id)!;
+  assert.deepEqual(
+    stopped.reservations?.map((r) => r.status),
+    ['released', 'released'],
+  );
+  assert.equal(stopped.deliveries?.length, 1);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 11);
 });
 
 test('natural discussion uses fresh context, merges pending mentions and allows a citation', async (t) => {
@@ -1117,16 +1212,18 @@ test('T08 lease wait resumes after a crash without replaying a submitted request
 });
 
 test('T08 restart resumes Codex preflight only, never a possibly sent prompt', async (t) => {
-  const { store, scheduler, roomId, ids, adapters, db } = fixture(t);
+  const { store, scheduler, roomId, ids, bindings, adapters, db } = fixture(t);
   adapters.codex.submit = async () => ({ state: 'running' });
-  const sent = scheduler.sendMessage({
-    roomId,
-    mode: 'independent',
-    text: 'read',
-    responderMemberIds: ids.slice(0, 2),
-  });
+  const other = store.createRoom({ name: 'other', projectName: '', mode: 'live', budgetTotal: 12 });
+  const second = store.addMembersBatch(other.id, [{ bindingId: bindings[1].id }])[0].member!;
+  const send = (roomId: string, seat: string) =>
+    scheduler.sendMessage({ roomId, mode: 'independent', text: 'read', responderMemberIds: [seat] })
+      .deliveries![0];
+  const a = send(roomId, ids[0]);
+  const b = send(other.id, second.memberId);
   await scheduler.drain();
-  const [a, b] = sent.deliveries!;
+  assert.equal(store.getDelivery(a.id)?.state, 'running');
+  assert.equal(store.getDelivery(b.id)?.state, 'running');
   db.prepare(
     "UPDATE deliveries SET state='submitting',native_request_id=?,native_turn_id=NULL WHERE id=?",
   ).run('preflight-' + a.id, a.id);
@@ -1146,7 +1243,8 @@ test('T08 restart resumes Codex preflight only, never a possibly sent prompt', a
   assert.deepEqual(attempts, [a.id]);
   assert.equal(store.getDelivery(a.id)?.state, 'running');
   assert.equal(store.getDelivery(b.id)?.state, 'unknown_submit');
-  assert.equal(store.getRoom(roomId)?.budgetRemaining, 10);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 11);
+  assert.equal(store.getRoom(other.id)?.budgetRemaining, 11);
 });
 
 test('inline mentions: one manager, no echo, optional silence, no self loop', async (t) => {
@@ -2104,4 +2202,127 @@ test('parallel worktrees stay isolated and merge checks reject a changed destina
   git('add', 'file.js');
   git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'updated');
   await assert.rejects(workspace(store, roomId, { id: one.id, action: 'premerge', version }), /基准/);
+});
+
+function serialFixture(t: import('node:test').TestContext) {
+  const data = fixture(t);
+  const { scheduler, store, roomId, ids, adapters } = data;
+  const sent: { name: string; text: string; envelope: string; id: string }[] = [];
+  adapters.codex.submit = async (input) => {
+    sent.push({
+      name: input.recipientDisplayName,
+      text: input.promptText,
+      envelope: input.envelopeText,
+      id: input.deliveryId,
+    });
+    return { state: 'accepted' };
+  };
+  async function ask(names: string, text = '测试', deliveryMode: 'queue' | 'steer' = 'queue') {
+    const r = scheduler.sendMessage({
+      roomId,
+      mode: 'mention',
+      inline: true,
+      deliveryMode,
+      text: [...names].map((n) => '@' + n).join(' ') + ' ' + text,
+      responderMemberIds: [...names].map((n) => ids['abc'.indexOf(n)]),
+    });
+    assert.ok(r.ok, r.error);
+    await scheduler.drain();
+    return r.deliveries![0].id;
+  }
+  async function reply(text: string) {
+    const d = sent.at(-1)!;
+    assert.equal(store.getDelivery(d.id)?.state, 'accepted');
+    assert.ok(store.publishDeliveryReply(d.id, text).ok);
+    await scheduler.drain();
+  }
+  return { ...data, sent, ask, reply, order: () => sent.map((d) => d.name).join('') };
+}
+
+test('earlier seats precede later questions and relays, with fresh scoped history at dispatch', async (t) => {
+  const { ask, reply, order, sent, store, roomId } = serialFixture(t);
+  await ask('ab', '第一轮');
+  const later = await ask('b', '未来指令');
+  assert.equal(order(), 'a');
+  await reply('@c 请复核前一轮');
+  assert.equal(order(), 'ab');
+  assert.doesNotMatch(sent[1].envelope, /未来指令/);
+  assert.match(sent[1].envelope, /请复核前一轮/);
+  await reply('第一轮结论');
+  assert.equal(order(), 'abb');
+  assert.equal(sent[2].id, later);
+  await reply('第二次反馈');
+  assert.equal(order(), 'abbc');
+  assert.match(sent[3].envelope, /第二次反馈/);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 8);
+});
+
+test('a backwards mention cannot overtake a remaining seat, even after restart', async (t) => {
+  const { ask, reply, order, scheduler, store, adapters, sent } = serialFixture(t);
+  await ask('abc');
+  await reply('一');
+  await reply('@a 补充意见');
+  assert.equal(order(), 'abc');
+  scheduler.detach();
+  const resumed = new RoomScheduler(store, adapters);
+  resumed.reconcileOnStartup();
+  await resumed.drain();
+  assert.equal(order(), 'abc');
+  assert.ok(store.publishDeliveryReply(sent[2].id, '最后一位的回复').ok);
+  await resumed.drain();
+  assert.equal(order(), 'abca');
+  assert.match(sent[3].envelope, /最后一位的回复/);
+});
+
+test('only a current target can receive an immediate correction', async (t) => {
+  const { ask, reply, order, store, db } = serialFixture(t);
+  const first = await ask('a');
+  await ask('c');
+  const correction = await ask('ab', '补充', 'steer');
+  const links = db.prepare('SELECT delivery_id,parent_id FROM delivery_supplements').all();
+  assert.deepEqual(
+    links.map((r) => [r.delivery_id, r.parent_id]),
+    [[correction, first]],
+  );
+  assert.equal(order(), 'a');
+  assert.equal(store.getDelivery(correction)?.reasonCode, 'priority_queued');
+  await reply('已结束');
+  assert.equal(order(), 'aa');
+  await reply('补充完成');
+  assert.equal(order(), 'aac');
+  await reply('第三方');
+  assert.equal(order(), 'aacb');
+});
+
+for (const final of ['第二条结论', '@c 第二条结论'])
+  test('early manager invitation is counted only once · ' + final, async (t) => {
+    const { ask, reply, order, store, roomId, ids, sent } = serialFixture(t);
+    store.updateMember(roomId, ids[2], { isManager: true, toolScope: 'collaborate' });
+    await ask('c');
+    await reply('@a @b 调查');
+    assert.equal(order(), 'ca');
+    await reply('@c 已检查');
+    assert.equal(order(), 'cab');
+    await reply(final);
+    assert.equal(order(), 'cabc');
+    assert.match(sent[3].envelope, /第二条结论/);
+    await reply('已收齐');
+    assert.equal(order(), 'cabc');
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 8);
+  });
+
+test('last speaking slot goes to the first mention and later seats explain the shortfall', async (t) => {
+  const { ask, reply, order, store, roomId, ids } = serialFixture(t);
+  store.updateRoom(roomId, { budgetRemaining: 2 });
+  await ask('a');
+  await reply('@c @b 两位补充');
+  assert.equal(order(), 'ac');
+  const m = store.listMessages(roomId).at(-1)!;
+  assert.deepEqual(
+    m.reservations?.map((r) => [r.memberId, r.status]),
+    [[ids[1], 'budget_exhausted']],
+  );
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 0);
+  await reply('完成');
+  assert.equal(order(), 'ac');
 });

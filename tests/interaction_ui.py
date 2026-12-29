@@ -43,9 +43,27 @@ const app=createHttpServer(store,scheduler,adapters,new AgentChatMcpHandler(stor
 console.log(JSON.stringify({url:(await app.listen()).url,roomId,messageId:message.message.id}));
 for await (const line of createInterface({input:process.stdin})){
   const item=JSON.parse(line);
-  if(item.history){
+  if(item.queueFixture){
+    for(const name of ['A','B']){
+      store.createProject('live',name,[process.cwd()]);
+      store.createRoom({id:'room_queue_'+name, name, mode:'live', projectName:name});
+    }
+    store.addMembersBatch('room_queue_A',['阿甲','阿乙'].map(name=>({
+      bindingId:store.upsertBinding({...binding,id:undefined,nativeSessionId:name,displayName:name}).id
+    })));
+    console.log('ready');
+  } else if(item.queueReply){
+    const current=store.listMessages('room_queue_A')[0].deliveries.filter(d=>d.state==='running');
+    if(current.length!==1) throw Error('Expected one active speaker');
+    const result=store.publishDeliveryReply(current[0].id,item.queueReply);
+    if(!result.ok) throw Error(result.error);
+    await scheduler.drain();
+  } else if(item.history){
     for(let n=0;n<60;n++)scheduler.sendMessage({roomId,mode:'post_only',text:'后续讨论 '+n});
-  } else console.log(JSON.stringify(await requestInteraction(store,id,item)));
+  } else {
+    for(const body of item.parallel ?? [item]) requestInteraction(store,id,body)
+      .then(answer=>console.log(JSON.stringify(answer)));
+  }
 }
 """
 
@@ -97,6 +115,21 @@ def exercise_ui(browser, fixture):
     expect(card.get_by_role("radio", name="SQLite")).to_be_checked()
     answer("提交回答", {"answers":{"db":["SQLite"],"formats":["JSON","CSV","TSV"],"token":["sample"]}})
     expect(chip).to_contain_text("执行中")
+    prompt(dict(kind="question", canSkip=True, description="导出选项", questions=[
+        dict(id="mode",question="选择模式",options=[dict(label="手动"),dict(label="自动")]),
+        dict(id="n",question="份数",inputType="integer",min=1,max=5,
+             when=[dict(key="mode", op="eq", value="手动")]),
+        dict(id="note",question="备注",optional=True),
+    ]))
+    expect(card.get_by_text("导出选项")).to_be_visible()
+    expect(card.get_by_label("份数")).to_have_count(0)
+    card.get_by_role("radio",name="手动").check()
+    card.get_by_label("份数").fill("6")
+    expect(card.get_by_role("alert")).to_contain_text("不能大于 5")
+    expect(card.get_by_role("button",name="提交回答")).to_be_disabled()
+    card.get_by_role("radio",name="自动").check()
+    expect(card.get_by_label("份数")).to_have_count(0)
+    answer("提交回答", {"answers":{"mode":["自动"],"n":[],"note":[]}})
     prompt(dict(kind="approval", canSkip=False, questions=[
         dict(id="decision", question="允许执行当前命令？", options=[dict(label="仅本次允许"),dict(label="拒绝")])
     ]))
@@ -117,6 +150,18 @@ def exercise_ui(browser, fixture):
     answer("提交选择", {"answers":{"decision":["拒绝"]}})
     prompt(dict(kind="question", canSkip=True, questions=[dict(id="more", question="还有哪些补充？")]))
     answer("跳过", {"skip":True})
+    prompt(dict(parallel=[
+        dict(kind="question",canSkip=True,questions=[dict(id="value",question=label)])
+        for label in ("第一个问题", "第二个问题")
+    ]))
+    expect(card).to_have_count(2)
+    card.get_by_label("第一个问题").fill("A")
+    card.get_by_label("第二个问题").fill("B")
+    card.filter(has_text="第二个问题").get_by_role("button",name="提交回答").click()
+    expect(card).to_have_count(1)
+    assert json.loads(fixture.stdout.readline()) == {"answers":{"value":["B"]}}
+    expect(card.get_by_label("第一个问题")).to_have_value("A")
+    answer("提交回答",{"answers":{"value":["A"]}})
     prompt(dict(history=True))
     expect(page.get_by_text("后续讨论 49",exact=True)).to_be_attached()
     page.reload()
@@ -136,8 +181,50 @@ def exercise_ui(browser, fixture):
     page.route("**/v1/interactions/*/open", lambda route:route.fulfill(json={"ok":True}))
     with page.expect_request(lambda r:r.url.endswith("/open") and r.method=="POST"):
         card.get_by_role("button",name="前往原会话").click()
+    prompt(dict(queueFixture=True))
+    assert fixture.stdout.readline().strip() == "ready"
+    exercise_queues(page, url, prompt)
     assert not errors, errors
     page.close()
+
+def exercise_queues(page, url, prompt):
+    def settings():
+        page.locator(".desk .rail-head", has_text="群聊设置").click()
+        expect(page.locator(".dispatch-limits")).to_be_visible()
+        return page.get_by_role("switch", name="同项目跨群排队")
+
+    expect(settings()).to_have_count(0)
+    for name, checked in [("A",False), ("B",True), ("A",False)]:
+        page.goto(url + "/#room/live/room_queue_" + name)
+        expect(page.locator(".room-context h1")).to_have_text(name)
+        switch = settings()
+        if checked:
+            expect(switch).to_be_checked()
+            switch.press("Space")
+            expect(switch).not_to_be_checked()
+        else:
+            expect(switch).not_to_be_checked()
+            switch.click()
+            expect(switch).to_be_checked()
+
+    # Mention in reverse seat order. Let the real HTTP/SSE paths replace
+    # the waiting seat with a delivery before the second member passes.
+    editor = page.locator(".mention-editor")
+    for name in ("阿乙", "阿甲"):
+        editor.press("End")
+        editor.press_sequentially("@")
+        page.get_by_role("option").filter(has_text=name).click()
+    with page.expect_response(lambda r:r.url.endswith("/messages") and r.request.method=="POST") as sent:
+        editor.press("Control+Enter")
+    assert len(sent.value.json()["deliveries"]) == 1
+    chips = page.locator(".delivery-bar .del-chip")
+    expect(chips).to_have_text(["@阿乙 · 执行中", "@阿甲 · 等待发言"])
+    prompt(dict(queueReply="已完成"))
+    expect(chips).to_have_text(["@阿乙 · 已回答", "@阿甲 · 执行中"])
+    prompt(dict(queueReply="<ac-pass/>"))
+    expect(chips).to_have_text(["@阿乙 · 已回答", "@阿甲 · 已跳过"])
+    page.reload()
+    expect(chips).to_have_text(["@阿乙 · 已回答", "@阿甲 · 已跳过"])
 
 def verify_interactions(out):
     with subprocess.Popen(["node","--input-type=module","-e",SERVER,out],

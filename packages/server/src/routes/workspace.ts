@@ -1,10 +1,11 @@
-import {fileBytes} from '../file-store.ts';
+import { fileBytes } from '../file-store.ts';
 import { memberProfile, nativeRules } from '../profiles.ts';
 import type { ProductId } from '@agent-chat/shared';
-import { DEFAULT_ROOM_BUDGET } from '../store/shared.ts';
+import { roomBudgetLimit } from '../store/shared.ts';
 import { newProjectName, projectVersion } from '../store/rooms.ts';
 import { roles, saveRole, planSeats } from '../role-templates.ts';
-import { dispatchPolicy,setDispatchPolicy } from '../dispatch.ts';
+import { dispatchPolicy, setDispatchPolicy } from '../dispatch.ts';
+import { projectSerialization, setProjectSerialization } from '../project-serialization.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { inviteNewSession, pendingInvites, resolveInvite, newSessionOptions } from '../session-invites.ts';
 import { type RequestContext, sendJson, readJsonBody } from './request.ts';
@@ -18,12 +19,15 @@ export async function workspaceRoute({
   adapters,
   scheduler,
 }: RequestContext): Promise<void | false> {
-  if(pathname==='/v1/roles' && ['GET','POST','DELETE'].includes(method)){
-    const mode=url.searchParams.get('mode');
-    if(mode!=='demo'&&mode!=='live')throw new RangeError('无效工作区');
-    if(method==='POST')saveRole(store,adapters,mode,await readJsonBody(req));
-    if(method==='DELETE')store.db.prepare('DELETE FROM role_templates WHERE mode=? AND id=?').run(mode,url.searchParams.get('id'));
-    sendJson(res,200,{roles:roles(store,mode)});
+  if (pathname === '/v1/roles' && ['GET', 'POST', 'DELETE'].includes(method)) {
+    const mode = url.searchParams.get('mode');
+    if (mode !== 'demo' && mode !== 'live') throw new RangeError('无效工作区');
+    if (method === 'POST') saveRole(store, adapters, mode, await readJsonBody(req));
+    if (method === 'DELETE')
+      store.db
+        .prepare('DELETE FROM role_templates WHERE mode=? AND id=?')
+        .run(mode, url.searchParams.get('id'));
+    sendJson(res, 200, { roles: roles(store, mode) });
     return;
   }
   const roomEntry = /^\/v1\/rooms\/([^/]+)$/.exec(pathname);
@@ -36,15 +40,15 @@ export async function workspaceRoute({
       if (method === 'DELETE') store.deleteRoom(id, mode);
       else store.editRoom(id, mode, body);
     } else {
-      const current=projectVersion(store,mode,String(body.name));
-      if(body.projectId!==current.projectId || body.revision!==current.revision){
-        sendJson(res,409,{error:'项目版本冲突，请关闭窗口，刷新后重新确认'});
+      const current = projectVersion(store, mode, String(body.name));
+      if (body.projectId !== current.projectId || body.revision !== current.revision) {
+        sendJson(res, 409, { error: '项目版本冲突，请关闭窗口，刷新后重新确认' });
         return;
       }
       if (method === 'DELETE') store.deleteProject(mode, body.name, body.deleteRoomIds);
       else store.editProject(mode, body.name, body);
     }
-    sendJson(res, 200, {ok:true});
+    sendJson(res, 200, { ok: true });
     return;
   }
   if (pathname === '/v1/projects' && method === 'POST') {
@@ -57,7 +61,11 @@ export async function workspaceRoute({
       return;
     }
     store.emitEvent(null, 'project.created', { name, mode });
-    sendJson(res, 201, { name,...projectVersion(store,mode,name), folders: store.getProjectFolders(mode, name) });
+    sendJson(res, 201, {
+      name,
+      ...projectVersion(store, mode, name),
+      folders: store.getProjectFolders(mode, name),
+    });
     return;
   }
 
@@ -80,8 +88,8 @@ export async function workspaceRoute({
   const fileMatch = /^\/v1\/files\/([a-f0-9-]+)$/.exec(pathname);
   if (fileMatch && method === 'GET') {
     const file = store.db.prepare('SELECT name,mime FROM message_files WHERE id=?').get(fileMatch[1]);
-    const bytes=file&&fileBytes(store.db,fileMatch[1]);
-    if (!file||!bytes) {
+    const bytes = file && fileBytes(store.db, fileMatch[1]);
+    if (!file || !bytes) {
       sendJson(res, 404, { error: '附件不存在' });
       return;
     }
@@ -117,19 +125,17 @@ export async function workspaceRoute({
       sendJson(res, 400, { error: '群名称不能为空' });
       return;
     }
-    const budget = Number(body.budgetTotal ?? DEFAULT_ROOM_BUDGET);
+    const budget = body.budgetTotal === undefined ? undefined : roomBudgetLimit(body.budgetTotal);
     if (body.mode !== undefined && body.mode !== 'demo' && body.mode !== 'live')
       throw new RangeError('无效工作区');
     const ids = Array.isArray(body.bindingIds) ? body.bindingIds.map(String) : [];
     if (
-      !Number.isSafeInteger(budget) ||
-      budget < 1 ||
       ids.some((id) => {
         const b = store.getBinding(id);
         return !b || b.status !== 'active' || b.isDemo !== (body.mode !== 'live');
       })
     ) {
-      sendJson(res, 400, { error: '无效额度或成员与工作区不匹配' });
+      sendJson(res, 400, { error: '成员与工作区不匹配' });
       return;
     }
     const { room, joinResults, inviteSeats } = store.transaction(() => {
@@ -164,42 +170,57 @@ export async function workspaceRoute({
         store.db
           .prepare('INSERT INTO private_sessions VALUES (?,?)')
           .run(store.getBinding(ids[0])!.nativeSessionKey, room.id);
-      return { room, joinResults, inviteSeats:planSeats(store,room,body) };
+      return { room, joinResults, inviteSeats: planSeats(store, room, body) };
     });
-    const seats=await inviteSeats?.(adapters)??[];
+    const seats = (await inviteSeats?.(adapters)) ?? [];
     sendJson(res, 201, {
       seats,
-      room: { ...room, members: store.listMembers(room.id, false), messageCount: 0, pinned:false },
+      room: { ...room, members: store.listMembers(room.id, false), messageCount: 0, pinned: false },
       joinResults,
     });
     return;
   }
 
-  if (pathname==='/v1/diagnostics' && method==='GET') {
-    sendJson(res,200,{measurements:diagnostics(store)});
+  if (pathname === '/v1/diagnostics' && method === 'GET') {
+    sendJson(res, 200, { measurements: diagnostics(store) });
     return;
   }
-  const limits=/^\/v1\/rooms\/([^/]+)\/dispatch$/.exec(pathname);
-  if(limits && (method==='GET'||method==='PATCH')){
-    const id=decodeURIComponent(limits[1]);
-    if(method==='PATCH'){
-      const body=await readJsonBody(req);
-      setDispatchPolicy(store,id,body.product,body.ceiling);
+  const limits = /^\/v1\/rooms\/([^/]+)\/dispatch$/.exec(pathname);
+  if (limits && (method === 'GET' || method === 'PATCH')) {
+    const id = decodeURIComponent(limits[1]);
+    if (method === 'PATCH') {
+      const body = await readJsonBody(req);
+      if ('projectSerialization' in body) {
+        const value = body.projectSerialization;
+        if (
+          !value ||
+          typeof value !== 'object' ||
+          !('enabled' in value) ||
+          !('projectId' in value) ||
+          !('revision' in value) ||
+          'product' in body ||
+          'ceiling' in body
+        )
+          throw new RangeError('无效的跨群排队设置');
+        setProjectSerialization(store, id, value.enabled, value);
+      } else setDispatchPolicy(store, id, body.product, body.ceiling);
     }
-    sendJson(res,200,{
-      limits:dispatchPolicy(store,id),
-      journal:store.getRoom(id) ? scheduler.journal?.paths(id) : undefined,
+    sendJson(res, 200, {
+      limits: dispatchPolicy(store, id),
+      defaultRoomBudget: store.getPreferences().defaultRoomBudget,
+      projectSerialization: projectSerialization(store, id),
+      journal: store.getRoom(id) ? scheduler.journal?.paths(id) : undefined,
     });
     return;
   }
-  const pending=/^\/v1\/rooms\/([^/]+)\/invites$/.exec(pathname);
-  if(pending && (method==='GET'||method==='POST')){
-    const id=decodeURIComponent(pending[1]);
-    if(method==='POST'){
-      const body=await readJsonBody(req);
-      await resolveInvite(store,adapters,id,String(body.id),body.action);
+  const pending = /^\/v1\/rooms\/([^/]+)\/invites$/.exec(pathname);
+  if (pending && (method === 'GET' || method === 'POST')) {
+    const id = decodeURIComponent(pending[1]);
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      await resolveInvite(store, adapters, id, String(body.id), body.action);
     }
-    sendJson(res,200,{items:pendingInvites(store,id)});
+    sendJson(res, 200, { items: pendingInvites(store, id) });
     return;
   }
 

@@ -197,9 +197,10 @@ export function MessageTimeline({
                 <Media key={f.id} file={f} />
               ))}
 
-              {!!msg.deliveries?.length && (
+              {(!!msg.deliveries?.length || !!msg.reservations?.length) && (
                 <DeliveryBar
-                  items={msg.deliveries}
+                  items={msg.deliveries ?? []}
+                  reservations={msg.reservations}
                   seats={seats}
                   room={room}
                   changed={onMutated}
@@ -211,7 +212,7 @@ export function MessageTimeline({
                   key={item.id}
                   item={item}
                   refresh={interactions.refresh}
-                  showMember={(msg.deliveries?.length ?? 0) !== 1}
+                  showMember={(msg.deliveries?.length ?? 0) + (msg.reservations?.length ?? 0) !== 1}
                 />
               ))}
             </div>

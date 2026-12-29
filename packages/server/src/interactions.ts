@@ -1,3 +1,4 @@
+import { fieldError, visibleQuestions } from '@agent-chat/shared';
 import type { InteractionAnswer, InteractionRecord, InteractionRequest, ProductId } from '@agent-chat/shared';
 import { createCipheriv, createDecipheriv, createECDH, hkdfSync, randomBytes, type ECDH } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -83,7 +84,9 @@ function pending(store: RoomStore, suffix: string, ...params: string[]) {
 }
 
 function record(row: Record<string, unknown>): InteractionRecord {
-  const { kind, questions, canSkip } = JSON.parse(String(row.request_json)) as InteractionRequest;
+  const { kind, questions, canSkip, description } = JSON.parse(
+    String(row.request_json),
+  ) as InteractionRequest;
   return {
     id: String(row.id),
     deliveryId: String(row.delivery_id),
@@ -96,6 +99,7 @@ function record(row: Record<string, unknown>): InteractionRecord {
     seq: Number(row.seq),
     createdAt: String(row.created_at),
     kind,
+    ...(description ? { description } : {}),
     questions,
     canSkip,
   };
@@ -157,8 +161,7 @@ function parseAnswer(request: InteractionRequest, body: Record<string, unknown>)
     if (
       !Object.hasOwn(input, q.id) ||
       !Array.isArray(values) ||
-      !values.length ||
-      (!q.multiple && values.length !== 1) ||
+      (!q.multiple && values.length > 1) ||
       new Set(values).size !== values.length ||
       values.some((v) => typeof v !== 'string' || !v.trim())
     )
@@ -169,6 +172,16 @@ function parseAnswer(request: InteractionRequest, body: Record<string, unknown>)
       throw new RangeError('请使用题目提供的选项');
     answers[q.id] = values;
   }
+  const fields = request.questions.map((q) => answers[q.id]);
+  const visible = visibleQuestions(request.questions, fields);
+  request.questions.forEach((q, index) => {
+    if (!visible[index]) {
+      if (fields[index].length) throw new RangeError('不能提交隐藏问题的答案');
+      return;
+    }
+    const problem = fieldError(q, fields[index]);
+    if (problem) throw new RangeError(problem);
+  });
   return { answers };
 }
 

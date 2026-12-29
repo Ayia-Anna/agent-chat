@@ -24,8 +24,8 @@ export function useChatDraft(
   const inputRef = useRef<HTMLDivElement>(null);
   const mentionAt = useRef(-1);
   const [selectedIndex, highlight] = useState(0);
-  const [deliveryMode,setDeliveryMode]=useState<'queue'|'steer'>('queue');
-  useEffect(()=>setDeliveryMode('queue'),[activeRoomId]);
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue');
+  useEffect(() => setDeliveryMode('queue'), [activeRoomId]);
   const [inlineFiles, setInlineFiles] = useState(false);
   const [showMentionPop, setShowMentionPop] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -75,7 +75,7 @@ export function useChatDraft(
   }
   const [preview, setPreview] = useState(false);
   const previewRef = useRef<HTMLDivElement>(null);
-  const [previewHeight,setPreviewHeight]=useState<number>();
+  const [previewHeight, setPreviewHeight] = useState<number>();
   function switchPreview(open: boolean) {
     if (open) setPreviewHeight(inputRef.current?.getBoundingClientRect().height);
     setPreview(open);
@@ -144,13 +144,7 @@ export function useChatDraft(
     setInlineFiles(false);
   }, [activeRoomId, targetKey]);
 
-  const resolvedTargetMembers = chatTargets(
-    draft,
-    members,
-    visibleIds,
-    room?.status === 'active',
-    tokens,
-  );
+  const resolvedTargetMembers = chatTargets(draft, members, visibleIds, room?.status === 'active', tokens);
   const mode: DiscussionMode = resolvedTargetMembers.length ? 'mention' : 'post_only';
   const requiredSlots = resolvedTargetMembers.length;
   const hiddenTarget = resolvedTargetMembers.some((m) => !eligible.includes(m));
@@ -174,7 +168,8 @@ export function useChatDraft(
     setSending(true);
     try {
       const res = await api.sendMessage(room.id, {
-        text: draft, deliveryMode,
+        text: draft,
+        deliveryMode,
         attachments: await Promise.all(files.map(encodeFile)),
         inlineFiles: inlineFiles && !!files.length,
         mode,
@@ -211,7 +206,7 @@ export function useChatDraft(
   };
 
   const [addingBudget, setAddingBudget] = useState(false);
-  const handleBudgetPlus = async (delta = 1) => {
+  const handleBudgetPlus = async (delta: number | 'fill') => {
     if (!room || addingBudget) return false;
     setAddingBudget(true);
     try {
@@ -221,7 +216,7 @@ export function useChatDraft(
       await onMutated();
       return true;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '未能增加额度，请刷新后核对');
+      setErrorMsg(err instanceof Error ? err.message : '未能补充额度，请刷新后核对');
       return false;
     } finally {
       setAddingBudget(false);
@@ -279,7 +274,9 @@ export function useChatDraft(
     hiddenTarget,
     eligible,
     agentMembers,
-    resolvedTargetMembers, deliveryMode, setDeliveryMode,
+    resolvedTargetMembers,
+    deliveryMode,
+    setDeliveryMode,
     replyTo,
     setDraft,
     stripQuote,

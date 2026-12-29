@@ -31,6 +31,8 @@ export interface Supplement {
   settle: (result: 'merged' | 'defer' | 'unknown') => void;
 }
 export interface SubmitDeliveryInput {
+  canAskOwner?: boolean;
+  canAskOwnerNow?: () => boolean;
   adoptCodexBranch?: (threadId: string, title: string) => boolean;
   interaction?: (request: InteractionRequest, signal: AbortSignal) => Promise<InteractionAnswer | undefined>;
   externalInteraction?: (waiting: 'approval' | 'question' | null) => void;

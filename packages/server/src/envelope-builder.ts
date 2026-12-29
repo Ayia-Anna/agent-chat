@@ -1,7 +1,7 @@
 import type { RoomJournal } from './journal.ts';
 import { outputHint } from './outputs.ts';
 import { pathHint } from './native-exports.ts';
-import { estimateTokens } from '@agent-chat/shared';
+import { estimateTokens, type DeliveryRecord, type MessageRecord } from '@agent-chat/shared';
 import { discussionGuide } from './discussion.ts';
 import { contextLimits, seenSeqs } from './context.ts';
 import { attachments } from './attachments.ts';
@@ -61,6 +61,55 @@ export class EnvelopeBuilder {
     );
   }
 
+  refresh(
+    delivery: DeliveryRecord,
+    prompt: MessageRecord,
+    target: RoomMemberRecord,
+    roomName: string,
+    native: boolean,
+  ) {
+    const { id, roundId, roomId } = delivery;
+    const db = this.store.db;
+    const owner = this.store.listMembers(roomId).find((m) => m.memberType === 'human');
+    if (!owner) return;
+    const seat = db
+      .prepare(
+        `SELECT r.mode,rm.order_index,p.prefix,s.parent_id
+      FROM rounds r JOIN round_members rm ON rm.round_id=r.id
+      LEFT JOIN delivery_prompts p ON p.delivery_id=?
+      LEFT JOIN delivery_supplements s ON s.delivery_id=?
+      WHERE r.id=? AND rm.member_id=?`,
+      )
+      .get(id, id, roundId, target.memberId);
+    const env = this.build({
+      roomName,
+      deliveryId: id,
+      target,
+      ownerId: owner.memberId,
+      promptAuthor: prompt.fromDisplayName,
+      promptText:
+        prompt.text +
+        (prompt.attachments?.length ? '\n附件清单：' + prompt.attachments.map((f) => f.name).join('、') : ''),
+      roomId,
+      audience: prompt.visibleTo,
+      before: this.store.getLatestSeq(roomId) + 1,
+      sourceSeq: prompt.seq,
+      quote: prompt.replyToMessageId,
+      roundId,
+      native,
+      initial: !seat?.order_index || !['roundtable', 'debate'].includes(String(seat.mode)),
+      prefix: String(seat?.prefix ?? this.managerGuide(prompt.id, target, prompt.visibleTo)),
+      steer: !!seat?.parent_id,
+    });
+    db.prepare('UPDATE deliveries SET envelope_text=? WHERE id=?').run(env.envelopeText, id);
+    db.prepare('DELETE FROM context_sent WHERE delivery_id=?').run(id);
+    if (env.sentSeqs)
+      db.prepare('INSERT INTO context_sent(delivery_id,seqs) VALUES (?,?)').run(
+        id,
+        JSON.stringify(env.sentSeqs),
+      );
+  }
+
   build({
     roomName,
     deliveryId,
@@ -88,6 +137,9 @@ export class EnvelopeBuilder {
         `
       SELECT id, seq, from_display_name, text, visible_to_json FROM messages
       WHERE room_id=? AND seq >= ? AND seq < ? AND seq<>?
+        AND (source_delivery_id IS NOT NULL OR seq<=? OR NOT EXISTS (
+          SELECT 1 FROM deliveries future WHERE future.message_id=messages.id
+          AND future.attempt_count=0 AND future.state IN ('pending','queued_not_woken')))
         ${!initial && !policy?.relay ? 'AND round_id=?' : ''}
         AND NOT EXISTS (SELECT 1 FROM json_each(?) a WHERE a.value NOT IN (SELECT value FROM json_each(messages.visible_to_json)))
         ORDER BY seq DESC LIMIT ?
@@ -97,6 +149,7 @@ export class EnvelopeBuilder {
         roomId,
         target.visibleFromSeq,
         before,
+        sourceSeq,
         sourceSeq,
         ...(!initial && !policy?.relay ? [roundId] : []),
         JSON.stringify(audience),

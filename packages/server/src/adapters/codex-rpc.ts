@@ -289,6 +289,34 @@ export async function recoverCodex(
   };
 }
 
+// A desktop user can answer in the other window. Withdraw our copy if
+// the turn changes while the form is on screen, even across a UI restart.
+async function waitDesktopAnswer(
+  questions: CodexQuestions,
+  turnId: string,
+  tail: () => Promise<Turn | undefined>,
+) {
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const check = async () => {
+    if (ctl.signal.aborted) return;
+    try {
+      const latest = await tail();
+      if (!latest || (!stillOpen(latest) && latest.status !== 'completed')) ctl.abort();
+    } catch {
+      /* Recheck on submit. A transient read failure doesn't answer the question. */
+    }
+    if (!ctl.signal.aborted) timer = setTimeout(check, 3000);
+  };
+  timer = setTimeout(check, 3000);
+  try {
+    return await questions.askAsync(turnId, ctl.signal);
+  } finally {
+    ctl.abort();
+    clearTimeout(timer);
+  }
+}
+
 export class CodexRun {
   private readonly readTimeoutMs?: number;
   constructor(readTimeoutMs?: number) {
@@ -366,6 +394,9 @@ export class CodexRun {
       phase = '恢复';
       let desktop = false;
       const writable = input.nativeOutput && receipt?.projectId ? receipt.roots : undefined;
+      // 'never' rejects native requests (including MCP tool forms) before
+      // the client can display them. Keep the read-only path unchanged.
+      const approvalPolicy = input.interaction ? 'on-request' : 'never';
       try {
         const resumed = await call<{
           thread: CodexThread;
@@ -376,7 +407,7 @@ export class CodexRun {
           excludeTurns: true,
           runtimeWorkspaceRoots: receipt?.roots,
           ...(writable
-            ? { sandbox: 'workspace-write', approvalPolicy: 'never' }
+            ? { sandbox: 'workspace-write', approvalPolicy }
             : input.nativeOutput
               ? {}
               : { sandbox: 'read-only', approvalPolicy: 'never' }),
@@ -432,7 +463,7 @@ export class CodexRun {
           excludeTurns: true,
           ephemeral: false,
           sandbox: 'workspace-write',
-          approvalPolicy: 'never',
+          approvalPolicy,
           model,
           config: effort ? { model_reasoning_effort: effort } : undefined,
           deferGoalContinuation: true,
@@ -492,7 +523,7 @@ export class CodexRun {
           effort,
           ...(writable
             ? {
-                approvalPolicy: 'never',
+                approvalPolicy,
                 sandboxPolicy: {
                   type: 'workspaceWrite',
                   writableRoots: writable,
@@ -515,13 +546,15 @@ export class CodexRun {
       if (input.canSubmit?.() === false) return { state: 'queued_not_woken', deferred: true };
       phase = '提交';
       this.started = true;
-      if (desktop) {
+      const enqueue = async (payload: typeof params) => {
         const { queuedSubmission: q } = await call<{
           queuedSubmission: { id: string; clientUserMessageId: string };
-        }>('thread/queue/add', params);
+        }>('thread/queue/add', payload);
         if (!q.id || q.clientUserMessageId !== clientUserMessageId) throw Error('Missing queue receipt');
         this.queuedId = q.id;
-      } else {
+      };
+      if (desktop) await enqueue(params);
+      else {
         const r = await start(params);
         if (!r.turn.id) throw Error('Missing turn receipt');
         this.ownedTurn = r.turn.id;
@@ -536,7 +569,12 @@ export class CodexRun {
       let canSteer = true;
       let nextFlagRead = 0;
       let external: 'approval' | 'question' | undefined;
-      const deadline = Date.now() + (this.readTimeoutMs ?? (this.ownedTurn ? Infinity : 90000));
+      let nextPromptRead = 0;
+      const desktopQuestions =
+        desktop && input.interaction
+          ? new CodexQuestions(threadId, () => (this.stopped ? undefined : observedTurn), input.interaction)
+          : undefined;
+      let deadline = Date.now() + (this.readTimeoutMs ?? (this.ownedTurn ? Infinity : 90000));
       do {
         await client.waitForTurn(threadId, this.ownedTurn);
         if (this.stopped) return { state: 'cancelled' };
@@ -564,38 +602,65 @@ export class CodexRun {
           !!input.nativeOutput,
           supplements,
         );
+        if (observedTurn && result.nativeTurnId && observedTurn !== result.nativeTurnId)
+          return {
+            state: 'ambiguous',
+            nativeRequestId: clientUserMessageId,
+            errorText: 'Codex 原轮次已变化，请核对原会话',
+          };
         if (
-          this.ownedTurn &&
-          questions &&
-          result.nativeTurnId === this.ownedTurn &&
+          desktop &&
+          result.nativeTurnId &&
+          !observedTurn &&
+          ['running', 'candidate', 'ambiguous'].includes(result.state)
+        ) {
+          observedTurn = result.nativeTurnId;
+          input.onRunning?.(observedTurn);
+        }
+        const oldTurn = this.ownedTurn ?? observedTurn;
+        const prompts = desktop ? desktopQuestions : questions;
+        if (
+          oldTurn &&
+          prompts &&
+          result.nativeTurnId === oldTurn &&
           ['candidate', 'running', 'ambiguous'].includes(result.state)
         ) {
-          const oldTurn = this.ownedTurn;
-          if (result.state === 'ambiguous') {
-            const last = (await turnPage(client, threadId, 1, 'full')).data[0];
-            if (last?.id === oldTurn) for (const item of last.items) questions.capture(oldTurn, item as Json);
+          const tail = async () => {
+            const recent = (await turnPage(client, threadId, 1, 'full')).data[0];
+            if (
+              recent?.id !== oldTurn ||
+              matchCodexTurn([recent], clientUserMessageId, oldTurn, supplements).nativeTurnId !== oldTurn ||
+              (await call<{ data: unknown[] }>('thread/queue/list', { threadId, limit: 1 })).data.length
+            )
+              return;
+            return recent;
+          };
+          // Desktop owns its RPC callbacks. Only structured async questions in
+          // this delivery's verified, latest turn can be answered as messages.
+          if (
+            (desktop && (result.state !== 'running' || Date.now() >= nextPromptRead)) ||
+            result.state === 'ambiguous'
+          ) {
+            nextPromptRead = Date.now() + 3000;
+            const last = await tail();
+            if (last) for (const item of last.items) prompts.capture(oldTurn, item as Json);
           }
-          const answer = await questions.askAsync(oldTurn);
+          if (desktop && prompts.hasAsync && external === 'question') {
+            input.externalInteraction?.(null);
+            external = undefined;
+          }
+          const answer =
+            desktop && prompts.hasAsync
+              ? await waitDesktopAnswer(prompts, oldTurn, tail)
+              : await prompts.askAsync(oldTurn);
           if (answer && !this.stopped && input.isRunning?.() !== false) {
-            const tail = async () => {
-              const recent = (await turnPage(client, threadId, 1, 'full')).data[0];
-              if (
-                recent?.id !== oldTurn ||
-                matchCodexTurn([recent], clientUserMessageId, oldTurn, supplements).nativeTurnId !==
-                  oldTurn ||
-                (await call<{ data: unknown[] }>('thread/queue/list', { threadId, limit: 1 })).data.length
-              )
-                return;
-              return recent;
-            };
             let recent = await tail();
-            if (!recent) {
+            if (!recent)
               return {
                 state: 'ambiguous',
                 nativeTurnId: oldTurn,
                 errorText: '原会话有新输入，未发送答案，请核对原会话',
               };
-            }
             const inputText = [{ type: 'text', text: answer, text_elements: [] }];
             if (stillOpen(recent)) {
               const id = input.deliveryId + ':input:' + crypto.randomUUID();
@@ -620,7 +685,15 @@ export class CodexRun {
                 // transport failure may mean the answer already went through.
                 if (!(error instanceof RpcError)) throw error;
                 recent = await tail();
-                if (recent?.status !== 'completed')
+                if (
+                  !recent ||
+                  (recent.status !== 'completed' &&
+                    !(
+                      desktop &&
+                      stillOpen(recent) &&
+                      /thread not found|not loaded|active writer/i.test(error.message)
+                    ))
+                )
                   return {
                     state: 'ambiguous',
                     nativeTurnId: oldTurn,
@@ -631,13 +704,28 @@ export class CodexRun {
             // Only the answer goes to a follow-up turn. Journal its unique
             // client id before sending so a restart can reconcile that turn.
             const nextId = 'agent-chat-' + input.deliveryId + ':answer:' + oldTurn;
-            if (recent.status !== 'completed' || this.stopped || !input.continueCodex?.(oldTurn, nextId))
+            if (
+              (recent.status !== 'completed' && !(desktop && stillOpen(recent))) ||
+              this.stopped ||
+              !input.continueCodex?.(oldTurn, nextId)
+            )
               return {
                 state: 'ambiguous',
                 nativeTurnId: oldTurn,
                 errorText: '原轮次已结束，未发送答案，请核对原会话',
               };
             clientUserMessageId = nextId;
+            if (desktop) {
+              observedTurn = undefined;
+              this.queuedId = undefined;
+              await enqueue({ threadId, clientUserMessageId, input: inputText });
+              deadline = Date.now() + (this.readTimeoutMs ?? 90000);
+              if (this.stopped) {
+                await this.cancel();
+                return { state: 'cancelled' };
+              }
+              continue;
+            }
             this.ownedTurn = undefined;
             const next = await start({ threadId, clientUserMessageId, input: inputText });
             if (!next.turn.id) throw Error('Missing continuation turn');
@@ -650,17 +738,7 @@ export class CodexRun {
             continue;
           }
         }
-        if (observedTurn && result.nativeTurnId && observedTurn !== result.nativeTurnId)
-          return {
-            state: 'ambiguous',
-            nativeRequestId: clientUserMessageId,
-            errorText: 'Codex 原轮次已变化，请核对原会话',
-          };
         if (result.state !== 'running') return { ...result, nativeRequestId: clientUserMessageId };
-        if (desktop && result.nativeTurnId && !observedTurn) {
-          observedTurn = result.nativeTurnId;
-          input.onRunning?.(observedTurn);
-        }
         if (desktop && result.nativeTurnId && input.externalInteraction && Date.now() >= nextFlagRead) {
           nextFlagRead = Date.now() + 3000;
           const snapshot = await call<{ thread: CodexThread }>('thread/read', { threadId }).catch(() => null);

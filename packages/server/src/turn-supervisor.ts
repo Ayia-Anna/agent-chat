@@ -158,6 +158,10 @@ export class TurnSupervisor {
             return;
           db.prepare('DELETE FROM turn_jobs WHERE delivery_id=?').run(id);
           db.prepare('DELETE FROM session_leases WHERE holder_id=?').run(id);
+          if (d.state === 'cancelled' && d.reasonCode === 'owner_closed') {
+            this.store.emitEvent(d.roomId, 'delivery.reviewed', { id });
+            return;
+          }
           if (row.response) {
             const result = decodeTurn(String(row.response));
             if (d.state === 'unknown_submit' && result.state === 'candidate')

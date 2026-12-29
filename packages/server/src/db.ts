@@ -27,7 +27,16 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
 // Append-only migrations. Versions 1–4 also had unnumbered changes; v5
 // consolidates those variants once before new databases take the fast path.
-const migrations = [migrateToV1, migrateToV2, migrateFiles, migrateWorktrees, migrateToV5, migrateToV6];
+const migrations = [
+  migrateToV1,
+  migrateToV2,
+  migrateFiles,
+  migrateWorktrees,
+  migrateToV5,
+  migrateToV6,
+  migrateToV7,
+  migrateToV8,
+];
 
 function schemaVersion(db: DatabaseSync): number {
   const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
@@ -53,6 +62,34 @@ export function initSchema(db: DatabaseSync): void {
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+function migrateToV8(db: DatabaseSync) {
+  if (db.prepare("SELECT 1 FROM pragma_table_info('rooms') WHERE name='budget_follows_default'").get())
+    return;
+  // Old top-ups grew the total indefinitely. Keep smaller legacy limits,
+  // and never top up a partially used or exhausted room on upgrade.
+  db.exec(`
+    ALTER TABLE rooms ADD COLUMN budget_follows_default INTEGER NOT NULL DEFAULT 1;
+    UPDATE rooms SET budget_follows_default=(budget_total>=${DEFAULT_ROOM_BUDGET}),
+      budget_total=min(budget_total,${DEFAULT_ROOM_BUDGET}),
+      budget_remaining=min(budget_remaining,budget_total,${DEFAULT_ROOM_BUDGET});
+  `);
+}
+
+function migrateToV7(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS serialized_projects(folder_key TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS closed_turns(
+      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS delivery_prompts(
+      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+      prefix TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS delivery_round_target ON deliveries(round_id,target_member_id);
+    CREATE INDEX IF NOT EXISTS round_snapshot ON rounds(room_id,snapshot_seq);
+  `);
 }
 
 function migrateToV6(db: DatabaseSync) {

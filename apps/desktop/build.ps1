@@ -45,6 +45,7 @@ try{
 Copy-Item apps/web/dist "$bin\apps\web" -Recurse
 Copy-Item plugins $bin -Recurse
 Copy-Item packages/server/src/adapters/codex-keeper.mjs "$bin\packages\server\src"
+Copy-Item packages/server/src/adapters/acp-dsh-questions.mjs "$bin\packages\server\src"
 Copy-Item packages/server/src/credentials.ts "$bin\packages\server\src"
 Set-Content "$bin\packages\server\src\cli.ts" "import './cli.mjs';" -Encoding utf8
 Set-Content "$bin\packages\server\package.json" '{"type":"module"}' -Encoding utf8

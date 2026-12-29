@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { elicitationForm } from './elicitation.ts';
 import type { InteractionQuestion } from '@agent-chat/shared';
 import { setImmediate } from 'node:timers/promises';
 import type { SubmitDeliveryInput } from './types.ts';
@@ -5,6 +9,48 @@ import { approvalRequest, approved } from './native-approval.ts';
 
 type Json = Record<string, unknown>;
 type Reply = NonNullable<SubmitDeliveryInput['interaction']>;
+
+// Browser flows must be initiated by an explicit choice. Keep the full URL
+// (which may contain a one-time code) in the worker, not in the room database.
+async function browserFlow(p: Json, reply: Reply, signal: AbortSignal) {
+  const decline = { action: 'decline', content: null };
+  if (typeof p.url !== 'string' || !URL.canParse(p.url)) return decline;
+  const url = new URL(p.url);
+  if (url.protocol !== 'https:' || url.username || url.password) return decline;
+  const label = '在浏览器打开 ' + url.hostname;
+  const answer = await reply(
+    {
+      kind: 'approval',
+      canSkip: false,
+      questions: [
+        {
+          id: 'browser',
+          header: String(p.serverName) + ' · ' + url.origin,
+          question: String(p.message || '在浏览器中继续验证？'),
+          options: [{ label }, { label: '拒绝' }],
+        },
+      ],
+    },
+    signal,
+  );
+  if (signal.aborted || answer?.answers?.browser?.[0] !== label) return decline;
+  try {
+    const program =
+      process.platform === 'win32'
+        ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe')
+        : process.platform === 'darwin'
+          ? 'open'
+          : 'xdg-open';
+    await promisify(execFile)(
+      program,
+      process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url.href] : [url.href],
+      { timeout: 5000, windowsHide: true },
+    );
+    return { action: 'accept', content: null };
+  } catch {
+    return { action: 'cancel', content: null };
+  }
+}
 
 function question(value: unknown): InteractionQuestion {
   const q = value as Json;
@@ -58,6 +104,7 @@ export class CodexQuestions {
   private readonly pending = new Map<unknown, AbortController>();
   private readonly asked = new Set<string>();
   private readonly asyncItems = new Map<string, Json>();
+  private readonly tools = new Map<string, { turn: string; type: string; server?: string }>();
   private readonly files = new Map<string, string[]>();
 
   constructor(threadId: string, owner: () => string | undefined, reply: Reply) {
@@ -75,6 +122,20 @@ export class CodexQuestions {
   observe(msg: Json) {
     const params = msg.params as Json;
     if (params?.threadId !== this.threadId) return;
+    const observed = params.item as Json;
+    if (
+      typeof observed?.id === 'string' &&
+      typeof params.turnId === 'string' &&
+      typeof observed?.type === 'string'
+    ) {
+      if (msg.method === 'item/started')
+        this.tools.set(observed.id, {
+          turn: params.turnId,
+          type: observed.type,
+          server: typeof observed.server === 'string' ? observed.server : undefined,
+        });
+      if (msg.method === 'item/completed') this.tools.delete(observed.id);
+    }
     if (msg.method === 'item/completed' && typeof params.turnId === 'string')
       this.capture(params.turnId, params.item as Json);
     if (msg.method === 'serverRequest/resolved') this.pending.get(params.requestId)?.abort();
@@ -116,7 +177,11 @@ export class CodexQuestions {
       this.asyncItems.set(item.id, item);
   }
 
-  async askAsync(turnId: string) {
+  get hasAsync() {
+    return this.asyncItems.size > 0;
+  }
+
+  async askAsync(turnId: string, signal = new AbortController().signal) {
     if (turnId !== this.owner() || !this.asyncItems.size) return;
     for (const key of this.asyncItems.keys()) this.asked.add(key);
     const items = [...this.asyncItems.values()];
@@ -129,11 +194,8 @@ export class CodexQuestions {
         options: q.options?.map((label) => ({ label })),
       })),
     );
-    const answer = await this.reply(
-      { kind: 'question', questions, canSkip: true },
-      new AbortController().signal,
-    );
-    if (!answer || turnId !== this.owner()) return;
+    const answer = await this.reply({ kind: 'question', questions, canSkip: true }, signal);
+    if (!answer || signal.aborted || turnId !== this.owner()) return;
     const values = questions.map((q) => ({
       questionItemId: q.id,
       answer: answer.skip ? '' : answer.answers[q.id][0],
@@ -147,21 +209,78 @@ export class CodexQuestions {
 
   async handle(msg: Json): Promise<Json | undefined> {
     const p = msg.params as Json;
-    if (
-      !p ||
-      p.threadId !== this.threadId ||
-      typeof p.turnId !== 'string' ||
-      !p.turnId ||
-      typeof msg.method !== 'string'
-    )
-      return;
+    if (!p || typeof msg.method !== 'string') return;
+    const legacy = msg.method === 'execCommandApproval' || msg.method === 'applyPatchApproval';
+    if ((legacy ? p.conversationId : p.threadId) !== this.threadId) return;
     if (this.pending.has(msg.id)) return;
     const ctl = new AbortController();
     this.pending.set(msg.id, ctl);
     try {
       // turn/start and a reverse request may arrive in the same stdout chunk.
       await setImmediate();
-      if (ctl.signal.aborted || this.owner() !== p.turnId) return;
+      const turn = this.owner();
+      if (ctl.signal.aborted || !turn) return;
+      if (legacy) {
+        const tool = typeof p.callId === 'string' ? this.tools.get(p.callId) : undefined;
+        const cmd = msg.method === 'execCommandApproval';
+        if (tool?.turn !== turn || tool.type !== (cmd ? 'commandExecution' : 'fileChange')) return;
+        const request =
+          cmd && Array.isArray(p.command)
+            ? approval('item/commandExecution/requestApproval', { ...p, command: JSON.stringify(p.command) })
+            : !cmd && !p.grantRoot && p.fileChanges && typeof p.fileChanges === 'object'
+              ? approval('item/fileChange/requestApproval', p, Object.keys(p.fileChanges))
+              : undefined;
+        const response = request && (await this.reply(request, ctl.signal));
+        return {
+          decision: !ctl.signal.aborted && this.owner() === turn && approved(response) ? 'approved' : 'abort',
+        };
+      }
+      if (msg.method === 'mcpServer/elicitation/request') {
+        // A turn-less MCP request is only attributable while that named
+        // server is executing a tool for our exact active turn.
+        if (
+          typeof p.serverName !== 'string' ||
+          !p.serverName ||
+          (p.turnId !== turn &&
+            !(
+              p.turnId == null &&
+              [...this.tools.values()].some(
+                (t) => t.turn === turn && t.type === 'mcpToolCall' && t.server === p.serverName,
+              )
+            ))
+        )
+          return;
+        if (p.mode === 'url') return await browserFlow(p, this.reply, ctl.signal);
+        const cancel = { action: 'cancel', content: null };
+        if (
+          !['form', 'openai/form', 'openaiForm'].includes(String(p.mode ?? 'form')) ||
+          typeof p.message !== 'string'
+        )
+          return cancel;
+        const meta = p._meta as Json | undefined;
+        if (meta?.codex_approval_kind === 'mcp_tool_call') {
+          const details = [
+            p.message,
+            meta.tool_description,
+            meta.tool_params ? JSON.stringify(meta.tool_params, null, 2) : '',
+          ].filter(Boolean);
+          const decision = await this.reply(
+            approvalRequest(p.serverName + ' · ' + String(meta.tool_name ?? 'MCP'), details.join('\n')),
+            ctl.signal,
+          );
+          if (ctl.signal.aborted || this.owner() !== turn || !decision) return cancel;
+          return approved(decision)
+            ? { action: 'accept', content: {} }
+            : { action: 'decline', content: null };
+        }
+        const form = elicitationForm(p.serverName, p.message, p.requestedSchema);
+        if (!form) return cancel;
+        const answer = await this.reply(form.request, ctl.signal);
+        if (!answer || ctl.signal.aborted || this.owner() !== turn) return cancel;
+        const content = form.content(answer);
+        return { action: content ? 'accept' : 'decline', content };
+      }
+      if (p.turnId !== turn) return;
       if (msg.method === 'item/tool/requestUserInput') {
         if (!Array.isArray(p.questions) || !p.questions.length) return;
         const questions = p.questions.map(question);
@@ -200,5 +319,6 @@ export class CodexQuestions {
   close() {
     for (const ctl of this.pending.values()) ctl.abort();
     this.files.clear();
+    this.tools.clear();
   }
 }

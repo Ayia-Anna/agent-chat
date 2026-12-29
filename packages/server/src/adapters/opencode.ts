@@ -25,6 +25,9 @@ const OPENCODE_CAP: CapabilityDeclaration = {
   toolIsolation: 'host_policy',
 };
 
+// The host may be finished even though there is no usable reply to publish.
+type OpenCodeResult = ReconcileResult & { hostIdle?: true };
+
 export async function locateOpenCodeBinary(customPath?: string | null): Promise<string | null> {
   if (customPath && fs.existsSync(customPath)) return customPath;
   const which = await runTool('where.exe', ['opencode'], 4000);
@@ -443,7 +446,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     _binary?: string | null,
     supplements: string[] = [],
     store?: import('../store.ts').RoomStore,
-  ): Promise<ReconcileResult> {
+  ): Promise<OpenCodeResult> {
     try {
       const connection = this.connectionKey;
       if (nativeRequestId !== 'msg_' + _deliveryId) return { state: 'ambiguous' };
@@ -511,7 +514,7 @@ export class OpenCodeAdapter implements AgentAdapter {
         }),
       );
       if (nativeOutput) return { ...result, replyText: body || '原生工具已结束', uploads };
-      return body ? { ...result, replyText: body, uploads } : { state: 'ambiguous' };
+      return body ? { ...result, replyText: body, uploads } : { state: 'ambiguous', hostIdle: true };
     } catch (err) {
       return { state: 'unknown_submit', errorText: `对账失败：${String(err)}` };
     }
@@ -561,7 +564,7 @@ export function matchAnswer(
   requestId: string,
   tools: ToolPart[] = [],
   supplements: string[] = [],
-): ReconcileResult {
+): OpenCodeResult {
   if (!Array.isArray(desc)) return { state: 'unknown_submit' };
   const i = desc.findIndex((m) => m.id === requestId && m.type === 'user');
   if (i < 0) return { state: 'unknown_submit' };
@@ -585,8 +588,9 @@ export function matchAnswer(
           errorText: 'OpenCode 轮次失败或已中断，请在原会话核对服务商额度与错误详情',
         };
       }
-      if (entry.outcome !== 'succeeded' || assistantFailed) return { state: 'ambiguous' };
-      return reply || tools.length ? { state: 'candidate', replyText: reply } : { state: 'ambiguous' };
+      if (entry.outcome !== 'succeeded') return { state: 'ambiguous' };
+      if (assistantFailed || (!reply && !tools.length)) return { state: 'ambiguous', hostIdle: true };
+      return { state: 'candidate', replyText: reply };
     }
     if (entry.type === 'user') {
       const mergedInto = supplements.find((id) => 'msg_' + id === entry.id);

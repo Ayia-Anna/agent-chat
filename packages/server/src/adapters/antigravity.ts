@@ -1,6 +1,13 @@
-import {antigravityCall,antigravityProject,checkAntigravityProject,type AntigravityProject} from './antigravity-projects.ts';
+import {
+  antigravityCall,
+  antigravityProject,
+  checkAntigravityProject,
+  type AntigravityProject,
+} from './antigravity-projects.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
-import {desktopConversationService,type ConversationService} from './antigravity-host.ts';
+import { desktopConversationService, type ConversationService } from './antigravity-host.ts';
+import { antigravityNoticeFinished, pollAntigravityQuestions } from './antigravity-questions.ts';
+import type { RoomStore } from '../store.ts';
 import { runTool } from './process.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,18 +33,30 @@ const ANTIGRAVITY_CAP: CapabilityDeclaration = {
 };
 
 type Conversation = {
-  id?:string; projectId?:string; parentConversationId?:string;
-  metadata?:{projectId?:string;parentConversationId?:string;rootConversationId?:string;environmentId?:string};
-  state?:{runState?:string};
+  id?: string;
+  projectId?: string;
+  parentConversationId?: string;
+  metadata?: {
+    projectId?: string;
+    parentConversationId?: string;
+    rootConversationId?: string;
+    environmentId?: string;
+  };
+  state?: { runState?: string };
 };
 
-function matchesRoot(c:Conversation,projectId:string|null){
-  const m=c.metadata;
-  if(c.parentConversationId || m?.parentConversationId || (m?.rootConversationId && m.rootConversationId!==c.id))
+function matchesRoot(c: Conversation, projectId: string | null) {
+  const m = c.metadata;
+  if (
+    c.parentConversationId ||
+    m?.parentConversationId ||
+    (m?.rootConversationId && m.rootConversationId !== c.id)
+  )
     return false;
-  const ids=[c.projectId,m?.projectId].filter(Boolean);
-  return projectId ? ids.length>0 && ids.every(id=>id===projectId) && !m?.environmentId
-    : ids.every(id=>id==='outside-of-project');
+  const ids = [c.projectId, m?.projectId].filter(Boolean);
+  return projectId
+    ? ids.length > 0 && ids.every((id) => id === projectId) && !m?.environmentId
+    : ids.every((id) => id === 'outside-of-project');
 }
 
 export function locateAgentApiBat(customPath?: string | null): string | null {
@@ -58,64 +77,109 @@ export class AntigravityAdapter implements AgentAdapter {
   readonly product: ProductId = 'antigravity';
   readonly displayName = 'Antigravity';
   private customBinaryPath: string | null = null;
-  private readonly injected: ConversationService|null;
-  private readonly desktop:boolean;
-  private lookup?:Promise<ConversationService|null>;
-  private validUntil=0;
+  private readonly injected: ConversationService | null;
+  private readonly desktop: boolean;
+  private lookup?: Promise<ConversationService | null>;
+  private validUntil = 0;
 
-  constructor(service:ConversationService|null=null,desktop=false) {
-    this.injected=service;
-    this.desktop=desktop;
+  constructor(service: ConversationService | null = null, desktop = false) {
+    this.injected = service;
+    this.desktop = desktop;
   }
 
-  private async service(){
-    if(this.injected||!this.desktop)return this.injected;
-    if(!this.lookup||this.validUntil<Date.now()){
-      this.validUntil=Date.now()+15000;
-      this.lookup=desktopConversationService();
+  private async service() {
+    if (this.injected || !this.desktop) return this.injected;
+    if (!this.lookup || this.validUntil < Date.now()) {
+      this.validUntil = Date.now() + 15000;
+      this.lookup = desktopConversationService();
     }
     return this.lookup;
   }
 
-  async canCreate(){return !!await this.service()}
+  async canCreate() {
+    return !!(await this.service());
+  }
+
+  pollInteractions(store: RoomStore) {
+    return pollAntigravityQuestions(store, () => this.service());
+  }
+
+  async closedTurnFinished(binding: BindingRecord, id: string, claim: string) {
+    const host = await this.service();
+    if (!host) return false;
+    const conversation = binding.nativeSessionId;
+    const c = await antigravityCall<Conversation>(host, 'GetConversation', { conversationId: conversation });
+    if (c.id !== conversation || c.state?.runState !== 'RUN_STATE_IDLE') return false;
+    return antigravityNoticeFinished(host, {
+      id,
+      binding: binding.id,
+      conversation,
+      claim,
+      epoch: binding.bindingEpoch,
+    });
+  }
 
   async createSession(input: {
-    title:string; projectName:string; folders:string[]; model?:string; effort?:string;
-    onCreated?:(id:string,receipt:DiscoveredSession)=>void;
-  }):Promise<DiscoveredSession>{
-    const host=await this.service();
-    if(!host)throw new RangeError('未连接 Antigravity 会话服务');
-    try{
-      const receipt=await antigravityProject(host,input.projectName,input.folders);
-      const {conversation}=await antigravityCall<{conversation:Conversation}>(host,'CreateConversation',{
-        title:input.title,projectId:receipt.projectId??undefined,
-        model:input.effort ? input.model+'-'+input.effort : input.model,
-      });
-      if(!conversation?.id || !/^[a-zA-Z0-9_-]{4,80}$/.test(conversation.id) ||
-          !matchesRoot(conversation,receipt.projectId))
+    title: string;
+    projectName: string;
+    folders: string[];
+    model?: string;
+    effort?: string;
+    onCreated?: (id: string, receipt: DiscoveredSession) => void;
+  }): Promise<DiscoveredSession> {
+    const host = await this.service();
+    if (!host) throw new RangeError('未连接 Antigravity 会话服务');
+    try {
+      const receipt = await antigravityProject(host, input.projectName, input.folders);
+      const { conversation } = await antigravityCall<{ conversation: Conversation }>(
+        host,
+        'CreateConversation',
+        {
+          title: input.title,
+          projectId: receipt.projectId ?? undefined,
+          model: input.effort ? input.model + '-' + input.effort : input.model,
+        },
+      );
+      if (
+        !conversation?.id ||
+        !/^[a-zA-Z0-9_-]{4,80}$/.test(conversation.id) ||
+        !matchesRoot(conversation, receipt.projectId)
+      )
         throw new RangeError('Antigravity 返回的对话或项目不匹配，请核对原生端');
-      const session:DiscoveredSession={
-        nativeSessionId:conversation.id,nativeTitle:input.title,projectPath:input.folders[0]??'',
-        surface:'antigravity-app',onlineState:'manual_collect',capabilities:ANTIGRAVITY_CAP,
-        model:input.model??'flash',effort:input.effort,antigravityProject:receipt,
+      const session: DiscoveredSession = {
+        nativeSessionId: conversation.id,
+        nativeTitle: input.title,
+        projectPath: input.folders[0] ?? '',
+        surface: 'antigravity-app',
+        onlineState: 'manual_collect',
+        capabilities: ANTIGRAVITY_CAP,
+        model: input.model ?? 'flash',
+        effort: input.effort,
+        antigravityProject: receipt,
       };
-      input.onCreated?.(conversation.id,session);
-      if(!await this.verifyCreated(session,input.folders))
+      input.onCreated?.(conversation.id, session);
+      if (!(await this.verifyCreated(session, input.folders)))
         throw new RangeError('Antigravity 未确认新对话与项目，请在未完成邀请中核对');
       return session;
-    }catch(error){
-      if(error instanceof RangeError)throw error;
+    } catch (error) {
+      if (error instanceof RangeError) throw error;
       throw new RangeError('Antigravity 创建结果未知，请先在原生端核对');
     }
   }
 
-  async verifyCreated(session:DiscoveredSession,folders:string[]){
-    const host=await this.service();
-    const receipt=session.antigravityProject;
-    if(!host || !receipt || JSON.stringify(receipt.roots)!==JSON.stringify(folders))return false;
-    const c=await antigravityCall<Conversation>(host,'GetConversation',{conversationId:session.nativeSessionId});
-    return c.id===session.nativeSessionId && c.state?.runState==='RUN_STATE_IDLE' &&
-      matchesRoot(c,receipt.projectId) && await checkAntigravityProject(host,receipt);
+  async verifyCreated(session: DiscoveredSession, folders: string[]) {
+    const host = await this.service();
+    const receipt = session.antigravityProject;
+    if (!host || !receipt || JSON.stringify(receipt.roots) !== JSON.stringify(folders)) return false;
+    const c = await antigravityCall<Conversation>(host, 'GetConversation', {
+      conversationId: session.nativeSessionId,
+    });
+    return (
+      c.id === session.nativeSessionId &&
+      c.state?.runState === 'RUN_STATE_IDLE' &&
+      matchesRoot(c, receipt.projectId) &&
+      (await checkAntigravityProject(host, receipt))
+    );
   }
 
   async probe(customBinaryPath?: string | null) {
@@ -155,7 +219,7 @@ export class AntigravityAdapter implements AgentAdapter {
     };
   }
 
-  async discover(projectPath?: string, unassigned=false): Promise<DiscoveredSession[]> {
+  async discover(projectPath?: string, unassigned = false): Promise<DiscoveredSession[]> {
     const env = await this.service();
     if (!env) return [];
     try {
@@ -174,8 +238,13 @@ export class AntigravityAdapter implements AgentAdapter {
       const data = (await res.json()) as { conversations?: Array<Record<string, unknown>> };
       const list = data.conversations ?? [];
       return list
-        .filter((c) => typeof c.id === 'string' && !!c.id && !c.parentConversationId &&
-          (!unassigned || matchesRoot(c,null)))
+        .filter(
+          (c) =>
+            typeof c.id === 'string' &&
+            !!c.id &&
+            !c.parentConversationId &&
+            (!unassigned || matchesRoot(c, null)),
+        )
         .map<DiscoveredSession>((c) => {
           const state = (c.state as Record<string, unknown> | undefined) ?? {};
           const ann = (c.annotations as Record<string, unknown> | undefined) ?? {};
@@ -197,7 +266,7 @@ export class AntigravityAdapter implements AgentAdapter {
     }
   }
 
-  async verify(binding: BindingRecord, project?:AntigravityProject) {
+  async verify(binding: BindingRecord, project?: AntigravityProject) {
     if (binding.status !== 'active')
       return { ok: false, onlineState: 'offline' as const, reason: '绑定已撤销' };
     const env = await this.service();
@@ -218,16 +287,24 @@ export class AntigravityAdapter implements AgentAdapter {
           const data = (await res.json()) as Conversation;
           if (data.id !== binding.nativeSessionId)
             return { ok: false, onlineState: 'offline' as const, reason: '返回的会话 ID 不匹配' };
-          if(project && !matchesRoot(data,project.projectId))
-            return {ok:false,onlineState:'offline' as const,reason:'Antigravity 对话所属项目已变化，未投递'};
+          if (project && !matchesRoot(data, project.projectId))
+            return {
+              ok: false,
+              onlineState: 'offline' as const,
+              reason: 'Antigravity 对话所属项目已变化，未投递',
+            };
           const rs = data.state?.runState;
           if (rs === 'RUN_STATE_RUNNING' || rs === 'RUN_STATE_CANCELLING') {
             return { ok: true, onlineState: 'waiting_human' as const, reason: `原会话状态：${rs}` };
           }
           if (rs === 'RUN_STATE_IDLE') {
-            if(project && !await checkAntigravityProject(env,project))
-              return {ok:false,onlineState:'offline' as const,reason:'Antigravity 原项目或源文件夹已变化，未投递'};
-            return {ok:true,onlineState:'manual_collect' as const};
+            if (project && !(await checkAntigravityProject(env, project)))
+              return {
+                ok: false,
+                onlineState: 'offline' as const,
+                reason: 'Antigravity 原项目或源文件夹已变化，未投递',
+              };
+            return { ok: true, onlineState: 'manual_collect' as const };
           }
         } else if (res.status === 404) {
           return { ok: false, onlineState: 'offline' as const, reason: '找不到原会话' };
@@ -236,7 +313,12 @@ export class AntigravityAdapter implements AgentAdapter {
         // Legacy manual pairings may collect through MCP without desktop discovery.
       }
     }
-    if(project)return {ok:false,onlineState:'offline' as const,reason:'无法核对 Antigravity 对话和原项目，未投递'};
+    if (project)
+      return {
+        ok: false,
+        onlineState: 'offline' as const,
+        reason: '无法核对 Antigravity 对话和原项目，未投递',
+      };
     return {
       ok: true,
       onlineState: 'manual_collect' as const,
@@ -248,21 +330,21 @@ export class AntigravityAdapter implements AgentAdapter {
     if (!/^[a-zA-Z0-9_-]{4,80}$/.test(input.binding.nativeSessionId)) {
       return { state: 'failed', errorText: '无效的 Antigravity 对话 ID 格式' };
     }
-    if (input.antigravityProject || await this.service()) {
-      let status = await this.verify(input.binding,input.antigravityProject);
+    if (input.antigravityProject || (await this.service())) {
+      let status = await this.verify(input.binding, input.antigravityProject);
       // room_reply is published before the host finishes its final step.
       // Poll status only. Never send a second notification to wake a busy chat.
-      const deadline=Date.now()+12000;
-      while(!input.steer && status.ok && status.onlineState==='waiting_human' && Date.now()<deadline){
-        if(input.canSubmit?.()===false)return {state:'cancelled'};
+      const deadline = Date.now() + 12000;
+      while (!input.steer && status.ok && status.onlineState === 'waiting_human' && Date.now() < deadline) {
+        if (input.canSubmit?.() === false) return { state: 'cancelled' };
         await sleep(600);
-        status=await this.verify(input.binding,input.antigravityProject);
-        if(status.reason && status.onlineState!=='waiting_human')
-          return {state:'failed',errorText:'无法确认原会话已空闲，未投递'};
+        status = await this.verify(input.binding, input.antigravityProject);
+        if (status.reason && status.onlineState !== 'waiting_human')
+          return { state: 'failed', errorText: '无法确认原会话已空闲，未投递' };
       }
-      if(status.ok && !input.steer && status.onlineState==='waiting_human')return {state:'queued_not_woken',deferred:true};
-      if (!status.ok)
-        return { state: 'failed', errorText: status.reason || '原会话正忙，未投递' };
+      if (status.ok && !input.steer && status.onlineState === 'waiting_human')
+        return { state: 'queued_not_woken', deferred: true };
+      if (!status.ok) return { state: 'failed', errorText: status.reason || '原会话正忙，未投递' };
       if (input.canSubmit?.() === false) return { state: 'cancelled' };
     }
     // The scheduler persists this state; only RoomStore.claimSidecar may claim it.

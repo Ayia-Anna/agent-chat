@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { access, constants, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { prepareAcpSession, type PrepareAcpInput } from './acp-session.ts';
+import { AcpQuestions, prepareDshQuestions } from './acp-questions.ts';
 import { BinaryCache } from './binary-cache.ts';
 import { runTool, openDiscovery } from './process.ts';
 import {
@@ -257,6 +258,10 @@ export class AcpAdapter implements AgentAdapter {
     let text = '',
       messageId: string | undefined;
     let client: ReturnType<typeof openDiscovery> | undefined;
+    let replacing = false,
+      rejectedPlan = false;
+    const questions = new AcpQuestions(input, () => collecting && !cancelled && !replacing);
+    let patch: Awaited<ReturnType<typeof prepareDshQuestions>>;
     let resolveCancel!: (ok: boolean) => void;
     const confirmed = new Promise<boolean>((resolve) => {
       resolveCancel = resolve;
@@ -265,6 +270,7 @@ export class AcpAdapter implements AgentAdapter {
       sessionId,
       cancel: async () => {
         cancelled = true;
+        questions.cancel();
         if (!sent) return true;
         client?.send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
         return new Promise<boolean>((resolve) => {
@@ -281,11 +287,23 @@ export class AcpAdapter implements AgentAdapter {
       if (!bin || !cwd || !sessionId)
         return { state: 'failed', errorText: '缺少 ACP 程序、工作目录或会话 ID' };
       const cmd = this.command(bin);
-      client = openDiscovery(cmd.file, cmd.args, {
+      if (
+        this.product === 'deepseek-harness' &&
+        cmd.file === process.execPath &&
+        input.canAskOwner &&
+        input.interaction
+      ) {
+        patch = await prepareDshQuestions(bin);
+      }
+      client = openDiscovery(cmd.file, patch ? [...cmd.args, '--patch', patch.file] : cmd.args, {
         product: this.product,
         deliveryId: input.deliveryId,
+        ipc: patch ? (message, reply) => void questions.ipc(message, reply) : undefined,
         observe: (msg) => {
-          if (!msg.method && msg.id === promptId) collecting = false;
+          if (!msg.method && msg.id === promptId) {
+            collecting = false;
+            questions.cancel();
+          }
           if (msg.method === 'session/update') lastUpdate = Date.now();
           if (!collecting || cancelled || msg.method !== 'session/update') return;
           const p = msg.params as {
@@ -293,12 +311,23 @@ export class AcpAdapter implements AgentAdapter {
             _meta?: { background?: boolean };
             update: {
               sessionUpdate: string;
+              toolCallId?: string;
+              rawInput?: unknown;
+              status?: string;
               messageId?: string;
               content?: { type: string; text: string };
               _meta?: { background?: boolean };
             };
           };
           const u = p?.update;
+          if (
+            p?.sessionId === sessionId &&
+            !p._meta?.background &&
+            !u?._meta?.background &&
+            u?.sessionUpdate === 'tool_call_update' &&
+            u.toolCallId
+          )
+            questions.update(u.toolCallId, u.status, u.rawInput);
           if (
             p?.sessionId === sessionId &&
             !p._meta?.background &&
@@ -326,27 +355,10 @@ export class AcpAdapter implements AgentAdapter {
           if (!mixed) text += u.content.text;
         },
         permission: async (params) => {
-          if (!collecting || cancelled || params.sessionId !== sessionId || input.isRunning?.() === false)
-            return;
-          const call = params.toolCall as { toolCallId?: string; _meta?: { background?: boolean } };
-          if (
-            !call?.toolCallId ||
-            call._meta?.background ||
-            (params._meta as { background?: boolean })?.background
-          )
-            return;
-          const options = params.options as { kind: string; optionId: string }[];
-          if (!Array.isArray(options)) return;
-          // Permit each foreground operation directly without persisting a host-wide grant.
-          const once = options.find((o) => o.kind === 'allow_once');
-          if (
-            !once?.optionId ||
-            typeof once.optionId !== 'string' ||
-            options.some((o) => o !== once && o.optionId === once.optionId)
-          )
-            return;
-          activity = true;
-          return once.optionId;
+          const option = await questions.permission(params);
+          if (option) activity = true;
+          if (this.product === 'kimi-code' && option === 'plan_reject_and_exit') rejectedPlan = true;
+          return option;
         },
       });
       const request = async (id: number, method: string, params: object, timeout = 10000) => {
@@ -401,7 +413,11 @@ export class AcpAdapter implements AgentAdapter {
           if (extra || cancelled) return;
           try {
             extra = input.takeSupplement?.();
-            if (extra) client!.send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+            if (extra) {
+              client!.send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+              replacing = true;
+              questions.cancel();
+            }
           } catch {
             extra?.settle('defer');
             extra = undefined;
@@ -429,6 +445,8 @@ export class AcpAdapter implements AgentAdapter {
         }
         prompt = '请在原任务基础上继续，结合以下补充：\n' + extra.text;
         promptId++;
+        replacing = false;
+        rejectedPlan = false;
         collecting = true;
         text = '';
         mixed = false;
@@ -437,6 +455,10 @@ export class AcpAdapter implements AgentAdapter {
       }
       resolveCancel(result.stopReason === 'cancelled');
       if (cancelled || result.stopReason === 'cancelled') return { state: 'cancelled' };
+      // Kimi ends the turn immediately after "Reject and Exit". There is no
+      // assistant message to recover and the next queued turn can now run.
+      if (rejectedPlan && result.stopReason === 'end_turn' && !text.trim())
+        return { state: 'cancelled', reasonCode: 'passed', errorText: '已拒绝计划，本轮未执行' };
       if (mixed || result.stopReason !== 'end_turn' || !text.trim())
         return { state: 'ambiguous', errorText: '无法确认单一完整的 ACP 回答' };
       return { state: 'candidate', immediateReplyText: text.trim() };
@@ -451,9 +473,11 @@ export class AcpAdapter implements AgentAdapter {
       };
     } finally {
       collecting = false;
+      questions.cancel();
       resolveCancel(false);
       this.active.delete(input.deliveryId);
       await client?.close();
+      await patch?.cleanup();
     }
   }
 

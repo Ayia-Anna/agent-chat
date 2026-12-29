@@ -1,3 +1,4 @@
+import { holdClosedTurn, pollClosedTurns } from './closed-turns.ts';
 import { TurnSupervisor } from './turn-supervisor.ts';
 import { waitForSession, claimSessionWaiters } from './repos/session-queue.ts';
 import { executionPolicy } from './adapters/execution.ts';
@@ -32,6 +33,8 @@ import { EnvelopeBuilder } from './envelope-builder.ts';
 export type { SendMessageRequest, SendMessageResult } from './message-intake.ts';
 
 export class RoomScheduler {
+  private readonly envelopes: EnvelopeBuilder;
+  private waking = false;
   private readonly intake: MessageIntake;
   private readonly router: RoomRouter;
   private readonly store: RoomStore;
@@ -54,7 +57,7 @@ export class RoomScheduler {
     this.journal = journal;
     this.store = store;
     this.adapters = adapters;
-    const envelopes = new EnvelopeBuilder(store, journal);
+    const envelopes = (this.envelopes = new EnvelopeBuilder(store, journal));
     this.intake = new MessageIntake(store, adapters, envelopes);
     this.router = new RoomRouter(store, envelopes, (delivery, message, demo) =>
       this.schedule(delivery, message, demo),
@@ -63,7 +66,9 @@ export class RoomScheduler {
     // rather than recursing through the scheduler while a round is advancing.
     const events: RoomEventRecord[] = [];
     store.onEvent((event) => {
-      if (this.detached || !['delivery.updated', 'message.created'].includes(event.eventType)) return;
+      if (this.detached) return;
+      if (event.eventType === 'dispatch.updated') this.wakeAfterCommit();
+      if (!['delivery.updated', 'message.created'].includes(event.eventType)) return;
       events.push(event);
       if (events.length > 1) return;
       try {
@@ -74,9 +79,21 @@ export class RoomScheduler {
     });
   }
 
+  // Materialize any remaining seats before waking a later round. Coalesce
+  // simultaneous receipts and project queue setting changes into one scan.
+  private wakeAfterCommit() {
+    if (this.waking) return;
+    this.waking = true;
+    queueMicrotask(() => {
+      this.waking = false;
+      if (!this.detached && this.store.db.isOpen) this.resumeLeaseWaiters();
+    });
+  }
+
   private onCommitted(event: RoomEventRecord) {
     if (event.eventType === 'delivery.updated') {
       const d = event.payload.delivery as DeliveryRecord;
+      if (d && ['published', 'cancelled', 'failed'].includes(d.state)) this.wakeAfterCommit();
       const settledSilently =
         d?.state === 'cancelled' && ['passed', 'owner_closed'].includes(d.reasonCode ?? '');
       if (d?.state === 'failed' || settledSilently) {
@@ -126,6 +143,7 @@ export class RoomScheduler {
 
   /** Wait for all currently executing background mock/adapter dispatches (handy for tests). */
   async drain(): Promise<void> {
+    await Promise.resolve();
     while (this.activeDispatchers.size) await Promise.allSettled([...this.activeDispatchers]);
   }
 
@@ -230,6 +248,23 @@ export class RoomScheduler {
     return result;
   }
 
+  releaseClosedTurn(roomId: string, id: string, expected: { state: string; updatedAt: string }) {
+    this.store.transaction(() => {
+      const d = this.store.getDelivery(id);
+      if (
+        !d ||
+        d.roomId !== roomId ||
+        d.state !== expected.state ||
+        d.updatedAt !== expected.updatedAt ||
+        !this.store.db.prepare('DELETE FROM closed_turns WHERE delivery_id=?').run(id).changes
+      )
+        throw new RangeError('原会话状态已更新，请刷新消息');
+      this.store.emitEvent(roomId, 'delivery.reviewed', { id });
+    });
+    this.resumeLeaseWaiters();
+    return { ok: true };
+  }
+
   review(roomId: string, id: string, adopt: boolean, expected?: { state: string; updatedAt: string }) {
     return this.store.transaction(() => {
       const d = this.store.getDelivery(id);
@@ -255,6 +290,7 @@ export class RoomScheduler {
       this.store.db
         .prepare('INSERT INTO reviews VALUES (?,?,?)')
         .run(id, adopt ? 'adopt' : 'close', nowIso());
+      holdClosedTurn(this.store, d);
       // Terminal rows keep their original failure or cancellation reason.
       if (d.state === 'failed' || d.state === 'cancelled')
         this.store.emitEvent(roomId, 'delivery.reviewed', { id });
@@ -271,7 +307,17 @@ export class RoomScheduler {
   private schedule(del: DeliveryRecord, msg: MessageRecord, demo: boolean): void {
     const key = this.store.getBinding(del.bindingId)?.nativeSessionKey ?? del.bindingId;
     const previous = this.sessions.get(key);
-    if (!demo && waitForSession(this.store, del, key)) return;
+    // A correction for a worker must become visible in SQLite even while
+    // its previous dispatcher is still awaiting the native reply.
+    if (
+      !demo &&
+      previous &&
+      this.store.transaction(() => {
+        const current = this.store.getDelivery(del.id);
+        return current?.state !== 'pending' || waitForSession(this.store, current);
+      })
+    )
+      return;
     const run = async () => {
       if (previous) await previous;
       const pool = this.pools.get(del.roomId) ?? { busy: 0, waiters: [] };
@@ -298,7 +344,11 @@ export class RoomScheduler {
     void task.then(() => {
       this.activeDispatchers.delete(task);
       if (this.sessions.get(key) === task) this.sessions.delete(key);
-      if (!demo && !this.detached && this.store.getDelivery(del.id)?.state === 'published')
+      if (
+        !demo &&
+        !this.detached &&
+        ['published', 'cancelled', 'failed'].includes(this.store.getDelivery(del.id)?.state ?? '')
+      )
         this.resumeLeaseWaiters();
     });
   }
@@ -363,27 +413,29 @@ export class RoomScheduler {
       return;
     }
 
-    if (!isDemo && waitForSession(this.store, del, binding.nativeSessionKey)) return;
-    // Acquire exclusive per-native-session write lease (Section 07 & T01)
-    const lease = this.store.acquireSessionLease(binding.nativeSessionKey, deliveryId);
-    if (!lease.ok) {
-      this.store.updateDeliveryState(deliveryId, {
-        state: 'queued_not_woken',
-        errorText: '原生会话已有活跃写入租约，等待前序任务释放',
-      });
-      return;
-    }
-
-    // A thread probe or fork may take seconds. Its marker is replaced before
-    // the first RPC capable of submitting the prompt, never after the receipt.
     const policy = executionPolicy(binding);
     const prefix = policy.preflightPrefix || policy.requestPrefix;
-    try {
+    const claimed = this.store.transaction(() => {
+      const current = this.store.getDelivery(deliveryId);
+      if (current?.state !== 'pending' || (!isDemo && waitForSession(this.store, current))) return;
+      if (!this.store.acquireSessionLease(binding.nativeSessionKey, deliveryId).ok) {
+        this.store.updateDeliveryState(deliveryId, {
+          state: 'queued_not_woken',
+          errorText: '原生会话已有活跃写入租约，等待前序任务释放',
+        });
+        return;
+      }
+      if (!isDemo && this.store.getLatestSeq(room.id) > origMessage.seq)
+        this.envelopes.refresh(current, origMessage, member, room.name, nativeOutput);
       this.store.updateDeliveryState(deliveryId, {
         state: 'submitting',
         incrementAttempt: true,
         nativeRequestId: prefix ? prefix + deliveryId : null,
       });
+      return this.store.getDelivery(deliveryId);
+    });
+    if (!claimed) return;
+    try {
       const adapter = this.adapters.get(binding.product, isDemo || binding.isDemo);
       const finish = timer(this.store, 'delivery', binding.product);
       const input: SubmitDeliveryInput = {
@@ -399,7 +451,14 @@ export class RoomScheduler {
         deliveryId,
         roomId: del.roomId,
         binding,
-        envelopeText: (this.journal?.hint(member) ?? '') + (del.envelopeText ?? origMessage.text),
+        canAskOwner:
+          !isDemo &&
+          member.toolScope === 'collaborate' &&
+          (binding.product === 'kimi-code' || binding.product === 'deepseek-harness') &&
+          this.store
+            .listMembers(del.roomId, false)
+            .some((m) => m.memberType === 'human' && origMessage.visibleTo.includes(m.memberId)),
+        envelopeText: (this.journal?.hint(member) ?? '') + (claimed.envelopeText ?? origMessage.text),
         promptText: origMessage.text,
         files:
           !isDemo &&
@@ -557,7 +616,7 @@ export class RoomScheduler {
           AND NOT EXISTS (SELECT 1 FROM deliveries later WHERE later.round_id=r.id AND later.rowid>d.rowid)
           AND (EXISTS (SELECT 1 FROM round_members m WHERE m.round_id=r.id AND m.status<>'released' AND NOT EXISTS
               (SELECT 1 FROM deliveries seat WHERE seat.round_id=r.id AND seat.target_member_id=m.member_id)))))
-      ORDER BY d.rowid
+      ORDER BY r.rowid,d.rowid
     `,
       )
       .all(roomId ?? null, roomId ?? null, nowIso());
@@ -571,14 +630,16 @@ export class RoomScheduler {
     }
   }
 
-  addBudget(roomId: string, delta: number): { ok: boolean; budgetRemaining?: number } {
-    const room = this.store.getRoom(roomId);
-    if (!room || !Number.isSafeInteger(delta) || delta <= 0 || delta > 20) return { ok: false };
-    const updated = this.store.updateRoom(roomId, {
-      budgetTotal: room.budgetTotal + delta,
-      budgetRemaining: room.budgetRemaining + delta,
+  addBudget(roomId: string, delta: number | 'fill') {
+    if (delta !== 'fill' && (!Number.isSafeInteger(delta) || delta <= 0)) return { ok: false };
+    return this.store.transaction(() => {
+      const room = this.store.getRoom(roomId);
+      if (!room) return { ok: false };
+      const gap = room.budgetTotal - room.budgetRemaining;
+      const amount = delta === 'fill' ? gap : Math.min(delta, gap);
+      if (amount) this.store.refundBudget(roomId, amount);
+      return { ok: true, budgetRemaining: room.budgetRemaining + amount };
     });
-    return { ok: true, budgetRemaining: updated?.budgetRemaining };
   }
 
   private resumeLeaseWaiters() {
@@ -599,7 +660,13 @@ export class RoomScheduler {
     this.sweep();
     this.resumeLeaseWaiters();
 
-    return (await this.supervisor.reconcile()) || jobs;
+    const [replies, interactions, closed] = await Promise.all([
+      this.supervisor.reconcile(),
+      this.adapters.antigravity.pollInteractions(this.store).catch(() => false),
+      pollClosedTurns(this.store, this.adapters),
+    ]);
+    if (closed && !this.detached && this.store.db.isOpen) this.resumeLeaseWaiters();
+    return replies || interactions || closed || jobs;
   }
 
   reconcileOnStartup(): { markedUnknown: number } {

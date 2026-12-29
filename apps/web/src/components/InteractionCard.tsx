@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { fieldError, visibleQuestions } from '@agent-chat/shared';
 import type { InteractionQuestion, InteractionRecord } from '@agent-chat/shared';
 import { api } from '../api';
 import { PRODUCT_LABELS } from './chatLabels';
@@ -16,20 +17,36 @@ function Question({
   question,
   draft,
   change,
+  error,
 }: {
   question: InteractionQuestion;
   draft: Draft;
+  error?: string;
   change: (draft: Draft) => void;
 }) {
   const group = useId();
   const { selected, text } = draft;
   const options = question.options ?? [];
   const allowText = !options.length || question.allowText;
+  const kind = question.inputType;
+  const placeholder =
+    kind === 'date-time'
+      ? '2026-01-01T10:00:00+08:00'
+      : kind === 'email'
+        ? '输入邮箱'
+        : kind === 'url'
+          ? '输入完整地址'
+          : kind === 'number' || kind === 'integer'
+            ? kind === 'integer'
+              ? '输入整数'
+              : '输入数字'
+            : '输入回答';
   const textProps = {
+    'aria-invalid': !!error,
     value: text,
     'aria-label': options.length ? '其他回答' : question.question,
     autoComplete: 'off',
-    placeholder: options.length ? '也可以输入其他回答' : '输入回答',
+    placeholder: options.length ? '也可以输入其他回答' : placeholder,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       change({ selected: question.multiple ? selected : [], text: e.target.value });
     },
@@ -39,6 +56,7 @@ function Question({
       <legend>
         {question.header && <small>{question.header}</small>}
         {question.question}
+        {question.optional && <span>选填</span>}
         {question.multiple && options.length > 0 && <span>可多选</span>}
       </legend>
       {options.map(({ label, description }) => (
@@ -63,7 +81,30 @@ function Question({
         </label>
       ))}
       {allowText &&
-        (question.secret ? <input type="password" {...textProps} /> : <textarea rows={2} {...textProps} />)}
+        (question.secret || kind ? (
+          <input
+            className="interaction-field"
+            type={question.secret ? 'password' : kind === 'date' ? 'date' : 'text'}
+            inputMode={
+              kind === 'integer'
+                ? 'numeric'
+                : kind === 'number'
+                  ? 'decimal'
+                  : kind === 'email' || kind === 'url'
+                    ? kind
+                    : undefined
+            }
+            {...textProps}
+          />
+        ) : (
+          <textarea rows={2} {...textProps} />
+        ))}
+      {question.optional && !question.multiple && selected.length > 0 && (
+        <button type="button" className="interaction-clear" onClick={() => change(blank)}>
+          清除选择
+        </button>
+      )}
+      {error && <small role="alert">{error}</small>}
     </fieldset>
   );
 }
@@ -86,12 +127,15 @@ export function InteractionCard({
   const approval = item.kind === 'approval';
   const product = PRODUCT_LABELS[item.product] ?? item.product;
   const title = item.memberName + ' · ' + interactionLabel(item);
-  const answers = item.questions.map((q, index) => {
+  const values = item.questions.map((q, index) => {
     const { selected, text } = drafts[index] ?? blank;
     const custom = q.secret && text.trim() ? text : text.trim();
-    return [q.id, custom && !selected.includes(custom) ? [...selected, custom] : selected] as const;
+    return custom && !selected.includes(custom) ? [...selected, custom] : selected;
   });
-  const complete = answers.length > 0 && answers.every(([, selected]) => selected.length > 0);
+  const visible = visibleQuestions(item.questions, values);
+  const answers = item.questions.map((q, i) => [q.id, visible[i] ? values[i] : []] as const);
+  const errors = item.questions.map((q, i) => (visible[i] ? fieldError(q, values[i]) : undefined));
+  const complete = visible.some(Boolean) && !errors.some(Boolean);
 
   async function act(action: 'answer' | 'skip' | 'open' | 'copy') {
     if (busy) return;
@@ -132,6 +176,7 @@ export function InteractionCard({
           <span>{product}</span>
         </header>
       )}
+      {item.description && <p>{item.description}</p>}
       {external ? (
         <>
           {item.questions.map((q) => (
@@ -140,20 +185,24 @@ export function InteractionCard({
           <p>请在 {product} 原会话中回应，无需重发任务。</p>
         </>
       ) : (
-        item.questions.map((q, index) => (
-          <Question
-            key={q.id}
-            question={q}
-            draft={drafts[index] ?? blank}
-            change={(value) =>
-              setDrafts((current) => {
-                const next = [...current];
-                next[index] = value;
-                return next;
-              })
-            }
-          />
-        ))
+        item.questions.map(
+          (q, index) =>
+            visible[index] && (
+              <Question
+                key={q.id}
+                question={q}
+                draft={drafts[index] ?? blank}
+                error={values[index].length ? errors[index] : undefined}
+                change={(value) =>
+                  setDrafts((current) => {
+                    const next = [...current];
+                    next[index] = value;
+                    return next;
+                  })
+                }
+              />
+            ),
+        )
       )}
       {error && <p role="alert">{error}</p>}
       <footer>

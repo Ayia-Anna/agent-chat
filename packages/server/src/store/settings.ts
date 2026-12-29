@@ -1,6 +1,6 @@
 import type { RoomStore } from '../store.ts';
 import { type ProductId } from '@agent-chat/shared';
-import { nowIso } from './shared.ts';
+import { DEFAULT_ROOM_BUDGET, nowIso, roomBudgetLimit } from './shared.ts';
 export function setConnectorConfig(
   this: RoomStore,
   product: ProductId,
@@ -43,20 +43,35 @@ export function getConnectorConfig(
 }
 
 export function setPreference(this: RoomStore, key: string, value: unknown): void {
-  this.db
-    .prepare(
-      `INSERT INTO preferences (key, value_json, updated_at) VALUES (?, ?, ?)
+  this.transaction(() => {
+    if (key === 'defaultRoomBudget') {
+      const cap = roomBudgetLimit(value);
+      this.db
+        .prepare(
+          `UPDATE rooms SET budget_total=?, budget_remaining=min(budget_remaining,?), updated_at=?
+        WHERE budget_follows_default=1 AND budget_total<>?`,
+        )
+        .run(cap, cap, nowIso(), cap);
+      this.emitEvent(null, 'budget.defaultChanged', { defaultRoomBudget: cap });
+    }
+    this.db
+      .prepare(
+        `INSERT INTO preferences (key, value_json, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    )
-    .run(key, JSON.stringify(value), nowIso());
+      )
+      .run(key, JSON.stringify(value), nowIso());
+  });
 }
 
-export function getPreferences(this: RoomStore): Record<string, unknown> {
+export function getPreferences(this: RoomStore): Record<string, unknown> & { defaultRoomBudget: number } {
   const rows = this.db.prepare('SELECT key, value_json FROM preferences').all() as Array<{
     key: string;
     value_json: string;
   }>;
   const out: Record<string, unknown> = {};
   for (const r of rows) out[r.key] = JSON.parse(r.value_json);
-  return out;
+  const value = out.defaultRoomBudget;
+  const defaultRoomBudget =
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_ROOM_BUDGET;
+  return { ...out, defaultRoomBudget };
 }
