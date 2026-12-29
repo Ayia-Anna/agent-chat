@@ -98,7 +98,7 @@ function approval(method: string, p: Json, paths?: string[]) {
 // Inbound RPC ids belong to one app-server connection. A desktop queue does
 // not own the writer, so no request on that path may complete a local form.
 export class CodexQuestions {
-  private threadId: string;
+  private readonly threadId: string;
   private readonly owner: () => string | undefined;
   private readonly reply: Reply;
   private readonly pending = new Map<unknown, AbortController>();
@@ -112,13 +112,6 @@ export class CodexQuestions {
     this.owner = owner;
     this.reply = reply;
   }
-  setThread(threadId: string) {
-    this.close();
-    this.asyncItems.clear();
-    this.asked.clear();
-    this.threadId = threadId;
-  }
-
   observe(msg: Json) {
     const params = msg.params as Json;
     if (params?.threadId !== this.threadId) return;

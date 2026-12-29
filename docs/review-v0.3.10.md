@@ -10,7 +10,7 @@
 
 桌面持有线程、需要项目写入且模型或权限不匹配时，才走可写分支。原来的判断过窄，但桌面持有本身不会必然触发分支。现在按数字版本只读打开最新的 state_N.sqlite，支持 managed/restricted 与 workspaceWrite 的常见拼写。后者核对工作目录和额外可写目录。新库不可读时不从旧库推断当前授权。dangerFullAccess 能写入项目外，仍不按项目限定写入复用。
 
-数据库 v9 增加 pending_codex_forks。收到新线程 ID 后立即登记，接管成功时与绑定变更一起清除，失败时在对应消息的状态提示里保留 ID。未自动归档，避免处理用户已打开或已开始工作的线程。若宿主建好线程却未返回 ID，本地无法记录该线程。见 [分支与权限](../tests/codex-branch.test.ts) 和 [续轮](../tests/codex-continuation.test.ts)。
+数据库 v9 增加 pending_codex_forks。收到新线程 ID 后立即登记，接管成功时与绑定变更一起清除，失败时在对应消息的状态提示里保留 ID。未自动归档，避免处理用户已打开或已开始工作的线程。若宿主建好线程却未返回 ID，本地无法记录该线程。见 [分支与权限](../tests/codex-prepare.test.ts) 和 [续轮](../tests/codex-continuation.test.ts)。
 
 ## 3. DeepSeek Harness 的兼容范围
 
@@ -45,4 +45,4 @@ Codex 原入口保留导出。codex-client.ts 负责传输与历史，codex-bran
 - Codex 标准 workspace-write 策略包含 tmpdir 和 slash_tmp 两个特殊临时位置。比较项目根目录时忽略这两个枚举，仍拒绝额外的具体可写目录和无限制权限。
 - Antigravity 拒绝裸 gemini-4-neon 模型名。创建、修改成员设置及发送通知统一补全支持的强度。未选择时优先 medium，仅支持高强度的型号使用其首个合法选项。已验证默认 flash 别名和 Neon 的 medium、high。
 
-复核脚本见 [Codex 项目分支](../tests/live-codex-branch.mjs)、[Antigravity 原生问题](../tests/live-ag-question.mjs)、[跨群问题](../tests/live-concurrent-questions.mjs)、[多端原生问题](../tests/live-native-questions.mjs)、[结束等待](../tests/live-close-wait.mjs) 和 [项目排队](../tests/live-serial.mjs)。这些脚本需要显式启用真实测试，会创建会话并消耗模型额度。
+复核脚本见 [Codex 原会话恢复](../tests/live-codex-recovery.mjs)、[Antigravity 原生问题](../tests/live-ag-question.mjs)、[跨群问题](../tests/live-concurrent-questions.mjs)、[多端原生问题](../tests/live-native-questions.mjs)、[结束等待](../tests/live-close-wait.mjs) 和 [项目排队](../tests/live-serial.mjs)。这些脚本需要显式启用真实测试，会创建会话并消耗模型额度。

@@ -161,28 +161,34 @@ const file = fileURLToPath(import.meta.url);
 const token = 'P' + randomUUID().slice(0, 7);
 const events = [];
 let threadId, turnId;
-const questions = new CodexQuestions(
-  '',
-  () => turnId,
-  async (req) => {
-    const [q] = req.questions;
-    console.log('MCP card', req.kind, q?.id, q?.header?.startsWith(tag));
-    if (
-      req.kind === 'approval' &&
-      q.id === 'decision' &&
-      q.header === tag + ' · choose' &&
-      events.length === 0
-    ) {
-      events.push('approval');
-      return { answers: { decision: ['仅本次允许'] } };
-    }
-    if (req.kind === 'question' && q.id === 'code' && req.description === tag + ' · One-time test code') {
-      events.push('form');
-      return { answers: { code: [token] } };
-    }
-  },
-);
-const probe = codexClient(binary, false, undefined, questions);
+const createQuestions = (id) =>
+  new CodexQuestions(
+    id,
+    () => turnId,
+    async (req) => {
+      const [q] = req.questions;
+      console.log('MCP card', req.kind, q?.id, q?.header?.startsWith(tag));
+      if (
+        req.kind === 'approval' &&
+        q.id === 'decision' &&
+        q.header === tag + ' · choose' &&
+        events.length === 0
+      ) {
+        events.push('approval');
+        return { answers: { decision: ['仅本次允许'] } };
+      }
+      if (req.kind === 'question' && q.id === 'code' && req.description === tag + ' · One-time test code') {
+        events.push('form');
+        return { answers: { code: [token] } };
+      }
+    },
+  );
+let questions;
+const probe = codexClient(binary, false, undefined, {
+  handle: (msg) => questions?.handle(msg),
+  observe: (msg) => questions?.observe(msg),
+  close: () => questions?.close(),
+});
 try {
   await probe.initialize();
   const info = await probe.call('thread/start', {
@@ -202,7 +208,7 @@ try {
   threadId = info.thread.id;
   assert.equal(info.thread.projectId, session.codexProject.projectId);
   assert.equal(info.thread.cwd, cwd);
-  questions.setThread(threadId);
+  questions = createQuestions(threadId);
   await probe.call('thread/name/set', { threadId, name: 'MCP 表单授权验证' });
   console.log('MCP thread', threadId);
   const prompt =

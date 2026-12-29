@@ -39,7 +39,7 @@ await wait(500);
 
 const id = session.nativeSessionId;
 const project = session.codexProject;
-async function run(mode) {
+async function run(mode, owner) {
   const key = randomUUID().slice(0, 8);
   const file = mode + '.txt';
   const prompt =
@@ -51,7 +51,7 @@ async function run(mode) {
         key +
         '. Do not access anything else. Then reply only ' +
         key;
-  let fork, adopted;
+  let released = false;
   const result = await new CodexRun(90000).submit(binary, {
     binding: session,
     deliveryId: 'del_' + randomUUID().slice(0, 8),
@@ -63,29 +63,21 @@ async function run(mode) {
     envelopeText: prompt,
     promptText: prompt,
     codexProject: project,
-    recordCodexFork: (f) => {
-      fork = f;
-      console.log(mode, 'recorded', f);
-    },
-    adoptCodexBranch: (f) => {
-      assert.equal(f, fork);
-      if (mode === 'decline') return false;
-      adopted = f;
-      return true;
+    onCodexWait(reason) {
+      console.log(mode, reason);
+      assert.equal(mode, 'release');
+      assert.equal(reason, 'codex_write');
+      released = true;
+      void owner.close(600);
     },
     canSubmit: () => true,
     isRunning: () => true,
   });
-  console.log(mode, result.state, result.errorText ?? '', !!adopted);
-  if (mode === 'decline') {
-    assert.ok(fork && fork !== id && !adopted);
-    assert.equal(result.state, 'cancelled');
-    return;
-  }
+  console.log(mode, result.state, result.errorText ?? '');
+  assert.equal(released, mode === 'release');
   assert.equal(result.state, 'candidate');
   assert.ok(result.immediateReplyText.includes(key));
   if (mode !== 'seed') assert.equal(readFileSync(path.join(cwd, file), 'utf8').trim(), key);
-  assert.equal(!!adopted, mode === 'fork');
 }
 await run('seed');
 for (const sandbox of ['workspace-write', 'read-only']) {
@@ -102,13 +94,13 @@ for (const sandbox of ['workspace-write', 'read-only']) {
     assert.equal(resumed.thread.id, id);
     await wait(900);
     console.log('owner', sandbox, resumed.sandbox.type, 'reuse', desktopHasProjectWrite(id, project));
+    assert.equal(desktopHasProjectWrite(id, project), sandbox === 'workspace-write');
     if (sandbox === 'workspace-write') await run('reuse');
     else {
-      await run('decline');
-      await run('fork');
+      await run('release', owner);
     }
   } finally {
     await owner.close(600);
   }
 }
-console.log('PASS desktop reuse, failed adoption and writable branch');
+console.log('PASS same thread desktop reuse and automatic write recovery');

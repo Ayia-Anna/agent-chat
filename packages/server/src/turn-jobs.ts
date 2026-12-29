@@ -1,5 +1,4 @@
 import { executionPolicy } from './adapters/execution.ts';
-import { bindCodexBranch } from './store/codex-branch.ts';
 import { closeInteraction, ensureInteraction, requestInteraction } from './interactions.ts';
 import { toolPath } from './attachments.ts';
 import { spawn } from 'node:child_process';
@@ -35,7 +34,7 @@ export function startTurn(store: RoomStore, input: SubmitDeliveryInput) {
 
 export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
   const { deliveryId: id, roomId } = input;
-  let binding = input.binding;
+  const binding = input.binding;
   function active(state: string, allowPaused = false) {
     const d = store.getDelivery(id);
     if (!d || d.state !== state || d.bindingId !== binding.id || d.roomId !== roomId) return false;
@@ -104,23 +103,11 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
         return true;
       }),
     canPrepare: () => active('submitting'),
-    recordCodexFork: (threadId: string) => {
-      if (binding.product === 'codex')
-        store.db.prepare('INSERT OR IGNORE INTO pending_codex_forks VALUES (?,?)').run(id, threadId);
-    },
-    adoptCodexBranch: (threadId: string, title: string) => {
-      const nextBinding = store.transaction(() => {
-        const next = active('submitting', true) ? bindCodexBranch(store, input, threadId, title) : undefined;
-        if (next)
-          store.db
-            .prepare('DELETE FROM pending_codex_forks WHERE delivery_id=? AND thread_id=?')
-            .run(id, threadId);
-        return next;
-      });
-      if (!nextBinding) return false;
-      binding = nextBinding;
-      return true;
-    },
+    onCodexWait: (reasonCode: 'codex_write' | 'codex_model') =>
+      store.transaction(() => {
+        if (binding.product === 'codex' && active('submitting'))
+          store.updateDeliveryState(id, { state: 'submitting', reasonCode });
+      }),
     interaction: (request: import('@agent-chat/shared').InteractionRequest, signal: AbortSignal) =>
       requestInteraction(store, id, request, signal),
     externalInteraction: (waiting: 'approval' | 'question' | null) => {

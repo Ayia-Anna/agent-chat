@@ -25,18 +25,19 @@ for await (const line of createInterface({input:process.stdin})){
  const {id,method,params:p}=JSON.parse(line);
  if (id==null) continue;
  let result={};
+ if(method==='config/read')result={config:{projects:{[thread.cwd]:{trust_level:'trusted'}}}};
  if(method==='thread/list')result={data:[thread]};
  if(method==='thread/read')result={thread};
  if(method==='project/read')result={project:{id:'project',roots:[{path:thread.cwd}]}};
  if(method==='account/read')result=${JSON.stringify(account)};
  if(method==='thread/resume'){
-   send({id,error:{code:-1,message:'already has an active writer'}});continue;
+   if(desktop || mode==='locked'){
+     send({id,error:{code:-1,message:'already has an active writer'}});continue;
+   }
+   assert.equal(p.sandbox,'workspace-write');
+   result={thread,sandbox:{type:'workspaceWrite'},runtimeWorkspaceRoots:roots};
  }
- if(method==='thread/fork'){
-   assert.equal(p.model,thread.model);assert.equal(p.config?.model_reasoning_effort,undefined);
-   assert.equal(p.sandbox,'workspace-write');assert.deepEqual(p.runtimeWorkspaceRoots,roots);
-   result={thread:{...thread,id:'branch',forkedFromId:thread.id},sandbox:{type:'workspaceWrite'},model:thread.model,runtimeWorkspaceRoots:roots};
- }
+ if(method==='thread/fork')throw Error('unexpected fork');
  if(method==='thread/queue/list')result={data:[]};
  if(method==='thread/queue/add'){
    assert.ok(desktop);assert.equal(p.threadId,'source');
@@ -69,7 +70,7 @@ for await (const line of createInterface({input:process.stdin})){
      assert.equal(p.threadId,'source');assert.equal(p.expectedTurnId,'first');
      send({id,error:{code:-1,message:'thread not found: source'}});continue;
    }
-   assert.equal(p.threadId,'branch');
+   assert.equal(p.threadId,'source');
    if(method==='turn/start'){assert.equal(p.sandboxPolicy.type,'workspaceWrite');assert.equal(p.approvalPolicy,'on-request');}
    if(mode==='race' && method==='turn/steer'){
      assert.ok(!ended);ended=true;send({id,error:{code:-1,message:'no active turn'}});continue;
@@ -79,8 +80,8 @@ for await (const line of createInterface({input:process.stdin})){
      clientId=p.clientUserMessageId;
      send({id,result:{turn:{id:turn}}});
      setTimeout(()=>{
-       if(mode!=='continue')send({method:'item/completed',params:{threadId:'branch',turnId:turn,item:ask}});
-       else send({method:'turn/completed',params:{threadId:'branch',turn:{id:turn}}});
+       if(mode!=='continue')send({method:'item/completed',params:{threadId:'source',turnId:turn,item:ask}});
+       else send({method:'turn/completed',params:{threadId:'source',turn:{id:turn}}});
      },40);
      continue;
    }
@@ -94,13 +95,13 @@ for await (const line of createInterface({input:process.stdin})){
      clientId=p.clientUserMessageId;turn='second';
    }
    answer='Blue';result={turn:{id:turn}};
-   send({method:'turn/completed',params:{threadId:'branch',turn:{id:turn}}});
+   send({method:'turn/completed',params:{threadId:'source',turn:{id:turn}}});
  }
  send({id,result});
 }
 process.exit();`;
 
-for (const mode of ['decline', 'steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
+for (const mode of ['locked', 'steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
   const desktop = mode.startsWith('desktop');
   test('Codex handles async question via ' + mode, { timeout: 15000 }, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ac-branch-rpc-'));
@@ -126,12 +127,6 @@ for (const mode of ['decline', 'steer', 'continue', 'race', 'desktop', 'desktop-
       promptText: 'original job',
       isDemo: false,
       codexProject: desktop ? undefined : { projectId: 'project', roots: [process.cwd()], accountKey },
-      recordCodexFork: (id) => events.push('record ' + id),
-      adoptCodexBranch: (id) => {
-        if (mode === 'decline') return false;
-        events.push(id);
-        return true;
-      },
       canSubmit: () => {
         events.push('commit');
         return true;
@@ -155,9 +150,10 @@ for (const mode of ['decline', 'steer', 'continue', 'race', 'desktop', 'desktop-
         return { answers: { [q.id]: ['Blue'] } };
       },
     });
-    if (mode === 'decline') {
-      assert.equal(result.state, 'cancelled');
-      assert.deepEqual(events, ['record branch']);
+    if (mode === 'locked') {
+      assert.equal(result.state, 'queued_not_woken');
+      assert.equal(result.deferred, true);
+      assert.deepEqual(events, []);
       return;
     }
     if (mode === 'desktop-change') {
@@ -168,7 +164,6 @@ for (const mode of ['decline', 'steer', 'continue', 'race', 'desktop', 'desktop-
     assert.equal(result.state, 'candidate', result.errorText ?? '');
     assert.equal(result.immediateReplyText, 'Blue');
     assert.deepEqual(events, [
-      ...(desktop ? [] : ['record branch', 'branch']),
       'commit',
       'first',
       'Color?',

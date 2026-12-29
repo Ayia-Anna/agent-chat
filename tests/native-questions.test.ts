@@ -65,8 +65,10 @@ test('Codex reverse RPC handles prompts and once-only decisions on the exact own
     }),
     { decision: 'decline' },
   );
-  questions.setThread('fork');
-  assert.equal(await questions.handle(userRequest), undefined);
+  assert.equal(
+    await questions.handle({ ...userRequest, params: { ...userRequest.params, threadId: 'other' } }),
+    undefined,
+  );
   assert.deepEqual(calls, ['question', 'approval', 'approval']);
 });
 

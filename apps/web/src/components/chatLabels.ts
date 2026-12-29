@@ -28,6 +28,13 @@ export function deliveryFeedback(
   read?: boolean,
   reason?: import('@agent-chat/shared').DeliveryReason | null,
 ) {
+  if (state === 'submitting' && reason === 'codex_write')
+    return {
+      label: '等待项目可写',
+      title: 'Codex 桌面端持有原对话，暂时无法确认项目可写。消息尚未发送，权限恢复或桌面端释放后自动继续。',
+    };
+  if (state === 'submitting' && reason === 'codex_model')
+    return { label: '等待原对话', title: '桌面端当前模型或推理强度与成员设置不一致。匹配或释放后自动发送。' };
   if (reason === 'crash_recovered')
     return { label: '待核对', title: '重启后暂时无法确认本次提交的结果。请先查看原会话，避免重复发送。' };
   if (state === 'queued_not_woken' && (reason === 'queued' || reason === 'priority_queued'))

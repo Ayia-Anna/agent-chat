@@ -10,7 +10,7 @@ import {
   type Turn,
   type CodexThread,
 } from './codex-client.ts';
-import { prepareCodexThread } from './codex-branch.ts';
+import { prepareCodexThread } from './codex-prepare.ts';
 import { CodexQuestions } from './codex-questions.ts';
 import type { SubmitDeliveryInput, SubmitDeliveryResult } from './types.ts';
 async function waitDesktopAnswer(
@@ -157,7 +157,7 @@ export class CodexRun {
   }
 
   async submit(binary: string, input: SubmitDeliveryInput): Promise<SubmitDeliveryResult> {
-    let threadId = (this.threadId = input.binding.nativeSessionId);
+    const threadId = (this.threadId = input.binding.nativeSessionId);
     let clientUserMessageId = 'agent-chat-' + input.deliveryId;
     const questions =
       input.interaction &&
@@ -178,11 +178,7 @@ export class CodexRun {
         },
       );
       if ('state' in prepared) return prepared;
-      const { desktop, model, effort, writable, approvalPolicy, modelMismatch } = prepared;
-      if (prepared.threadId !== threadId) {
-        threadId = this.threadId = prepared.threadId;
-        questions?.setThread(threadId);
-      }
+      const { desktop, model, effort, writable, approvalPolicy } = prepared;
       const text = input.envelopeText;
       const images = (input.files ?? []).map((f) => ({ type: 'image', url: f.uri }));
       const params = {
@@ -211,12 +207,6 @@ export class CodexRun {
               : { approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
         });
 
-      if (desktop && modelMismatch) {
-        return {
-          state: 'failed',
-          errorText: '桌面正持有该对话，无法覆盖模型。请选择跟随原会话或先在 Codex 中切换。',
-        };
-      }
       if (input.canSubmit?.() === false) return { state: 'queued_not_woken', deferred: true };
       phase = '提交';
       this.started = true;

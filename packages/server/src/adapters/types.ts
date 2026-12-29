@@ -33,8 +33,6 @@ export interface Supplement {
 export interface SubmitDeliveryInput {
   canAskOwner?: boolean;
   canAskOwnerNow?: () => boolean;
-  recordCodexFork?: (threadId: string) => void;
-  adoptCodexBranch?: (threadId: string, title: string) => boolean;
   interaction?: (request: InteractionRequest, signal: AbortSignal) => Promise<InteractionAnswer | undefined>;
   externalInteraction?: (waiting: 'approval' | 'question' | null) => void;
   steer?: boolean;
@@ -56,6 +54,7 @@ export interface SubmitDeliveryInput {
   isDemo: boolean;
   recordCodexInput?: (turnId: string, inputId: string) => boolean;
   continueCodex?: (turnId: string, requestId: string) => boolean;
+  onCodexWait?: (reason: 'codex_write' | 'codex_model') => void;
   canPrepare?: () => boolean;
   canSubmit?: () => boolean;
   isRunning?: () => boolean;

@@ -81,7 +81,6 @@ async function setup(t: TestContext) {
   });
   const room = (name: string) => store.createRoom({ name, mode: 'live', projectName: '', budgetTotal: 5 }).id;
   const roomId = room('source');
-  const other = room('other');
   const source = store.upsertBinding({
     product: 'codex',
     surface: 'test',
@@ -115,126 +114,75 @@ async function setup(t: TestContext) {
     assert.ok(sent.ok, sent.error);
     return sent.deliveries![0].id;
   };
-  return { db, store, scheduler, adapters, roomId, other, source, member, send };
+  return { db, store, scheduler, adapters, roomId, source, member, send };
 }
 
-test('writable forks of a private conversation remain private across successive handovers', async (t) => {
-  const { db, store, scheduler, adapters, roomId, other, source, member, send } = await setup(t);
-  db.prepare('INSERT INTO private_sessions VALUES (?,?)').run(source.nativeSessionKey, roomId);
+test('waiting for project writes stays on the original thread and preserves historic fork receipts', async (t) => {
+  const { db, store, scheduler, adapters, source, send } = await setup(t);
   adapters.codex.submit = async (input) => {
-    input.recordCodexFork!(input.promptText);
-    assert.equal(store.getDelivery(input.deliveryId)?.pendingForks, input.promptText);
-    assert.ok(input.adoptCodexBranch!(input.promptText, 'branch'));
-    assert.equal(store.getDelivery(input.deliveryId)?.pendingForks, undefined);
+    input.onCodexWait!('codex_write');
+    const waiting = store.getDelivery(input.deliveryId)!;
+    assert.equal(waiting.reasonCode, 'codex_write');
+    assert.equal(waiting.bindingId, source.id);
+    assert.equal(waiting.nativeRequestId, 'preflight-' + waiting.id);
     assert.ok(input.canSubmit!());
     return { state: 'candidate', immediateReplyText: 'done' };
   };
-  for (const thread of ['first-fork', 'second-fork']) {
-    const id = send(thread);
-    await scheduler.drain();
-    assert.equal(store.getDelivery(id)?.state, 'published');
-    assert.equal(store.getBinding(member().bindingId!)?.nativeSessionId, thread);
-    assert.equal(store.addMembersBatch(other, [{ bindingId: member().bindingId! }])[0].status, 'error');
-  }
-  assert.equal(store.addMembersBatch(other, [{ bindingId: source.id }])[0].status, 'error');
-});
-
-test('revoking project writes while a fork is in flight leaves the original seat intact', async (t) => {
-  const { store, scheduler, adapters, roomId, source, member, send } = await setup(t);
-  let adopted: boolean | undefined;
-  adapters.codex.submit = async (input) => {
-    store.updateMember(roomId, member().memberId, { allowNativeOutput: false });
-    input.recordCodexFork!('new-thread');
-    adopted = input.adoptCodexBranch!('new-thread', 'branch');
-    return { state: 'cancelled' };
-  };
-  const id = send('fork');
+  const id = send('write');
   await scheduler.drain();
-  assert.equal(adopted, false);
-  assert.equal(store.getDelivery(id)?.pendingForks, 'new-thread');
-  assert.equal(store.getDelivery(id)?.reasonCode, 'permission_revoked');
-  assert.equal(member().bindingId, source.id);
-  assert.equal(store.listBindings().length, 1);
-});
-
-test('fork moves only this seat and its untouched queue, preserving previous receipts and other rooms', async (t) => {
-  const { store, scheduler, adapters, other, source, member, send, roomId } = await setup(t);
-  const neighbor = store.addMembersBatch(other, [{ bindingId: source.id }])[0].member!;
-  const submitted: string[][] = [];
-  adapters.codex.submit = async (input) => {
-    if (input.promptText === 'fork') {
-      await Promise.resolve(); // Allow another message to be queued against the old binding.
-      assert.ok(input.adoptCodexBranch!('new-thread', 'branch'));
-    }
-    assert.equal(input.codexProject?.projectId, 'project');
-    assert.ok(input.canSubmit!());
-    input.onRunning!('turn-' + input.promptText);
-    submitted.push([input.promptText, input.binding.nativeSessionId]);
-    return { state: 'candidate', immediateReplyText: 'done' };
-  };
-  const history = send('old');
-  await scheduler.drain();
-  const fork = send('fork');
-  const queued = send('queued');
-  assert.equal(store.getDelivery(queued)?.attemptCount, 0);
-  await scheduler.drain();
-  assert.deepEqual(submitted, [
-    ['old', 'source-thread'],
-    ['fork', 'source-thread'],
-    ['queued', 'new-thread'],
-  ]);
-  assert.equal(store.getMember(neighbor.memberId)?.bindingId, source.id);
-  assert.equal(store.getDelivery(history)?.bindingId, source.id);
-  assert.equal(store.getDelivery(history)?.nativeTurnId, 'turn-old');
-  assert.equal(store.getDelivery(fork)?.codexBranch, true);
-  assert.equal(store.getDelivery(fork)?.bindingId, member().bindingId);
-  assert.equal(store.getDelivery(queued)?.bindingId, member().bindingId);
-  assert.equal(member().effort, 'high');
-  assert.equal(store.getRoom(roomId)?.budgetRemaining, 2);
+  assert.equal(store.getDelivery(id)?.state, 'published');
+  assert.equal(store.getDelivery(id)?.reasonCode, null);
+  db.prepare('INSERT INTO codex_branches VALUES (?,?)').run(id, source.id);
+  assert.equal(store.getDelivery(id)?.codexBranch, true);
 });
 
 for (const scope of ['room', 'member']) {
-  test('pause during fork keeps the branch but defers submission until ' + scope + ' resumes', async (t) => {
-    const { store, scheduler, adapters, send, member, roomId } = await setup(t);
-    const submitted: string[] = [];
-    adapters.codex.submit = async (input) => {
-      if (input.binding.nativeSessionId === 'source-thread') {
-        if (scope === 'room') scheduler.pauseRoom(roomId);
-        else store.updateMember(roomId, member().memberId, { paused: true });
-        assert.ok(input.adoptCodexBranch!('new-thread', 'branch'));
-        assert.equal(input.canSubmit!(), false);
-        return { state: 'queued_not_woken', deferred: true };
-      }
-      assert.ok(input.canSubmit!());
-      submitted.push(input.binding.nativeSessionId);
-      return { state: 'candidate', immediateReplyText: 'done' };
-    };
-    const id = send('fork');
-    await scheduler.drain();
-    scheduler.reconcileOnStartup();
-    assert.equal(store.getDelivery(id)?.attemptCount, 0);
-    assert.equal(store.getDelivery(id)?.state, 'queued_not_woken');
-    assert.equal(store.getBinding(member().bindingId!)?.nativeSessionId, 'new-thread');
-    assert.deepEqual(submitted, []);
-    if (scope === 'room') scheduler.resumeRoom(roomId);
-    else store.updateMember(roomId, member().memberId, { paused: false });
-    await scheduler.pollNativeReplies();
-    await scheduler.drain();
-    assert.deepEqual(submitted, ['new-thread']);
-    assert.equal(store.getDelivery(id)?.state, 'published');
-    assert.equal(store.getDelivery(id)?.attemptCount, 1);
-    assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
-  });
+  test(
+    'pause during a write wait keeps the original thread but defers submission until ' + scope + ' resumes',
+    async (t) => {
+      const { store, scheduler, adapters, send, member, roomId } = await setup(t);
+      const submitted: string[] = [];
+      let paused = false;
+      adapters.codex.submit = async (input) => {
+        if (!paused) {
+          paused = true;
+          input.onCodexWait!('codex_write');
+          if (scope === 'room') scheduler.pauseRoom(roomId);
+          else store.updateMember(roomId, member().memberId, { paused: true });
+          assert.equal(input.canSubmit!(), false);
+          return { state: 'queued_not_woken', deferred: true };
+        }
+        assert.ok(input.canSubmit!());
+        submitted.push(input.binding.nativeSessionId);
+        return { state: 'candidate', immediateReplyText: 'done' };
+      };
+      const id = send('write');
+      await scheduler.drain();
+      scheduler.reconcileOnStartup();
+      assert.equal(store.getDelivery(id)?.attemptCount, 0);
+      assert.equal(store.getDelivery(id)?.state, 'queued_not_woken');
+      assert.equal(store.getBinding(member().bindingId!)?.nativeSessionId, 'source-thread');
+      assert.deepEqual(submitted, []);
+      if (scope === 'room') scheduler.resumeRoom(roomId);
+      else store.updateMember(roomId, member().memberId, { paused: false });
+      await scheduler.pollNativeReplies();
+      await scheduler.drain();
+      assert.deepEqual(submitted, ['source-thread']);
+      assert.equal(store.getDelivery(id)?.state, 'published');
+      assert.equal(store.getDelivery(id)?.attemptCount, 1);
+      assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+    },
+  );
 }
 
 for (const interruption of ['no worker', 'dead during preflight', 'dead after submission']) {
-  test('restart on a writable Codex branch with ' + interruption, async (t) => {
+  test('restart on the original Codex thread with ' + interruption, async (t) => {
     const { db, store, scheduler, adapters, roomId, member, send } = await setup(t);
     const submitted = interruption === 'dead after submission';
     adapters.codex.submit = async (input) => {
-      assert.ok(input.adoptCodexBranch!('branch', 'new'));
+      if (!submitted) input.onCodexWait!('codex_write');
       if (submitted) assert.ok(input.canSubmit!());
-      // Simulate a lost worker between adopting the fork and receiving turn/start.
+      // Simulate a lost worker before or after committing the original request.
       return { state: 'submitting' };
     };
     const id = send('once');
@@ -243,7 +191,7 @@ for (const interruption of ['no worker', 'dead during preflight', 'dead after su
     const d = store.getDelivery(id)!;
     assert.equal(d.state, 'submitting');
     assert.equal(d.nativeRequestId, (submitted ? 'agent-chat-' : 'preflight-') + id);
-    assert.equal(store.getBinding(d.bindingId)?.nativeSessionId, 'branch');
+    assert.equal(store.getBinding(d.bindingId)?.nativeSessionId, 'source-thread');
     assert.ok(store.acquireSessionLease(member().nativeSessionKey!, id).ok);
     if (interruption !== 'no worker')
       db.prepare('INSERT INTO turn_jobs(delivery_id,pid) VALUES (?,?)').run(id, 2147483647);
@@ -268,8 +216,8 @@ for (const interruption of ['no worker', 'dead during preflight', 'dead after su
     await restarted.drain();
     await restarted.pollNativeReplies();
     restarted.detach();
-    assert.deepEqual(writes, submitted ? [] : ['branch']);
-    assert.deepEqual(reads, submitted ? ['branch'] : []);
+    assert.deepEqual(writes, submitted ? [] : ['source-thread']);
+    assert.deepEqual(reads, submitted ? ['source-thread'] : []);
     assert.equal(store.getDelivery(id)?.state, 'published');
     assert.equal(store.getDelivery(id)?.attemptCount, 1);
     assert.equal(store.listMessages(roomId).filter((m) => m.sourceDeliveryId === id).length, 1);

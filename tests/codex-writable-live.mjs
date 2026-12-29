@@ -90,8 +90,8 @@ try {
   assert.equal(messages.length, 1);
   assert.ok(messages[0].text.includes(token), 'original history missing');
   assert.equal(result.attemptCount, 1);
-  assert.equal(session() !== original, mode === 'desktop');
-  assert.equal(!!result.codexBranch, mode === 'desktop');
+  assert.equal(session(), original);
+  assert.ok(!result.codexBranch);
   console.log('PASS', mode, 'file, history, unique reply, single attempt');
 } finally {
   scheduler.detach();

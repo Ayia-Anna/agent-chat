@@ -4,9 +4,11 @@
 
 跨 AI 编程工具的本地对话协作与多会话群聊平台（Windows 单机优先）。
 
+**v0.3.12**　Codex 项目对话不再自动分支。自动登记项目主目录信任，等待原会话可写后继续发送，并补齐缺失的桌面侧栏索引。[查看权限与侧栏说明](docs/chat-layout.md)。
+
 **v0.3.11**　侧栏显示各群待回答数量，排队消息可查看正在等待的群聊和成员。改进 Codex 项目写入、Antigravity 历史轮次恢复与五端连接器检测。[查看更新与验证记录](docs/review-v0.3.10.md)。
 
-**v0.3.9**　支持在群内[回答成员提问](docs/chat-layout.md)，五种 Agent 都可从消息状态[重新检查回复](docs/offline-recovery.md)。Codex 桌面端持有只读会话时，已核实的项目可以自动接续到可写分支。
+**v0.3.9**　支持在群内[回答成员提问](docs/chat-layout.md)，五种 Agent 都可从消息状态[重新检查回复](docs/offline-recovery.md)。Codex 项目写入与原会话恢复见[权限说明](docs/chat-layout.md)。
 
 **v0.3.8**　支持[补收旧版漏掉的 Codex 正式回复](docs/offline-recovery.md)，修复停止讨论误报、立即补充阻塞和引用丢失。减少后台群刷新和 Codex 进程反复启动，收紧本机网页访问范围。详见[代码评审处理记录](docs/review-v0.3.7.md)。
 
