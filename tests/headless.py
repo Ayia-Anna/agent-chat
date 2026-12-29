@@ -1129,6 +1129,10 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
             pop.locator("button").filter(has_text="审查").first.click()
             page.keyboard.insert_text("请生成一张图片")
             expect(page.locator(".composer")).not_to_contain_text("原生产物")
+            delivery_mode=page.get_by_label("对方忙时")
+            expect(delivery_mode).to_have_value("queue")
+            if not shortcut:
+                delivery_mode.select_option("steer")
             with page.expect_response(lambda r:r.url.endswith("/messages") and r.request.method=="POST"):
                 if shortcut:
                     chat.press("Control+Enter")
@@ -1136,6 +1140,7 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
                     page.locator(".composer-right .btn-primary").click()
             expect(chat).to_have_text("")
         assert not dialogs and len(sent)==2
+        assert [r["deliveryMode"] for r in sent]==["steer","queue"]
         assert all(r["inline"] and r["mentions"] and "confirmedPreview" not in r and "nativeOutput" not in r for r in sent)
         # Tray mention from another workspace opens the live room at the specified message.
         target=page.evaluate("""async()=>{

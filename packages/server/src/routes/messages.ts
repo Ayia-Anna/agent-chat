@@ -89,6 +89,7 @@ export async function messagesRoute({
       mode: String(body.mode ?? 'mention') as DiscussionMode,
       confirmedPreview: body.confirmedPreview === true,
       followUp: body.followUp === true,
+      deliveryMode:body.deliveryMode==='steer'?'steer':'queue',
       inline: body.inline === true,
       mentions: body.mentions as import('@agent-chat/shared').MentionToken[] | undefined,
       attachments: body.attachments,

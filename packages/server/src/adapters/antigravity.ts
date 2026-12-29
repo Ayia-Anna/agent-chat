@@ -253,14 +253,15 @@ export class AntigravityAdapter implements AgentAdapter {
       // room_reply is published before the host finishes its final step.
       // Poll status only. Never send a second notification to wake a busy chat.
       const deadline=Date.now()+12000;
-      while(status.ok && status.onlineState==='waiting_human' && Date.now()<deadline){
+      while(!input.steer && status.ok && status.onlineState==='waiting_human' && Date.now()<deadline){
         if(input.canSubmit?.()===false)return {state:'cancelled'};
         await sleep(600);
         status=await this.verify(input.binding,input.antigravityProject);
         if(status.reason && status.onlineState!=='waiting_human')
           return {state:'failed',errorText:'无法确认原会话已空闲，未投递'};
       }
-      if (!status.ok || status.onlineState === 'waiting_human')
+      if(status.ok && !input.steer && status.onlineState==='waiting_human')return {state:'queued_not_woken',deferred:true};
+      if (!status.ok)
         return { state: 'failed', errorText: status.reason || '原会话正忙，未投递' };
       if (input.canSubmit?.() === false) return { state: 'cancelled' };
     }

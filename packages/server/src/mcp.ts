@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { roomFiles, toolContent } from './mcp-files.ts';
 import { createHash } from 'node:crypto';
-import { nativeHint } from './native-exports.ts';
+import { mcpPathHint } from './native-exports.ts';
 import { generateSecretToken } from '@agent-chat/shared';
 import type { CapabilityDeclaration, ProductId } from '@agent-chat/shared';
 import type { RoomStore } from './store.ts';
@@ -85,7 +85,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         omitMention: { type: 'boolean', description: '引用时省略默认作者称呼' },
         filePaths: {
           type: 'array', maxItems: 6, items: { type: 'string' },
-          description: '回传已有文件，使用项目相对路径或完整路径。无需复制文件或编码。',
+          description: '回传附件的项目相对路径或绝对路径。',
         },
         attachments: {
           type: 'array',
@@ -388,7 +388,7 @@ export class AgentChatMcpHandler {
         ...(live && binding.product === 'antigravity'
           ? {
               completion:
-                '读取成功。请在当前轮调用 room_reply，原样传入 deliveryId、bindingId、nativeSessionId、challenge 和你的 text。在原窗口输出不会发送到群。若本轮允许跳过且决定不发言，也须调用 room_reply 并传 pass=true。不要把凭证写进 text。',
+                '群聊通过 room_reply 收取回复。原样传入 deliveryId、bindingId、nativeSessionId、challenge，正文放在 text，不含凭证。',
               bindingId: binding.id,
               nativeSessionId: binding.nativeSessionId,
             }
@@ -397,9 +397,9 @@ export class AgentChatMcpHandler {
         roomId: del.roomId,
         state: this.store.getDelivery(deliveryId)?.state ?? del.state,
         envelopeText: (this.scheduler.journal?.hint(member) ?? '') + (del.envelopeText ?? ''),
-        ...(binding.product === 'antigravity' && member.allowNativeOutput &&
+        ...(binding.product === 'antigravity' && member.allowExports !== false && member.allowNativeOutput &&
             this.store.nativeTarget(del.messageId, member.memberId)
-          ? { fileInstruction: nativeHint(member.allowExports, true) }
+          ? { fileInstruction: mcpPathHint }
           : {}),
       };
     }

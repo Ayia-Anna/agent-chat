@@ -25,6 +25,10 @@ export const DELIVERY_STATE_LABELS: Record<string, string> = {
 export function deliveryFeedback(state: string, error?: string | null, read?: boolean) {
   if (error === 'recovered_after_crash_needs_reconcile')
     return { label: '待核对', title: '重启后暂时无法确认本次提交的结果。请先查看原会话，避免重复发送。' };
+  if(state==='queued_not_woken' && (error==='排队中'||error==='优先排队'))
+    return {label:error,title:error==='排队中'?'上一轮结束后自动发送。':'正在尝试补充，无法插入时优先发送。'};
+  if(state==='published' && error==='已合并')return {label:error,title:'本轮回复见后续补充消息。'};
+  if(state==='published' && error==='已补充')return {label:error,title:'已并入上一轮，回复见原消息。'};
   if (error === 'member_left_room')
     return { label: '已离群', title: '该成员已经离开本群。' };
   if (error === 'pre_submit_guard_failed')

@@ -24,6 +24,8 @@ export function useChatDraft(
   const inputRef = useRef<HTMLDivElement>(null);
   const mentionAt = useRef(-1);
   const [selectedIndex, highlight] = useState(0);
+  const [deliveryMode,setDeliveryMode]=useState<'queue'|'steer'>('queue');
+  useEffect(()=>setDeliveryMode('queue'),[activeRoomId]);
   const [inlineFiles, setInlineFiles] = useState(false);
   const [showMentionPop, setShowMentionPop] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -172,7 +174,7 @@ export function useChatDraft(
     setSending(true);
     try {
       const res = await api.sendMessage(room.id, {
-        text: draft,
+        text: draft, deliveryMode,
         attachments: await Promise.all(files.map(encodeFile)),
         inlineFiles: inlineFiles && !!files.length,
         mode,
@@ -193,6 +195,7 @@ export function useChatDraft(
         setUploads((prev) => ({ ...prev, [activeRoomId]: [] }));
         setQuotes((prev) => (prev[activeRoomId] === replyTo ? { ...prev, [activeRoomId]: null } : prev));
         if (currentRoom.current === activeRoomId) {
+          setDeliveryMode('queue');
           setInlineFiles(false);
           setPreview(false);
           setShowMentionPop(false);
@@ -276,7 +279,7 @@ export function useChatDraft(
     hiddenTarget,
     eligible,
     agentMembers,
-    resolvedTargetMembers,
+    resolvedTargetMembers, deliveryMode, setDeliveryMode,
     replyTo,
     setDraft,
     stripQuote,

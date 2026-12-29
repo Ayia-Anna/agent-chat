@@ -36,7 +36,7 @@ export function ChatComposer({
     hiddenTarget,
     eligible,
     agentMembers,
-    resolvedTargetMembers,
+    resolvedTargetMembers, deliveryMode, setDeliveryMode,
     replyTo,
     setDraft,
     stripQuote,
@@ -101,6 +101,8 @@ export function ChatComposer({
             同时传入内容
           </label>
         )}
+        {deliveryMode==='steer' && resolvedTargetMembers.some(m=>m.product==='kimi-code'||m.product==='deepseek-harness') &&
+          <small className="scope-note">Kimi 和 DeepSeek 忙时会中断当前生成，带上补充在原会话继续。</small>}
         {hiddenTarget ? (
           <small className="limited">点名对象超出引用范围</small>
         ) : eligible.length < agentMembers.length ? (
@@ -247,6 +249,13 @@ export function ChatComposer({
         </div>
 
         <div className="composer-right">
+          {room?.mode==='live' && resolvedTargetMembers.length>0 &&
+            <select className="delivery-mode" aria-label="对方忙时" value={deliveryMode} disabled={sending}
+              title="排队会等上一轮结束。立即补充会尝试插入当前任务，无法插入时优先排队。Kimi 和 DeepSeek 会中断生成，在原会话继续。"
+              onChange={e=>setDeliveryMode(e.target.value==='steer'?'steer':'queue')}>
+              <option value="queue">忙时排队</option>
+              <option value="steer">立即补充</option>
+            </select>}
           {missing > 0 ? (
             <span
               className="quota-gap"

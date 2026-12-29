@@ -20,6 +20,7 @@ function nowIso(): string {
 }
 
 export interface SendMessageRequest {
+  deliveryMode?: 'queue'|'steer';
   roomId: string;
   fromMemberId?: string;
   text: string;
@@ -141,7 +142,21 @@ export class RoomScheduler {
    */
   sendMessage(req: SendMessageRequest): SendMessageResult {
     // The read/validate/reserve sequence shares a write lock with other SQLite clients.
-    const result = this.store.transaction(() => this.router.reserveMessage(req));
+    const result = this.store.transaction(() => {
+      const result=this.router.reserveMessage(req);
+      if(result.ok && result.dispatchDemo===false && !req.fromMemberId && req.deliveryMode==='steer'){
+        for(const d of result.deliveries??[]){
+          // Never steer another room's conversation, even for a shared native session.
+          this.store.db.prepare(`INSERT OR IGNORE INTO delivery_supplements(delivery_id,parent_id)
+            SELECT ?,id FROM deliveries WHERE room_id=? AND binding_id=? AND binding_epoch=?
+              AND target_member_id=? AND id<>? AND state IN ('pending','submitting','running','accepted')
+              AND NOT EXISTS(SELECT 1 FROM delivery_supplements s WHERE s.delivery_id=deliveries.id AND native_request_id IS NULL)
+              ORDER BY rowid DESC LIMIT 1`)
+            .run(d.id,d.roomId,d.bindingId,d.bindingEpoch,d.targetMemberId,d.id);
+        }
+      }
+      return result;
+    });
     if (result.ok && result.message && result.dispatchDemo !== undefined) {
       for (const del of result.deliveries ?? []) this.schedule(del, result.message, result.dispatchDemo);
     }
@@ -257,9 +272,34 @@ export class RoomScheduler {
     return this.store.publishDeliveryReply(id, text, [], files);
   }
 
+  private waitForSession(del:DeliveryRecord,key:string) {
+    const db=this.store.db;
+    const parent=db.prepare(`SELECT s.parent_id,p.state FROM delivery_supplements s JOIN deliveries p ON p.id=s.parent_id
+      WHERE s.delivery_id=?`).get(del.id);
+    const product=this.store.getBinding(del.bindingId)?.product;
+    if(parent && ['accepted','running','submitting'].includes(String(parent.state)) &&
+       (product==='opencode'||product==='antigravity'))return false;
+    const busy=db.prepare(`SELECT 1 FROM deliveries d JOIN bindings b ON d.binding_id=b.id
+      WHERE b.native_session_key=? AND d.id<>? AND (
+        d.state IN ('submitting','running','accepted','unknown_submit')
+        OR (d.state='queued_not_woken' AND d.attempt_count>0)
+        OR (d.state='pending' AND EXISTS(SELECT 1 FROM rooms WHERE id=d.room_id AND status='active') AND d.rowid<(SELECT rowid FROM deliveries WHERE id=?)))
+      LIMIT 1`).get(key,del.id,del.id);
+    const ahead=!busy && db.prepare(`SELECT 1 FROM deliveries d JOIN bindings b ON d.binding_id=b.id
+      WHERE b.native_session_key=? AND d.state='queued_not_woken' AND d.attempt_count=0
+      AND EXISTS(SELECT 1 FROM rooms r JOIN members m ON m.room_id=r.id
+        WHERE r.id=d.room_id AND r.status='active' AND m.member_id=d.target_member_id AND m.paused=0 AND m.left_at IS NULL)
+      AND d.rowid<(SELECT rowid FROM deliveries WHERE id=?) AND (?=0 OR
+        EXISTS(SELECT 1 FROM delivery_supplements WHERE delivery_id=d.id)) LIMIT 1`).get(key,del.id,parent?1:0);
+    if(!busy && !ahead)return false;
+    this.store.updateDeliveryState(del.id,{state:'queued_not_woken',errorText:parent?'优先排队':'排队中'});
+    return true;
+  }
+
   private schedule(del: DeliveryRecord, msg: MessageRecord, demo: boolean): void {
     const key = this.store.getBinding(del.bindingId)?.nativeSessionKey ?? del.bindingId;
     const previous = this.sessions.get(key);
+    if(!demo && this.waitForSession(del,key))return;
     const run = async () => {
       if (previous) await previous;
       const pool = this.pools.get(del.roomId) ?? { busy: 0, waiters: [] };
@@ -286,6 +326,7 @@ export class RoomScheduler {
     void task.then(() => {
       this.activeDispatchers.delete(task);
       if (this.sessions.get(key) === task) this.sessions.delete(key);
+      if (!demo && !this.detached && this.store.getDelivery(del.id)?.state==='published') this.resumeLeaseWaiters();
     });
   }
 
@@ -340,6 +381,7 @@ export class RoomScheduler {
       return;
     }
 
+    if(!isDemo && this.waitForSession(del,binding.nativeSessionKey))return;
     // Acquire exclusive per-native-session write lease (Section 07 & T01)
     const lease = this.store.acquireSessionLease(binding.nativeSessionKey, deliveryId);
     if (!lease.ok) {
@@ -374,6 +416,8 @@ export class RoomScheduler {
         : undefined;
       const finish=timer(this.store,'delivery',binding.product);
       const input:SubmitDeliveryInput = {
+        steer:!!this.store.db.prepare(`SELECT 1 FROM delivery_supplements s JOIN deliveries p ON p.id=s.parent_id
+          WHERE s.delivery_id=? AND p.state IN ('accepted','running','submitting')`).get(deliveryId),
         customBinaryPath: this.store.getConnectorConfig(binding.product, binding.isDemo)?.customBinaryPath,
         antigravityProject:agProject ? {
           projectId:agProject.project_id as string|null,roots:JSON.parse(String(agProject.roots)),
@@ -390,7 +434,6 @@ export class RoomScheduler {
         envelopeText:
           (this.journal?.hint(member) ?? '') + (del.envelopeText ?? origMessage.text),
         promptText: origMessage.text,
-        allowExports: member.allowExports,
         files:
           !isDemo &&
           member.toolScope !== 'reply' &&
@@ -441,6 +484,12 @@ export class RoomScheduler {
       if(d.state==='cancelled' && res.immediateReplyText)
         this.store.publishDeliveryReply(id,res.immediateReplyText);
       if(!['submitting','running'].includes(d.state))return;
+      if(res.deferred && d.state==='submitting'){
+        this.store.db.prepare('UPDATE deliveries SET attempt_count=0 WHERE id=?').run(id);
+        this.store.db.prepare("UPDATE round_members SET status='reserved' WHERE round_id=? AND member_id=?").run(d.roundId,d.targetMemberId);
+        this.store.updateDeliveryState(id,{state:'queued_not_woken',nativeRequestId:null,errorText:'排队中'});
+        return;
+      }
       const b=this.store.getBinding(d.bindingId);
       if(b && !b.isDemo && res.state==='failed' && d.state==='submitting' &&
           ['codex','antigravity','deepseek-harness','kimi-code'].includes(b.product))
@@ -459,6 +508,14 @@ export class RoomScheduler {
   // A reboot may remove the process, but never authorizes another prompt.
   private collectTurns(only?:string) {
     const db=this.store.db;
+    // Detached workers commit to SQLite without reaching the UI event stream.
+    // Relay each accepted supplement once, including after a service restart.
+    const merged=db.prepare(`SELECT delivery_id FROM delivery_supplements WHERE merged=1`).all();
+    for(const row of merged)this.store.transaction(()=>{
+      const d=this.store.getDelivery(String(row.delivery_id));
+      if(d && db.prepare('UPDATE delivery_supplements SET merged=2 WHERE delivery_id=? AND merged=1').run(d.id).changes)
+        this.store.emitEvent(d.roomId,'delivery.updated',{delivery:d});
+    });
     const jobs=db.prepare(`SELECT j.delivery_id,j.pid,j.notified,j.response IS NOT NULL AS done,d.state
       FROM turn_jobs j JOIN deliveries d ON d.id=j.delivery_id WHERE ? IS NULL OR j.delivery_id=?`)
       .all(only??null,only??null);
@@ -476,6 +533,9 @@ export class RoomScheduler {
       }
       try {
         this.store.transaction(()=>{
+          const interrupted=db.prepare(`SELECT d.id FROM deliveries d JOIN delivery_supplements s ON s.delivery_id=d.id
+            WHERE s.parent_id=? AND d.state='submitting' AND d.error_text='正在补充'`).all(id);
+          for(const r of interrupted)this.store.updateDeliveryState(String(r.id),{state:'unknown_submit',errorText:'补充时连接中断，请核对原会话'});
           const row=db.prepare('SELECT response FROM turn_jobs WHERE delivery_id=?').get(id);
           if(!row)return;
           const d=this.store.getDelivery(id)!;
@@ -587,6 +647,7 @@ export class RoomScheduler {
       this.store.db.prepare('UPDATE rooms SET active_topic_id=NULL WHERE id=?').run(roomId);
     this.sweep();
     if (room.status === 'paused') this.resumeCommittedWork(roomId);
+    this.resumeLeaseWaiters();
     return true;
   }
 
@@ -648,15 +709,27 @@ export class RoomScheduler {
       ).run(now);
       const rows = db
         .prepare(
-          `SELECT d.id FROM deliveries d JOIN bindings b ON b.id=d.binding_id
+          `SELECT d.id,b.native_session_key FROM deliveries d JOIN bindings b ON b.id=d.binding_id
+        LEFT JOIN delivery_supplements s ON s.delivery_id=d.id
         JOIN members m ON m.member_id=d.target_member_id JOIN rooms r ON r.id=d.room_id
         WHERE d.state='queued_not_woken' AND d.attempt_count=0 AND d.native_request_id IS NULL
         AND r.status='active' AND m.paused=0 AND m.left_at IS NULL AND b.status='active'
         AND NOT EXISTS(SELECT 1 FROM session_leases l WHERE l.native_session_key=b.native_session_key)
-        ORDER BY d.rowid LIMIT 16`,
+        AND NOT EXISTS (SELECT 1 FROM deliveries x JOIN bindings xb ON xb.id=x.binding_id
+          WHERE xb.native_session_key=b.native_session_key AND (
+            x.state IN ('running','accepted','unknown_submit','submitting')
+            OR (x.state='pending' AND EXISTS(SELECT 1 FROM rooms WHERE id=x.room_id AND status='active'))
+            OR (x.state='queued_not_woken' AND x.attempt_count>0)))
+        ORDER BY (s.delivery_id IS NOT NULL) DESC,d.rowid LIMIT 64`,
         )
         .all();
-      return rows.map((row) =>
+      const seen=new Set<string>();
+      return rows.filter(row=>{
+        const key=String(row.native_session_key);
+        if(seen.has(key))return false;
+        seen.add(key);
+        return true;
+      }).map((row) =>
         this.store.updateDeliveryState(String(row.id), { state: 'pending', errorText: null }),
       );
     });
@@ -699,7 +772,8 @@ export class RoomScheduler {
         const nativeOutput = this.store.nativeTarget(d.messageId, d.targetMemberId);
         const result = await this.adapters
           .get(binding.product, false)
-          .reconcile(binding, d.id, d.nativeRequestId, nativeOutput, this.store.getConnectorConfig(binding.product)?.customBinaryPath);
+          .reconcile(binding, d.id, d.nativeRequestId, nativeOutput, this.store.getConnectorConfig(binding.product)?.customBinaryPath,
+            this.store.db.prepare('SELECT delivery_id FROM delivery_supplements WHERE parent_id=?').all(d.id).map(s=>String(s.delivery_id)));
         // Codex returns running without a turn id while the exact prompt is still missing.
         if (binding.product === 'codex' && result.state === 'running' && !result.nativeTurnId) return;
         if (d.state === 'ambiguous' && result.state !== 'candidate') {
@@ -719,6 +793,17 @@ export class RoomScheduler {
           return;
         if (binding.product === 'codex' && d.nativeTurnId && result.nativeTurnId && d.nativeTurnId!==result.nativeTurnId) {
           this.store.updateDeliveryState(d.id,{state:'ambiguous',errorText:'Codex 原轮次已变化，请核对原会话'});
+          return;
+        }
+        if(result.mergedInto && binding.product==='opencode'){
+          // OpenCode emitted the next known user entry without an intervening idle.
+          // Only the last prompt owns the eventual answer.
+          this.store.transaction(()=>{
+            if(!this.store.db.prepare('SELECT 1 FROM delivery_supplements WHERE delivery_id=? AND parent_id=?').get(result.mergedInto!,d.id))return;
+            this.store.updateDeliveryState(d.id,{state:'published',errorText:'已合并'});
+            if(this.store.db.prepare("UPDATE round_members SET status='released' WHERE round_id=? AND member_id=? AND status='attempted'")
+              .run(d.roundId,d.targetMemberId).changes)this.store.refundBudget(d.roomId);
+          });
           return;
         }
         if (result.state === 'candidate' && (result.replyText || result.uploads?.length)) {
@@ -779,7 +864,7 @@ export class RoomScheduler {
     });
     const res = this.store.db
       .prepare(
-        "UPDATE deliveries SET state = 'unknown_submit', error_text = 'recovered_after_crash_needs_reconcile', updated_at = ? WHERE NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=deliveries.id) AND (state = 'submitting' OR (state='running' AND (native_request_id='agent-chat-'||id OR binding_id IN (SELECT id FROM bindings WHERE product IN ('kimi-code','deepseek-harness')))))",
+        "UPDATE deliveries SET state = 'unknown_submit', error_text = 'recovered_after_crash_needs_reconcile', updated_at = ? WHERE NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=deliveries.id) AND NOT EXISTS(SELECT 1 FROM delivery_supplements s JOIN turn_jobs j ON j.delivery_id=s.parent_id WHERE s.delivery_id=deliveries.id) AND (state = 'submitting' OR (state='running' AND (native_request_id='agent-chat-'||id OR binding_id IN (SELECT id FROM bindings WHERE product IN ('kimi-code','deepseek-harness')))))",
       )
       .run(ts);
     // Earlier versions could keep a failed notice even after a verified MCP read.

@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {CodexRun,matchCodexTurn} from '../packages/server/src/adapters/codex-rpc.ts';
+import {CodexRun,matchCodexTurn,collectCodexTurn} from '../packages/server/src/adapters/codex-rpc.ts';
 import {openDatabase, RoomStore, AdapterRegistry, RoomScheduler} from '../packages/server/src/index.ts';
 
 const id='agent-chat-del_test';
@@ -149,4 +149,20 @@ test('Codex desktop reconnect beyond the queue deadline keeps the original turn'
   assert.equal(result.state,'candidate');
   assert.equal(result.nativeTurnId,'same');
   assert.equal(result.immediateReplyText,'final');
+});
+
+test('Codex matches only same-turn authorized supplements and the exact desktop final message',async()=>{
+  const extra={type:'userMessage',clientId:'agent-chat-del_extra'};
+  const progress={...answer,id:'call_example',text:'progress'};
+  const final={...answer,id:'msg_exact'};
+  const client={call:async<T>(_method:string,params:Record<string,unknown>)=>{
+    const items=params.itemsView==='full'?[user,extra,progress,final]:[user,extra,final];
+    return {data:[{...turn,items}]} as T;
+  }};
+  assert.equal((await collectCodexTurn(client,'thread',id)).state,'ambiguous');
+  const result=await collectCodexTurn(client,'thread',id,turn.id,false,['del_extra']);
+  assert.equal(result.immediateReplyText,'public');
+  assert.equal(result.state,'candidate');
+  progress.id='msg_other';
+  assert.equal((await collectCodexTurn(client,'thread',id,turn.id,false,['del_extra'])).state,'ambiguous');
 });

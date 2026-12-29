@@ -87,7 +87,7 @@ export class NativeSessions {
         : b?.product === 'codex'
           ? 'JSONL response_item / message，按 role 读取 user 和 assistant 的正文。'
           : b?.product === 'antigravity'
-            ? '优先通过 room_read_artifact 使用 nativeArtifactId 读取近期可见对话。离线解析仅尽力支持当前宿主版本。'
+            ? 'room_read_artifact 可用 nativeArtifactId 读取近期可见对话。'
             : 'SQLite 按 session_id 筛选 session_message 的 user.data.text 与 session_part 的 text 类型正文。',
       nativeArtifactId: file ? 'native:' + member.memberId : null,
       threadUri:

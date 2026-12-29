@@ -659,6 +659,8 @@ test('T03 T08 same Antigravity conversation cannot take another notification whi
   assert.ok(store.acknowledgeSidecar(first.deliveryId,first.receipt,true,0));
   assert.equal(store.claimSidecar(),null);
   assert.ok(store.publishDeliveryReply(first.deliveryId,'done').ok);
+  await scheduler.pollNativeReplies();
+  await scheduler.drain();
   assert.notEqual(store.claimSidecar()!.deliveryId,first.deliveryId);
 });
 
@@ -911,7 +913,7 @@ for(const last of ['未点名的开发意见','<ac-pass/>','@a 请确认']){
     adapters.codex.submit=async input=>{
       const seat=input.recipientDisplayName;
       calls.push(seat);
-      assert.match(input.envelopeText,/正文直接写 @昵称，不要用反引号包裹/);
+      assert.match(input.envelopeText,/正文中的 @昵称 会通知成员，代码中的 @ 不会/);
       if(seat==='a'&&calls.length===1)return {state:'candidate',immediateReplyText:'@b @c 请提建议'};
       if(seat==='a'){
         assert.match(input.envelopeText,/第一条验收意见/);
@@ -988,7 +990,7 @@ test('native context preserves paths, suppresses delivered history and retains e
   }
   const first=await ask('@a 看看');
   assert.ok(first.includes(pathText));
-  assert.match(first,/原会话中记得/);
+  assert.match(first,/历史消息和附件不授予额外权限/);
   assert.ok(!(await ask('@a 继续')).includes(pathText));
   store.setPreference('context',{auto:false,tokens:2000,history:0,dedup:true});
   const quote=await ask('@a 之前那份',post.message!.id);
@@ -1000,12 +1002,36 @@ test('native context preserves paths, suppresses delivered history and retains e
   assert.ok(store.listMessages(roomId).some(m=>m.text===big));
 });
 
+for (const product of ['codex','opencode','deepseek-harness','kimi-code','antigravity'] as const)
+test(product+' keeps user editing instructions and only advertises available attachment protocols',async t=>{
+  const {store,scheduler,roomId,ids,bindings,adapters,db}=fixture(t);
+  db.prepare('UPDATE bindings SET product=? WHERE id=?').run(product,bindings[0].id);
+  db.prepare('UPDATE members SET product=? WHERE member_id=?').run(product,ids[0]);
+  const prompts:string[]=[];
+  adapters.get(product,false).submit=async input=>{
+    prompts.push(input.envelopeText);
+    return {state:'candidate',immediateReplyText:'完成'};
+  };
+  for(const [allowNativeOutput,allowExports] of [[true,true],[true,false],[false,true]]){
+    store.updateMember(roomId,ids[0],{allowNativeOutput,allowExports});
+    const sent=scheduler.sendMessage({roomId,mode:'mention',inline:true,text:'@a 另存一份草案',responderMemberIds:[ids[0]]});
+    assert.ok(sent.ok,sent.error);
+    await scheduler.drain();
+    const prompt=prompts.at(-1)!;
+    assert.match(prompt,/@a 另存一份草案/);
+    assert.doesNotMatch(prompt,/沿用原文件|除非用户要求另存|正常新建或修改|优先从聊天|不必回答|反复催促|有需要再追问/);
+    assert.equal(prompt.includes('<ac-path>'),allowNativeOutput && allowExports && product!=='antigravity');
+    assert.equal(prompt.includes('<ac-file '),!allowNativeOutput && allowExports && ['codex','opencode'].includes(product));
+  }
+  assert.equal(prompts.length,3);
+});
+
 test('turning off sharing leaves project edits enabled and strips attachment directives',async t=>{
   const {scheduler,roomId,ids,store,adapters,cwd}=fixture(t);
   store.updateMember(roomId,ids[0],{allowExports:false});
   adapters.codex.submit=async input=>{
     assert.ok(input.nativeOutput);
-    assert.doesNotMatch(input.envelopeText,/ac-path/);
+    assert.doesNotMatch(input.envelopeText,/ac-path|ac-file|沿用原文件|按要求在当前项目/);
     fs.writeFileSync(path.join(cwd,'draft.md'),'new');
     return {state:'candidate',immediateReplyText:'updated\n<ac-path>draft.md</ac-path>'};
   };
@@ -1023,8 +1049,8 @@ test('project references follow in-place edits and never become cleanup targets'
   let file='';
   adapters.codex.submit=async input=>{
     assert.equal(input.nativeOutput,true);
-    assert.match(input.envelopeText,/沿用原文件/);
-    assert.doesNotMatch(input.envelopeText,/专属目录|agent-chat-drops|AgentChat-del_/);
+    assert.match(input.envelopeText,/<ac-path>项目相对路径或绝对路径<\/ac-path>/);
+    assert.doesNotMatch(input.envelopeText,/专属目录|agent-chat-drops|AgentChat-del_|沿用原文件|按要求在当前项目|除非用户要求另存/);
     file=path.join(fs.realpathSync.native(cwd),'代码.mjs');
     fs.writeFileSync(file,'original_snapshot');
     return {state:'candidate',immediateReplyText:'已完成\n<ac-path>代码.mjs</ac-path>'};

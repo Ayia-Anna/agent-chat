@@ -24,13 +24,8 @@ export function isDropFolder(root: string, id: string, folder: string) {
   );
 }
 
-export function nativeHint(allowExports = true, mcp = false) {
-  const edit = '按要求在当前项目中正常新建或修改文件，修订已有文档时沿用原文件，除非用户要求另存。';
-  if (!allowExports) return edit + '\n';
-  return edit + '回传附件时直接引用原文件，无需复制。' + (mcp
-    ? '在 room_reply 的 filePaths 数组中列出要分享的文件路径。'
-    : '在最终回复末尾每个文件单独一行写 <ac-path>项目相对路径或绝对路径</ac-path>。') + '\n';
-}
+export const pathHint = '回传附件时，在最终回复末尾每个文件独立一行写 <ac-path>项目相对路径或绝对路径</ac-path>。';
+export const mcpPathHint = '回传附件时，在 room_reply 的 filePaths 数组中列出项目相对路径或绝对路径。';
 
 // Prefer the exact roots recorded at session creation, including secondary roots.
 // Existing conversations may only have a working directory.

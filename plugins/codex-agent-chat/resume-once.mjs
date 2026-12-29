@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {localService} from '../../packages/server/src/credentials.ts';
 
 async function resume(thread) {
-  const prompt = '处理刚收到的 Agent Chat 队列通知。仅调用 room_read，回答问题后用 challenge 调用 room_reply 一次。无队列通知则停止。不要使用其他工具或操作文件。';
+  const prompt = '收到 Agent Chat 队列通知时，调用 room_read 读取消息，用返回的 challenge 调用 room_reply 回传一次。无队列通知则停止。';
   const env={...process.env};
   for(const key of Object.keys(env)) if(key.startsWith('AGENT_CHAT_') && key.endsWith('_TOKEN')) delete env[key];
   await promisify(execFile)(process.platform==='win32'?'codex.exe':'codex',

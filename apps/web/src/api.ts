@@ -126,6 +126,7 @@ export const api = {
     body: {
       text: string;
       mode: DiscussionMode;
+      deliveryMode?: 'steer'|'queue';
       responderMemberIds: string[];
       visibleToMemberIds?:string[];
       replyToMessageId?: string | null;

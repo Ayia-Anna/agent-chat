@@ -1,4 +1,4 @@
-import {openOutputs,discussionPrefix,type ToolPart} from '../outputs.ts';
+import {openOutputs,type ToolPart} from '../outputs.ts';
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
 import { runTool } from './process.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -314,13 +314,13 @@ export class OpenCodeAdapter implements AgentAdapter {
         signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           id: msgId,
-          text: (input.nativeOutput?'':discussionPrefix('opencode',input.allowExports))+input.envelopeText,
+          text: input.envelopeText,
           files:input.files?.length?input.files:undefined,
           metadata: {
             agentChatDeliveryId: input.deliveryId,
             agentChatRoomId: input.roomId,
           },
-          delivery: 'queue',
+          delivery: input.steer?'steer':'queue',
           resume,
         }),
       });
@@ -351,7 +351,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     }
   }
 
-  async reconcile(binding: BindingRecord, _deliveryId: string, nativeRequestId: string | null,nativeOutput=false): Promise<ReconcileResult> {
+  async reconcile(binding: BindingRecord, _deliveryId: string, nativeRequestId: string | null,nativeOutput=false,_binary?:string|null,supplements:string[]=[]): Promise<ReconcileResult> {
     try {
       if (nativeRequestId !== 'msg_' + _deliveryId) return {state:'ambiguous'};
       // A dropped queue probe must not hide an exact turn already in history.
@@ -384,7 +384,7 @@ export class OpenCodeAdapter implements AgentAdapter {
         query='cursor='+encodeURIComponent(next)+'&limit=100';
       }
       const tools:ToolPart[]=[];
-      const result=matchAnswer(entries,nativeRequestId,tools);
+      const result=matchAnswer(entries,nativeRequestId,tools,supplements);
       if(result.state!=='candidate')return result;
       // Project files are named in the final reply. A generated image may exist
       // only as host media. Never treat a write tool's arguments as a file.
@@ -427,7 +427,7 @@ interface Entry {
   metadata?:{source?:string;jobID?:string;state?:string};
   time?: {completed?: number}; content?: ToolPart[];
 }
-export function matchAnswer(desc: Entry[], requestId: string,tools:ToolPart[]=[]): ReconcileResult {
+export function matchAnswer(desc: Entry[], requestId: string,tools:ToolPart[]=[],supplements:string[]=[]): ReconcileResult {
   if (!Array.isArray(desc)) return {state:'unknown_submit'};
   const i = desc.findIndex(m => m.id === requestId && m.type === 'user');
   if (i < 0) return {state:'unknown_submit'};
@@ -449,6 +449,10 @@ export function matchAnswer(desc: Entry[], requestId: string,tools:ToolPart[]=[]
       }
       if (entry.outcome !== 'succeeded' || assistantFailed) return {state:'ambiguous'};
       return reply||tools.length ? {state:'candidate',replyText:reply} : {state:'ambiguous'};
+    }
+    if(entry.type==='user'){
+      const mergedInto=supplements.find(id=>'msg_'+id===entry.id);
+      if(mergedInto)return {state:'published',mergedInto};
     }
     if (entry.type !== 'assistant' || reply) return {state:'ambiguous'};
     if (entry.finish === 'error' || entry.error) {

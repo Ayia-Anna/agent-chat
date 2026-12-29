@@ -13,7 +13,7 @@ function temporaryWrite(file: string) {
 }
 
 export const outputHint =
-  '落盘成果可给路径。需要内联附件时，每份独立三行，无围栏，二进制改用 base64。\n<ac-file name="example.txt" encoding="utf8">\n正文\n</ac-file>';
+  '回传内联附件时，每份独立三行，无围栏，二进制改用 base64。\n<ac-file name="example.txt" encoding="utf8">\n正文\n</ac-file>';
 
 export function sensitiveName(name: string) {
   return /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(?:rsa|ed25519)|credentials\.json)$|\.(pem|pfx|key|p12)$/i.test(name);
@@ -185,13 +185,4 @@ export async function openOutputs(
     }
   }
   return outputs.finish(answer);
-}
-
-export function discussionPrefix(product: string | undefined, allowExports?: boolean) {
-  if (product !== 'codex' && product !== 'opencode') return '';
-  return (
-    (product === 'codex'
-      ? '这是 Agent Chat 群聊的一轮讨论。回答当前问题，最终回答将直接发回群。本轮未开启原生生成。可查阅已授权的群附件，或按提供的群聊索引回看可见材料和对应成员的原生会话。\n'
-      : '本轮仅讨论，不使用原生生图或文件写入工具。\n') + (allowExports === false ? '' : outputHint + '\n')
-  );
 }

@@ -23,7 +23,14 @@ export interface DiscoveredSession {
   capabilities: CapabilityDeclaration;
 }
 
+export interface Supplement {
+  id: string;
+  text: string;
+  settle: (result:'merged'|'defer'|'unknown') => void;
+}
 export interface SubmitDeliveryInput {
+  steer?:boolean;
+  takeSupplement?:()=>Supplement|undefined;
   antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
   codexProject?: import('./codex-projects.ts').CodexProjectReceipt;
   customBinaryPath?: string | null;
@@ -33,7 +40,6 @@ export interface SubmitDeliveryInput {
   envelopeText: string;
   promptText: string;
   nativeOutput?:boolean;
-  allowExports?:boolean;
   files?:{name:string;uri:string}[];
   model?:string;
   effort?:string;
@@ -46,6 +52,7 @@ export interface SubmitDeliveryInput {
 }
 
 export interface SubmitDeliveryResult {
+  deferred?:boolean;
   uploads?:import('../attachments.ts').Upload[];
   state: DeliveryState;
   nativeRequestId?: string | null;
@@ -55,6 +62,7 @@ export interface SubmitDeliveryResult {
 }
 
 export interface ReconcileResult {
+  mergedInto?:string;
   nativeTurnId?: string | null;
   uploads?:import('../attachments.ts').Upload[];
   state: DeliveryState;
@@ -69,6 +77,6 @@ export interface AgentAdapter {
   discover(projectPath?: string): Promise<DiscoveredSession[]>;
   verify(binding: BindingRecord): Promise<{ ok: boolean; onlineState: BindingRecord['onlineState']; reason?: string }>;
   submit(input: SubmitDeliveryInput): Promise<SubmitDeliveryResult>;
-  reconcile(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null,nativeOutput?:boolean,customBinaryPath?:string|null): Promise<ReconcileResult>;
+  reconcile(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null,nativeOutput?:boolean,customBinaryPath?:string|null,supplements?:string[]): Promise<ReconcileResult>;
   cancel(binding: BindingRecord, deliveryId: string, nativeRequestId: string | null): Promise<{ cancelled: boolean; detail: string }>;
 }

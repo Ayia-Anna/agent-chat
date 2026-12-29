@@ -209,7 +209,7 @@ test('restart, one claim, one challenge, stdio reply advances main scheduler to 
   assert.equal(store.getDelivery(claim.deliveryId)?.attemptCount,2);
   assert.equal(store.claimSidecar(),null);
   assert.match(read.fileInstruction,/filePaths/);
-  assert.doesNotMatch(read.fileInstruction,/专属目录|agent-chat-drops/);
+  assert.doesNotMatch(read.fileInstruction,/专属目录|agent-chat-drops|沿用原文件|按要求在当前项目|另存/);
   assert.equal(fs.existsSync(path.join(folder,'.agent-chat-drops')),false);
   fs.writeFileSync(filePath,'first');
   const hook=await child('plugins/antigravity-agent-chat/hooks/correlate-hook.mjs','pre-tool',

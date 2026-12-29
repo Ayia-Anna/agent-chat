@@ -170,7 +170,9 @@ test('old auto-timeout is recoverable but a manual stop stays final',async t=>{
   assert.equal(polls,2);
   assert.equal(live.store.getDelivery(id)?.state,'published');
   assert.equal(live.store.getDelivery(other)?.state,'cancelled');
-  assert.equal(live.store.getRoom(roomId)?.budgetRemaining,4);
+  // A locally queued follow-up never reached OpenCode. Stopping it releases its reservation.
+  assert.equal(live.store.getDelivery(other)?.attemptCount,0);
+  assert.equal(live.store.getRoom(roomId)?.budgetRemaining,5);
 });
 
 test('detached turns keep project file origins without exposing them in normal uploads',()=>{
@@ -375,4 +377,78 @@ test(product+' reconciles a live worker and exact saved result after stale conne
   assert.equal(live.store.getDelivery(id)?.attemptCount,1);
   assert.deepEqual(live.store.listMessages(roomId).map(m=>m.text),['test','ok']);
   assert.equal(live.store.getRoom(roomId)?.budgetRemaining,5);
+});
+
+test('same-session FIFO survives restart, reserves once and pauses between answers',async t=>{
+  const {app,roomId,send,close,reopen}=lifecycle(t,'opencode');
+  const attempts:string[]=[];
+  const submit=async(input:{deliveryId:string})=>{
+    attempts.push(input.deliveryId);
+    return {state:'accepted' as const,nativeRequestId:'msg_'+input.deliveryId};
+  };
+  app.adapters.opencode.submit=submit;
+  const first=send(),second=send(),third=send();
+  await app.scheduler.drain();
+  assert.deepEqual(attempts,[first]);
+  assert.equal(app.store.getDelivery(second)?.attemptCount,0);
+  await close();
+  const live=reopen();
+  live.adapters.opencode.submit=submit;
+  live.adapters.opencode.reconcile=async()=>({state:'running'});
+  await live.scheduler.pollNativeReplies();
+  assert.deepEqual(attempts,[first]);
+  assert.ok(live.store.publishDeliveryReply(first,'first').ok);
+  live.scheduler.pauseRoom(roomId);
+  await live.scheduler.pollNativeReplies();
+  assert.deepEqual(attempts,[first]);
+  live.scheduler.resumeRoom(roomId);
+  await live.scheduler.drain();
+  assert.deepEqual(attempts,[first,second]);
+  assert.ok(live.store.publishDeliveryReply(second,'second').ok);
+  await live.scheduler.pollNativeReplies();
+  await live.scheduler.drain();
+  assert.deepEqual(attempts,[first,second,third]);
+  assert.equal(live.store.getRoom(roomId)?.budgetRemaining,3);
+});
+
+test('steer targets only the active prompt, omits waiting context and refunds merged response once',async t=>{
+  const {app,roomId,member,send}=lifecycle(t,'opencode');
+  const {store,scheduler,adapters}=app;
+  const sent:import('../packages/server/src/adapters/types.ts').SubmitDeliveryInput[]=[];
+  adapters.opencode.submit=async input=>{
+    sent.push(input);
+    return {state:'accepted',nativeRequestId:'msg_'+input.deliveryId};
+  };
+  const first=send();
+  await scheduler.drain();
+  const submit=(text:string,deliveryMode:'queue'|'steer')=>scheduler.sendMessage({
+    roomId,mode:'mention',text,responderMemberIds:[member.memberId],deliveryMode
+  }).deliveries![0].id;
+  const queued=submit('future instruction','queue');
+  const extra=submit('current correction','steer');
+  await scheduler.drain();
+  assert.deepEqual(sent.map(s=>s.deliveryId),[first,extra]);
+  assert.equal(sent[1].steer,true);
+  assert.doesNotMatch(sent[1].envelopeText,/future instruction/);
+  adapters.opencode.reconcile=async(_,id)=>id===first?{state:'published',mergedInto:extra}:{state:'running'};
+  await scheduler.pollNativeReplies();
+  await scheduler.pollNativeReplies();
+  assert.equal(store.getDelivery(first)?.errorText,'已合并');
+  assert.equal(store.getRoom(roomId)?.budgetRemaining,4);
+  assert.equal(store.getDelivery(queued)?.attemptCount,0);
+  assert.ok(store.publishDeliveryReply(extra,'done').ok);
+  await scheduler.pollNativeReplies();
+  await scheduler.drain();
+  assert.equal(sent[2].deliveryId,queued);
+});
+
+test('busy preflight defers without consuming an attempt, manual stop releases quota',async t=>{
+  const {app,send,roomId}=lifecycle(t,'antigravity');
+  app.adapters.get('antigravity',false).submit=async()=>({state:'queued_not_woken',deferred:true});
+  const id=send();
+  await app.scheduler.drain();
+  assert.equal(app.store.getDelivery(id)?.attemptCount,0);
+  assert.equal(app.store.getDelivery(id)?.nativeRequestId,null);
+  app.scheduler.review(roomId,id,false);
+  assert.equal(app.store.getRoom(roomId)?.budgetRemaining,6);
 });

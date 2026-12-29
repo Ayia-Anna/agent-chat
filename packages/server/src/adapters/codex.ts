@@ -139,10 +139,10 @@ export class CodexAdapter implements AgentAdapter {
     finally { this.runs.delete(input.deliveryId); }
   }
 
-  async reconcile(binding:BindingRecord,id:string,requestId:string|null,nativeOutput=false,customBinaryPath=this.customBinaryPath):Promise<ReconcileResult> {
+  async reconcile(binding:BindingRecord,id:string,requestId:string|null,nativeOutput=false,customBinaryPath=this.customBinaryPath,supplements:string[]=[]):Promise<ReconcileResult> {
     const bin=await locateCodexBinary(customBinaryPath);
     if (!bin || requestId!=='agent-chat-'+id) return {state:'unknown_submit'};
-    return recoverCodex(bin,binding.nativeSessionId,requestId,nativeOutput);
+    return recoverCodex(bin,binding.nativeSessionId,requestId,nativeOutput,supplements);
   }
 
   async cancel(_binding:BindingRecord,id:string) {

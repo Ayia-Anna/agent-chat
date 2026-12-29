@@ -42,6 +42,11 @@ export function initSchema(db: DatabaseSync): void {
     db.exec(`CREATE TABLE IF NOT EXISTS turn_jobs(
       delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
       pid INTEGER NOT NULL, response TEXT, notified INTEGER NOT NULL DEFAULT 0)`);
+    db.exec(`CREATE TABLE IF NOT EXISTS delivery_supplements(
+      delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+      parent_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+      merged INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS supplements_parent ON delivery_supplements(parent_id)`);
     // Only newly committed messages enter the tray inbox. No history backfill.
     db.exec(`CREATE TABLE IF NOT EXISTS desktop_alerts(
       message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,

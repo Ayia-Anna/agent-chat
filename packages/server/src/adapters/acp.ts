@@ -192,7 +192,7 @@ export class AcpAdapter implements AgentAdapter {
     let cancelled = false, collecting = false, sent = false, mixed = false;
     let lastUpdate = 0, activity = false;
     let refusal: string | undefined;
-    let promptError=false;
+    let promptError=false, promptId=3;
     let text = '', messageId: string | undefined;
     let client: ReturnType<typeof openDiscovery> | undefined;
     let resolveCancel!: (ok:boolean)=>void;
@@ -211,7 +211,7 @@ export class AcpAdapter implements AgentAdapter {
       if (!bin || !cwd || !sessionId) return {state:'failed',errorText:'缺少 ACP 程序、工作目录或会话 ID'};
       const cmd=this.command(bin);
       client = openDiscovery(cmd.file,cmd.args,msg=>{
-        if (!msg.method && msg.id===3) collecting = false;
+        if (!msg.method && msg.id===promptId) collecting = false;
         if (msg.method === 'session/update') lastUpdate = Date.now();
         if (!collecting || cancelled || msg.method !== 'session/update') return;
         const p = msg.params as {sessionId:string;_meta?:{background?:boolean};update:{
@@ -269,7 +269,33 @@ export class AcpAdapter implements AgentAdapter {
       if(input.canSubmit?.()===false)return {state:'cancelled'};
       collecting = sent = true;
       input.onRunning?.();
-      const result = await request(3,'session/prompt',{sessionId,prompt:[{type:'text',text:input.envelopeText}]},0) as {stopReason:string};
+      // ACP allows one prompt at a time. Only an explicit supplement may cancel
+      // generation. Resume on the same connection after a confirmed cancellation.
+      let prompt=input.envelopeText;
+      let result:{stopReason:string};
+      for(;;){
+        let extra:import('./types.ts').Supplement|undefined;
+        const timer=setInterval(()=>{
+          if(extra||cancelled)return;
+          try{
+            extra=input.takeSupplement?.();
+            if(extra)client!.send({jsonrpc:'2.0',method:'session/cancel',params:{sessionId}});
+          }catch{extra?.settle('defer');extra=undefined}
+        },250);
+        try{
+          result=await request(promptId,'session/prompt',{sessionId,prompt:[{type:'text',text:prompt}]},0) as {stopReason:string};
+        }catch(error){extra?.settle('defer');throw error}
+        finally{clearInterval(timer)}
+        if(!extra)break;
+        if(cancelled || result.stopReason!=='cancelled' || input.isRunning?.()===false){
+          extra.settle('defer');
+          break;
+        }
+        prompt+='\n\n用户刚刚补充（结合已有进度继续，避免重复执行已完成的操作）：\n'+extra.text;
+        promptId++; collecting=true;
+        text=''; mixed=false; messageId=undefined;
+        extra.settle('merged');
+      }
       resolveCancel(result.stopReason==='cancelled');
       if (cancelled || result.stopReason==='cancelled') return {state:'cancelled'};
       if (mixed || result.stopReason!=='end_turn' || !text.trim()) return {state:'ambiguous',errorText:'无法确认单一完整的 ACP 回答'};

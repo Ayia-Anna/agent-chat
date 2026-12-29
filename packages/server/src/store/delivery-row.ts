@@ -40,7 +40,7 @@ export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
     nativeTurnId: (r.native_turn_id as string | null) ?? null,
     attemptCount: Number(r.attempt_count),
     candidateText: (r.candidate_text as string | null) ?? null,
-    errorText: r.state === 'published' ? null : ((r.error_text as string | null) ?? null),
+    errorText: r.state === 'published' && r.error_text!=='已补充' && r.error_text!=='已合并' ? null : ((r.error_text as string | null) ?? null),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };

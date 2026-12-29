@@ -15,8 +15,8 @@ export function runTool(file: string, args: string[], timeout = 6000) {
 type Json = Record<string, unknown>;
 
 // One private JSON-RPC process per discovery or prompt. Never terminate a shared server.
-export function openDiscovery(file: string, args: string[], observe?: (msg: Json) => void, frameLimit=4*1024*1024, permission?:(params:Json)=>Promise<string|undefined>) {
-  const child = spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+export function openDiscovery(file: string, args: string[], observe?: (msg: Json) => void, frameLimit=4*1024*1024, permission?:(params:Json)=>Promise<string|undefined>, env=process.env) {
+  const child = spawn(file, args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const pending = new Map<number, (msg: Json | null) => void>();
   let ended = false, length=0;
   const chunks:string[]=[];

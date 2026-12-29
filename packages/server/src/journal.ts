@@ -256,14 +256,14 @@ export class RoomJournal {
       return '';
     const { history, members } = this.paths(member.roomId);
     return (
-      '群聊本地索引（索引只读）。按 seq 查消息，附件在 attachments[].path，可按需打开原文、图片及其他文件。无法打开时如实说明。可按 nativeSessionId 查本群成员原生可见消息与产物，用 recentDeliveries 区分跨群活动。勿读无关会话、凭证或内部推理。\n' +
+      '群聊索引（只读）：seq 为消息序号，attachments[].path 为附件路径，nativeSessionId 对应成员原会话，recentDeliveries 标识跨群活动。访问范围限本群可见材料，不包括无关会话、凭证或内部推理。\n' +
       '聊天 JSONL ' +
       history +
       '\n成员 JSON ' +
       members +
       '\n' +
       (member.product === 'antigravity'
-        ? '路径不可读时可调用 room_read_artifact，artifactId 使用 history:消息序号、file:附件ID、members 或成员表的 nativeArtifactId（最近可见对话）。\n'
+        ? 'room_read_artifact 可读取群材料，artifactId 使用 history:消息序号、file:附件ID、members 或成员表的 nativeArtifactId（最近可见对话）。\n'
         : '')
     );
   }

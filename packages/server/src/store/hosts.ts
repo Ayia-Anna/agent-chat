@@ -157,8 +157,10 @@ export function claimSidecar(this: RoomStore) {
           AND b.binding_epoch=d.binding_epoch AND m.left_at IS NULL AND m.paused=0
           AND r.mode='live' AND r.status='active'
           AND NOT EXISTS (SELECT 1 FROM sidecar_claims WHERE delivery_id=d.id)
-          AND NOT EXISTS (SELECT 1 FROM deliveries other JOIN bindings ob ON ob.id=other.binding_id
-            WHERE other.state IN ('submitting','accepted','running','unknown_submit') AND ob.native_session_key=b.native_session_key AND other.id<>d.id)
+          AND (EXISTS (SELECT 1 FROM delivery_supplements s JOIN deliveries p ON p.id=s.parent_id
+            WHERE s.delivery_id=d.id AND p.binding_id=d.binding_id AND p.room_id=d.room_id AND p.state IN ('accepted','running'))
+            OR NOT EXISTS (SELECT 1 FROM deliveries other JOIN bindings ob ON ob.id=other.binding_id
+            WHERE other.state IN ('submitting','accepted','running','unknown_submit') AND ob.native_session_key=b.native_session_key AND other.id<>d.id))
         ORDER BY d.created_at, d.rowid LIMIT 1`,
       )
       .get();

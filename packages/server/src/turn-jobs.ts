@@ -41,6 +41,31 @@ export function turnControls(store:RoomStore,input:SubmitDeliveryInput) {
         .get(d.roundId,d.scheduleEpoch,new Date().toISOString());
   }
   return {
+    takeSupplement:()=>store.transaction(():import('./adapters/types.ts').Supplement|undefined=>{
+      if(!active('running'))return;
+      const row=store.db.prepare(`SELECT d.id FROM delivery_supplements s JOIN deliveries d ON d.id=s.delivery_id
+        JOIN deliveries p ON p.id=s.parent_id JOIN rounds r ON r.id=d.round_id JOIN topics t ON t.id=r.topic_id
+        WHERE p.id=? AND d.room_id=p.room_id AND d.binding_id=p.binding_id AND d.target_member_id=p.target_member_id
+        AND d.binding_epoch=p.binding_epoch AND t.schedule_epoch=d.schedule_epoch AND s.merged=0
+        AND (t.deadline_at IS NULL OR t.deadline_at>?) AND d.state='queued_not_woken'
+        AND d.attempt_count=0 AND d.native_request_id IS NULL ORDER BY d.rowid LIMIT 1`).get(id,new Date().toISOString());
+      if(!row)return;
+      const d=store.getDelivery(String(row.id))!;
+      const msg=store.getMessage(d.messageId);
+      if(!msg || msg.attachments?.length || !!input.nativeOutput!==store.nativeTarget(d.messageId,d.targetMemberId))return;
+      store.updateDeliveryState(d.id,{state:'submitting',errorText:'正在补充'});
+      return {id:d.id,text:msg.text,settle:result=>store.transaction(()=>{
+        if(store.getDelivery(d.id)?.state!=='submitting')return;
+        if(result==='merged'){
+          store.db.prepare('UPDATE delivery_supplements SET merged=1 WHERE delivery_id=?').run(d.id);
+          store.updateDeliveryState(d.id,{state:'published',errorText:'已补充'});
+          if(store.db.prepare("UPDATE round_members SET status='released' WHERE round_id=? AND member_id=? AND status='reserved'")
+            .run(d.roundId,d.targetMemberId).changes)store.refundBudget(d.roomId);
+        }else if(result==='defer'){
+          store.updateDeliveryState(d.id,{state:'queued_not_woken',errorText:'优先排队'});
+        }else store.updateDeliveryState(d.id,{state:'unknown_submit',errorText:'未能确认补充消息，请核对原会话'});
+      })};
+    }),
     canSubmit:()=>store.transaction(()=>{
       if(!active('submitting')) return false;
       if(binding.product!=='codex'||input.isDemo||input.nativeOutput) return true;
