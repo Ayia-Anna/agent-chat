@@ -16,7 +16,7 @@ export function parseChange(frame: string): Change | null {
   return null;
 }
 
-export const initialRefresh = { rooms: 0, timeline: 0, desk: 0, approvals: 0, sessions: 0 };
+export const initialRefresh = { rooms: 0, timeline: 0, desk: 0, approvals: 0, sessions: 0, interactions: 0 };
 type RefreshState = typeof initialRefresh;
 type Scope = keyof RefreshState;
 const all = Object.keys(initialRefresh) as Scope[];
@@ -24,13 +24,16 @@ const all = Object.keys(initialRefresh) as Scope[];
 function scopes({ roomId, eventType }: Change, active: string): Scope[] {
   const current = roomId === active;
   switch (eventType) {
+    case 'interaction.updated':
+      return current ? ['interactions'] : [];
     case 'turn.started':
     case 'delivery.reviewed':
     case 'delivery.updated':
       return current ? ['timeline'] : [];
     case 'message.created':
-    case 'room.updated':
       return current ? ['rooms', 'timeline'] : ['rooms'];
+    case 'room.updated':
+      return current ? ['rooms', 'timeline', 'interactions'] : ['rooms'];
     case 'room.stopped':
     case 'member.left':
     case 'member.updated':

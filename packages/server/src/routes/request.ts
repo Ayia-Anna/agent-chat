@@ -15,6 +15,7 @@ export interface RequestContext {
   scheduler: RoomScheduler;
   adapters: AdapterRegistry;
   mcp: AgentChatMcpHandler;
+  collectReply?: (deliveryId: string) => void;
   desktopOwner: boolean;
   desktopManaged: boolean;
   updates: import('../updates.ts').UpdateManager;
@@ -23,7 +24,8 @@ export interface RequestContext {
 }
 
 export const readJsonBody = async (req: http.IncomingMessage): Promise<Record<string, unknown>> => {
-  const allowFiles = req.method === 'POST' && /^\/v1\/(mcp|rooms\/[^/]+\/messages)$/.test(req.url?.split('?',1)[0] ?? '');
+  const allowFiles =
+    req.method === 'POST' && /^\/v1\/(mcp|rooms\/[^/]+\/messages)$/.test(req.url?.split('?', 1)[0] ?? '');
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {

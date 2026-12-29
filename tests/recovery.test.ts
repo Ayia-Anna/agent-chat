@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import { takeAlerts } from '../packages/server/src/desktop-alerts.ts';
+import { answerInteraction, listInteractions } from '../packages/server/src/interactions.ts';
 import { collectCodexTurn } from '../packages/server/src/adapters/codex-rpc.ts';
 import { encodeTurn, decodeTurn } from '../packages/server/src/turn-jobs.ts';
 import { toolPath } from '../packages/server/src/attachments.ts';
@@ -228,6 +229,101 @@ test('Antigravity offline reply needs actual MCP call, root hook and one unspent
   assert.equal(live.store.getRoom(roomId)?.budgetRemaining, 5);
 });
 
+test('Antigravity owner questions survive retry and restart without spending a second turn', async (t) => {
+  const { app, roomId, send, close, reopen, binding, member } = lifecycle(t, 'antigravity');
+  app.store.updateMember(roomId, member.memberId, { toolScope: 'collaborate' });
+  const deliveryId = send();
+  await app.scheduler.drain();
+  const claim = app.store.claimSidecar()!;
+  app.store.acknowledgeSidecar(deliveryId, claim.receipt, true, 0);
+  const identity = { deliveryId, bindingId: binding.id, nativeSessionId: binding.nativeSessionId };
+  let live = app;
+  function hook(toolName = 'room_ask') {
+    live.store.recordHookEvidence({
+      product: 'antigravity',
+      nativeSessionId: identity.nativeSessionId,
+      toolName,
+    });
+    if (toolName !== 'room_ask')
+      live.db
+        .prepare('INSERT OR REPLACE INTO tool_grants VALUES (?,?,?)')
+        .run(deliveryId, toolName, new Date(Date.now() + 30000).toISOString());
+  }
+  hook('room_read');
+  const read = app.mcp.callTool('room_read', identity);
+  assert.match(String(read.askOwner), /room_ask/);
+  const args = {
+    ...identity,
+    roomId,
+    challenge: read.challenge,
+    requestId: 'v1',
+    targetMemberId: 'owner',
+    question: 'Which?',
+    options: ['one', 'two'],
+    multiple: true,
+  };
+  const ask = (change: Record<string, unknown> = {}) => {
+    hook();
+    return live.mcp.callTool('room_ask', { ...args, ...change });
+  };
+  assert.equal(app.mcp.callTool('room_ask', args).ok, false);
+  assert.equal(ask({ challenge: 'other' }).ok, false);
+  assert.equal(ask({ roomId: 'other' }).ok, false);
+  assert.equal(ask().pending, true);
+  assert.equal(ask().pending, true);
+  assert.equal(ask({ question: 'Revised?' }).ok, false);
+  assert.equal(ask({ requestId: 'v2' }).ok, false);
+  const [pending] = listInteractions(app.store, roomId);
+  assert.deepEqual(pending.questions[0].options, [{ label: 'one' }, { label: 'two' }]);
+  await close();
+  live = reopen();
+  const server = createHttpServer(live.store, live.scheduler, live.adapters, live.mcp, { port: 0 });
+  const { url } = await server.listen();
+  try {
+    hook();
+    const result = fetch(url + '/v1/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + server.mcpToken, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 123,
+        method: 'tools/call',
+        params: { name: 'room_ask', arguments: args },
+      }),
+    });
+    await until(() => !live.db.prepare("SELECT 1 FROM hook_evidence WHERE tool_name='room_ask'").get());
+    assert.deepEqual(
+      listInteractions(live.store, roomId).map((q) => q.id),
+      [pending.id],
+    );
+    assert.ok(answerInteraction(live.store, pending.id, { answers: { answer: ['two', 'other'] } }));
+    const response = (await (await result).json()) as { result: { content: { text: string }[] } };
+    assert.deepEqual(JSON.parse(response.result.content[0].text), {
+      ok: true,
+      pending: false,
+      requestId: 'v1',
+      skipped: false,
+      answers: ['two', 'other'],
+    });
+    assert.deepEqual(ask().answers, ['two', 'other']);
+    assert.equal(ask({ requestId: 'v2' }).pending, true);
+    const [next] = listInteractions(live.store, roomId);
+    assert.ok(answerInteraction(live.store, next.id, { skip: true }));
+    assert.equal(ask({ requestId: 'v2' }).skipped, true);
+    hook('room_reply');
+    assert.ok(live.mcp.callTool('room_reply', { ...identity, challenge: read.challenge, text: 'ok' }).ok);
+    assert.equal(ask().ok, false);
+    assert.equal(live.db.prepare('SELECT 1 FROM interactions').get(), undefined);
+    assert.equal(live.store.getRoom(roomId)?.budgetRemaining, 5);
+    assert.deepEqual(
+      live.store.listMessages(roomId).map((m) => m.text),
+      ['test', 'ok'],
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test('old auto-timeout is recoverable but a manual stop stays final', async (t) => {
   const { app, roomId, send, close, reopen } = lifecycle(t, 'opencode');
   app.adapters.opencode.submit = async (input) => ({
@@ -272,21 +368,288 @@ test('detached turns keep project file origins without exposing them in normal u
   assert.equal(JSON.stringify(result.uploads), JSON.stringify([upload]));
 });
 
-async function legacyCodexFinal(t: import('node:test').TestContext) {
-  const { app, roomId, close, reopen, member, binding } = lifecycle(t, 'codex', false);
+async function pendingCodex(t: import('node:test').TestContext) {
+  const env = lifecycle(t, 'codex', false);
+  const { app, send } = env;
+  const submitted: string[] = [];
+  app.adapters.codex.submit = async (input) => {
+    assert.equal(input.canSubmit?.(), true);
+    submitted.push(input.deliveryId);
+    input.onRunning?.('original-turn');
+    return { state: 'running' };
+  };
+  const id = send();
+  await app.scheduler.drain();
+  const delivery = app.store.getDelivery(id)!;
+  assert.equal(delivery.review, 'waiting');
+  assert.equal(delivery.nativeRequestId, 'agent-chat-' + id);
+  assert.equal(delivery.nativeTurnId, 'original-turn');
+  return { ...env, ...app, id, submitted };
+}
+
+test('manual recheck of a running Codex turn publishes once even when two lookups overlap', async (t) => {
+  const { store, scheduler, adapters, id, roomId, member, submitted } = await pendingCodex(t);
+  const reads: unknown[] = [];
+  adapters.codex.reconcile = async (_, deliveryId, requestId) => {
+    reads.push([deliveryId, requestId]);
+    return { state: 'candidate', nativeTurnId: 'original-turn', replyText: 'restored' };
+  };
+  await Promise.all([scheduler.recheckReply(id), scheduler.recheckReply(id)]);
+  const before = reads.length;
+  await scheduler.recheckReply(id);
+  assert.ok(before > 0);
+  assert.equal(reads.length, before);
+  for (const read of reads) assert.deepEqual(read, [id, 'agent-chat-' + id]);
+  assert.deepEqual(submitted, [id]);
+  assert.equal(store.getDelivery(id)?.state, 'published');
+  assert.equal(store.getDelivery(id)?.attemptCount, 1);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+  const replies = store.listMessages(roomId).filter((m) => m.sourceDeliveryId === id);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].fromMemberId, member.memberId);
+  assert.equal(replies[0].text, 'restored');
+});
+
+for (const scenario of ['wrong turn', 'no turn', 'closed during lookup']) {
+  test('manual recheck never publishes a Codex reply for ' + scenario, async (t) => {
+    const { store, scheduler, adapters, id, roomId, submitted } = await pendingCodex(t);
+    let reads = 0;
+    adapters.codex.reconcile = async () => {
+      reads++;
+      if (scenario === 'closed during lookup') scheduler.review(roomId, id, false);
+      return {
+        state: 'candidate',
+        nativeTurnId: scenario === 'wrong turn' ? 'other' : scenario === 'no turn' ? null : 'original-turn',
+        replyText: 'never publish',
+      };
+    };
+    await scheduler.recheckReply(id);
+    if (scenario === 'closed during lookup') await scheduler.recheckReply(id);
+    assert.equal(reads, 1);
+    assert.deepEqual(submitted, [id]);
+    assert.equal(store.getDelivery(id)?.state, scenario === 'closed during lookup' ? 'cancelled' : 'running');
+    assert.equal(store.getDelivery(id)?.candidateText, null);
+    assert.equal(store.listMessages(roomId).length, 1);
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+  });
+}
+
+test('manual recheck of a queued message neither probes nor resubmits its busy session', async (t) => {
+  const { store, scheduler, adapters, send, id, submitted } = await pendingCodex(t);
+  const queued = send();
+  await scheduler.drain();
+  const read = t.mock.method(adapters.codex, 'reconcile', async () => ({ state: 'running' }));
+  await scheduler.recheckReply(queued);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(store.getDelivery(queued)?.attemptCount, 0);
+  assert.deepEqual(submitted, [id]);
+});
+
+for (const method of ['manual recheck', 'poll after restart'])
+  test(method + ' follows the exact Codex answer continuation, not the question', async (t) => {
+    const { app, roomId, send, close, reopen } = lifecycle(t, 'codex', false);
+    app.adapters.codex.submit = async (input) => {
+      assert.ok(input.canSubmit?.());
+      input.onRunning?.('question-turn');
+      assert.ok(
+        input.continueCodex?.('question-turn', 'agent-chat-' + input.deliveryId + ':answer:question-turn'),
+      );
+      input.onRunning?.('answer-turn');
+      return { state: 'running' };
+    };
+    const id = send();
+    await app.scheduler.drain();
+    await close();
+    const { store, scheduler, adapters } = reopen();
+    const requestId = 'agent-chat-' + id + ':answer:question-turn';
+    assert.equal(store.getDelivery(id)?.nativeTurnId, 'answer-turn');
+    adapters.codex.reconcile = async (_, delivery, request) => {
+      assert.equal(delivery, id);
+      assert.equal(request, requestId);
+      return { state: 'candidate', nativeTurnId: 'answer-turn', replyText: 'continued' };
+    };
+    if (method === 'manual recheck') await scheduler.recheckReply(id);
+    else await scheduler.pollNativeReplies();
+    assert.equal(store.getDelivery(id)?.state, 'published');
+    assert.equal(store.getDelivery(id)?.attemptCount, 1);
+    assert.deepEqual(
+      store.listMessages(roomId).map((m) => m.text),
+      ['test', 'continued'],
+    );
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+  });
+
+for (const review of ['waiting', 'check'])
+  test('manual recheck of OpenCode routes only live mentions, review=' + review, async (t) => {
+    const env = lifecycle(t, 'opencode');
+    const { app, roomId, member } = env;
+    const { store, scheduler, adapters } = app;
+    const other = addSecondSession(env);
+    store.updateMember(roomId, member.memberId, { toolScope: 'collaborate' });
+    const submitted: string[] = [];
+    adapters.opencode.submit = async (input) => {
+      assert.ok(input.canSubmit?.());
+      submitted.push(input.binding.id);
+      return { state: 'accepted', nativeRequestId: 'msg_' + input.deliveryId };
+    };
+    const id = scheduler.sendMessage({
+      roomId,
+      mode: 'mention',
+      inline: true,
+      text: '@test question',
+      responderMemberIds: [member.memberId],
+    }).deliveries![0].id;
+    await scheduler.drain();
+    if (review === 'check') store.updateDeliveryState(id, { state: 'ambiguous' });
+    assert.equal(store.getDelivery(id)?.review, review);
+    adapters.opencode.reconcile = async (_, deliveryId, requestId) => {
+      assert.equal(deliveryId, id);
+      assert.equal(requestId, 'msg_' + id);
+      return { state: 'candidate', replyText: '@other inbox answer' };
+    };
+    await scheduler.recheckReply(id);
+    await scheduler.drain();
+    assert.equal(store.getDelivery(id)?.state, 'published');
+    assert.equal(store.listMessages(roomId)[1].mentions?.[0]?.memberId, other.memberId);
+    assert.deepEqual(
+      submitted,
+      review === 'check' ? [member.bindingId] : [member.bindingId, other.bindingId],
+    );
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, review === 'check' ? 5 : 4);
+  });
+
+function addSecondSession({ app, roomId, binding }: ReturnType<typeof lifecycle>) {
   const other = app.store.upsertBinding({
     ...binding,
     id: undefined,
     nativeSessionId: 'other',
     displayName: 'other',
   });
-  app.store.addMembersBatch(roomId, [{ bindingId: other.id }]);
-  app.adapters.codex.submit = async ({ deliveryId }) => ({
-    state: 'ambiguous',
-    nativeRequestId: 'agent-chat-' + deliveryId,
-    nativeTurnId: 'original-turn',
-    errorText: '没有唯一且完整的 Codex 最终回答',
+  return app.store.addMembersBatch(roomId, [{ bindingId: other.id }])[0].member!;
+}
+
+async function pendingPair(env: ReturnType<typeof lifecycle>) {
+  const { app, roomId, member } = env;
+  const other = addSecondSession(env);
+  const sent = app.scheduler.sendMessage({
+    roomId,
+    mode: 'mention',
+    text: 'question',
+    responderMemberIds: [member.memberId, other.memberId],
   });
+  assert.ok(sent.ok, sent.error);
+  await app.scheduler.drain();
+  const historyOnly: boolean[] = [];
+  app.store.onEvent((event) => {
+    if (event.eventType === 'message.created') historyOnly.push(event.payload.historyOnly === true);
+  });
+  return { deliveries: sent.deliveries!, historyOnly };
+}
+
+test('manual recheck via HTTP collects only the selected Antigravity receipt without another notice', async (t) => {
+  const env = lifecycle(t, 'antigravity');
+  const { app, root, roomId } = env;
+  const { store, scheduler, adapters, mcp } = app;
+  const { deliveries, historyOnly } = await pendingPair(env);
+  const [first, second] = deliveries;
+  const server = createHttpServer(store, scheduler, adapters, mcp, { port: 0, credentialDir: root });
+  const { url, port } = await server.listen();
+  const file = (id: string) => path.join(root, 'reply-' + port + '-' + id + '.json');
+  const check = async () => {
+    const response = await fetch(url + '/v1/deliveries/' + first.id + '/recheck', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + server.bearerToken },
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; detail: string };
+    assert.ok(body.ok && body.detail);
+  };
+  try {
+    for (const _ of deliveries) {
+      const { deliveryId, receipt } = store.claimSidecar()!;
+      assert.ok(store.acknowledgeSidecar(deliveryId, receipt, true, 0));
+    }
+    await check();
+    assert.equal(store.getDelivery(first.id)?.recipientRead, false);
+    assert.equal(store.claimSidecar(), null);
+    store.updateDeliveryState(first.id, { state: 'unknown_submit' });
+    for (const { id, bindingId } of deliveries) {
+      const { nativeSessionId } = store.getBinding(bindingId)!;
+      const at = Date.now();
+      const challenge = 'read-' + id;
+      app.db.prepare('INSERT INTO reply_challenges VALUES (?,?)').run(id, challenge);
+      fs.writeFileSync(
+        file(id),
+        JSON.stringify({
+          at,
+          grant: { at, conversationId: nativeSessionId },
+          args: { deliveryId: id, bindingId, nativeSessionId, challenge, text: 'reply ' + id },
+        }),
+      );
+    }
+    await check();
+    await check();
+    assert.deepEqual(historyOnly, [true]);
+    assert.equal(fs.existsSync(file(first.id)), false);
+    assert.equal(fs.existsSync(file(second.id)), true);
+    assert.equal(store.getDelivery(first.id)?.state, 'published');
+    assert.equal(store.getDelivery(first.id)?.attemptCount, 1);
+    assert.equal(store.getDelivery(second.id)?.state, 'accepted');
+    assert.equal(store.claimSidecar(), null);
+    assert.deepEqual(
+      store.listMessages(roomId).map((m) => m.text),
+      ['question', 'reply ' + first.id],
+    );
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+  } finally {
+    await server.close();
+  }
+});
+
+for (const product of ['kimi-code', 'deepseek-harness'] as const)
+  test('manual recheck consumes only the selected ' + product + ' worker result', async (t) => {
+    const env = lifecycle(t, product, false);
+    const { app, roomId } = env;
+    const { store, scheduler, adapters, db } = app;
+    const submitted: string[] = [];
+    adapters.get(product, false).submit = async (input) => {
+      assert.ok(input.canSubmit?.());
+      submitted.push(input.deliveryId);
+      input.onRunning?.();
+      return { state: 'unknown_submit' };
+    };
+    const { deliveries, historyOnly } = await pendingPair(env);
+    const [first, second] = deliveries;
+    for (const { id } of deliveries) {
+      db.prepare('INSERT INTO turn_jobs(delivery_id,pid,notified,response) VALUES (?,?,1,?)').run(
+        id,
+        process.pid,
+        encodeTurn({ state: 'candidate', immediateReplyText: 'reply ' + id }),
+      );
+    }
+    await scheduler.recheckReply(first.id);
+    await scheduler.recheckReply(first.id);
+    assert.deepEqual(historyOnly, [true]);
+    assert.equal(store.getDelivery(first.id)?.state, 'published');
+    assert.equal(store.getDelivery(second.id)?.state, 'unknown_submit');
+    assert.equal(db.prepare('SELECT delivery_id FROM turn_jobs').get()?.delivery_id, second.id);
+    assert.equal(submitted.length, 2);
+    assert.deepEqual(
+      store.listMessages(roomId).map((m) => m.text),
+      ['question', 'reply ' + first.id],
+    );
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+  });
+
+async function legacyCodexFinal(t: import('node:test').TestContext) {
+  const env = lifecycle(t, 'codex', false);
+  const { app, roomId, close, reopen, member } = env;
+  addSecondSession(env);
+  app.adapters.codex.submit = async (input) => {
+    assert.equal(input.canSubmit?.(), true);
+    input.onRunning?.('original-turn');
+    return { state: 'ambiguous', errorText: '没有唯一且完整的 Codex 最终回答' };
+  };
   const sent = app.scheduler.sendMessage({
     roomId,
     mode: 'mention',
@@ -309,38 +672,43 @@ async function legacyCodexFinal(t: import('node:test').TestContext) {
   return { ...live, id, roomId, close, reopen };
 }
 
-test('an upgrade restores the exact Codex final once without dispatching historical mentions', async (t) => {
-  const { store, adapters, scheduler, id, roomId, close, reopen } = await legacyCodexFinal(t);
-  let reads = 0;
-  let historyOnly = false;
-  store.onEvent((event) => {
-    if (event.eventType === 'message.created') historyOnly = event.payload.historyOnly === true;
+for (const method of ['upgrade', 'manual recheck'])
+  test(method + ' restores the exact Codex final once without dispatching historical mentions', async (t) => {
+    const { store, adapters, scheduler, id, roomId, close, reopen } = await legacyCodexFinal(t);
+    let reads = 0;
+    let historyOnly = false;
+    store.onEvent((event) => {
+      if (event.eventType === 'message.created') historyOnly = event.payload.historyOnly === true;
+    });
+    adapters.codex.reconcile = async (_, deliveryId, requestId) => {
+      reads++;
+      assert.equal(deliveryId, id);
+      assert.equal(requestId, 'agent-chat-' + id);
+      return { state: 'candidate', nativeTurnId: 'original-turn', replyText: '@other recovered answer' };
+    };
+    if (method === 'manual recheck') {
+      await scheduler.recheckReply(id);
+      assert.equal(store.getDelivery(id)?.state, 'published');
+      await scheduler.recheckReply(id);
+    } else await scheduler.pollNativeReplies();
+    await scheduler.pollNativeReplies();
+    assert.equal(reads, 1);
+    assert.equal(historyOnly, true);
+    assert.equal(store.getDelivery(id)?.state, 'published');
+    assert.equal(store.getDelivery(id)?.attemptCount, 1);
+    assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+    await close();
+    const again = reopen();
+    again.adapters.codex.reconcile = adapters.codex.reconcile;
+    await again.scheduler.pollNativeReplies();
+    assert.equal(reads, 1);
+    const replies = again.store.listMessages(roomId).filter((m) => m.sourceDeliveryId === id);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].text, '@other recovered answer');
+    assert.equal(replies[0].mentions?.length, 1);
+    assert.equal(again.db.prepare('SELECT COUNT(*) AS n FROM deliveries').get()?.n, 1);
+    assert.equal(replies[0].fromMemberId, again.store.getDelivery(id)?.targetMemberId);
   });
-  adapters.codex.reconcile = async (_, deliveryId, requestId) => {
-    reads++;
-    assert.equal(deliveryId, id);
-    assert.equal(requestId, 'agent-chat-' + id);
-    return { state: 'candidate', nativeTurnId: 'original-turn', replyText: '@other recovered answer' };
-  };
-  await scheduler.pollNativeReplies();
-  await scheduler.pollNativeReplies();
-  assert.equal(reads, 1);
-  assert.equal(historyOnly, true);
-  assert.equal(store.getDelivery(id)?.state, 'published');
-  assert.equal(store.getDelivery(id)?.attemptCount, 1);
-  assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
-  await close();
-  const again = reopen();
-  again.adapters.codex.reconcile = adapters.codex.reconcile;
-  await again.scheduler.pollNativeReplies();
-  assert.equal(reads, 1);
-  const replies = again.store.listMessages(roomId).filter((m) => m.sourceDeliveryId === id);
-  assert.equal(replies.length, 1);
-  assert.equal(replies[0].text, '@other recovered answer');
-  assert.equal(replies[0].mentions?.length, 1);
-  assert.equal(again.db.prepare('SELECT COUNT(*) AS n FROM deliveries').get()?.n, 1);
-  assert.equal(replies[0].fromMemberId, again.store.getDelivery(id)?.targetMemberId);
-});
 
 for (const scenario of ['wrong turn', 'no turn', 'closed during lookup', 'multiple finals', 'reviewed']) {
   test('legacy Codex recovery skips ' + scenario, async (t) => {

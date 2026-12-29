@@ -374,10 +374,10 @@ export class RoomScheduler {
       return;
     }
 
-    // A read-only thread probe may take seconds. Its marker is replaced before
+    // A thread probe or fork may take seconds. Its marker is replaced before
     // the first RPC capable of submitting the prompt, never after the receipt.
     const policy = executionPolicy(binding);
-    const prefix = (!nativeOutput && policy.preflightPrefix) || policy.requestPrefix;
+    const prefix = policy.preflightPrefix || policy.requestPrefix;
     try {
       this.store.updateDeliveryState(deliveryId, {
         state: 'submitting',
@@ -453,7 +453,7 @@ export class RoomScheduler {
       });
     } finally {
       if (!this.supervisor.hasJob(deliveryId))
-        this.store.releaseSessionLease(binding.nativeSessionKey, deliveryId);
+        this.store.db.prepare('DELETE FROM session_leases WHERE holder_id=?').run(deliveryId);
     }
   }
 
@@ -588,6 +588,10 @@ export class RoomScheduler {
       const message = this.store.getMessage(d.messageId);
       if (message) this.schedule(d, message, this.store.getRoom(d.roomId)?.mode === 'demo');
     }
+  }
+
+  recheckReply(id: string, collect?: (id: string) => void) {
+    return this.supervisor.recheckReply(id, collect);
   }
 
   async pollNativeReplies() {

@@ -358,6 +358,7 @@ export function App() {
               setShowNewRoomModal(true);
             }}
             refreshSignal={refresh.timeline}
+            interactionSignal={refresh.interactions}
             deskSignal={refresh.desk}
             onMutated={triggerRefresh}
           />

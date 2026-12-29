@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { roomFiles, toolContent } from './mcp-files.ts';
+import { askOwner, waitForOwner } from './owner-question.ts';
 import { createHash } from 'node:crypto';
 import { mcpPathHint } from './native-exports.ts';
 import { generateSecretToken } from '@agent-chat/shared';
@@ -84,7 +85,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         quoteSeq: { type: 'integer', minimum: 1, description: '要引用的群内消息序号' },
         omitMention: { type: 'boolean', description: '引用时省略默认作者称呼' },
         filePaths: {
-          type: 'array', maxItems: 6, items: { type: 'string' },
+          type: 'array',
+          maxItems: 6,
+          items: { type: 'string' },
           description: '回传附件的项目相对路径或绝对路径。',
         },
         attachments: {
@@ -104,7 +107,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'room_ask',
-    description: '向本群内另一位具体会话成员发起点名提问（受剩余发言额度与防递归规则约束）。',
+    description:
+      '向另一位会话成员提问，或在 Antigravity 中向房主提问（targetMemberId 为 owner，需传本轮 deliveryId、challenge 和固定 requestId，pending 时原样重试）。',
     inputSchema: {
       type: 'object',
       required: ['roomId', 'bindingId', 'nativeSessionId', 'targetMemberId', 'question'],
@@ -114,6 +118,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         nativeSessionId: { type: 'string' },
         targetMemberId: { type: 'string' },
         question: { type: 'string' },
+        deliveryId: { type: 'string' },
+        challenge: { type: 'string', description: '向房主提问时传入 room_read 的回复凭证，不消耗凭证' },
+        options: { type: 'array', items: { type: 'string' }, description: '给房主的可选答案' },
+        multiple: { type: 'boolean', description: '房主可多选' },
         requestId: { type: 'string', description: '同一次提问重试请沿用同一标识，新的提问请换新标识' },
       },
     },
@@ -137,6 +145,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
 
 export interface McpServerOptions {
   requireHookEvidenceInSharedProcess?: boolean;
+}
+
+function toolResponse(id: unknown, out: Record<string, unknown>) {
+  return { jsonrpc: '2.0', id, result: { isError: !out.ok, content: toolContent(out) } };
 }
 
 export class AgentChatMcpHandler {
@@ -185,15 +197,7 @@ export class AgentChatMcpHandler {
     if (method === 'tools/call') {
       const name = String(params.name ?? '');
       const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
-      const out = this.callTool(name, args);
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: {
-          isError: !out.ok,
-          content: toolContent(out),
-        },
-      };
+      return toolResponse(id, this.callTool(name, args));
     }
 
     return {
@@ -203,12 +207,28 @@ export class AgentChatMcpHandler {
     };
   }
 
+  async handleHttpRpc(msg: Record<string, unknown>, stopped: () => boolean) {
+    const params = msg.params as Record<string, unknown> | undefined;
+    const args = params?.arguments as Record<string, unknown> | undefined;
+    if (
+      msg.id === undefined ||
+      msg.method !== 'tools/call' ||
+      params?.name !== 'room_ask' ||
+      args?.targetMemberId !== 'owner'
+    )
+      return this.handleJsonRpc(msg);
+    const out = this.callTool('room_ask', args);
+    return toolResponse(msg.id, out.pending ? await waitForOwner(this.store, args, out, stopped) : out);
+  }
+
   private verifyCaller(
     bindingId: string,
     nativeSessionId: string,
     toolName: string,
     queued = false,
-  ): { ok: true; binding: NonNullable<ReturnType<RoomStore['getBinding']>> } | { ok: false; error: string; queueReply?: boolean } {
+  ):
+    | { ok: true; binding: NonNullable<ReturnType<RoomStore['getBinding']>> }
+    | { ok: false; error: string; queueReply?: boolean } {
     const binding = this.store.getBinding(bindingId);
     if (!binding || binding.status !== 'active') {
       return { ok: false, error: '绑定不存在或已撤销' };
@@ -219,12 +239,16 @@ export class AgentChatMcpHandler {
       return { ok: false, error: '会话身份不匹配，拒绝跨会话访问（T07）' };
     }
     if (queued) {
-      if(binding.product!=='antigravity'||binding.isDemo||toolName!=='room_reply')
-        return {ok:false,error:'无效的离线回复'};
+      if (binding.product !== 'antigravity' || binding.isDemo || toolName !== 'room_reply')
+        return { ok: false, error: '无效的离线回复' };
     } else if (this.opts.requireHookEvidenceInSharedProcess ?? !binding.isDemo) {
       const hasEvidence = this.store.consumeHookEvidence(binding.product, nativeSessionId, toolName);
       if (!hasEvidence) {
-        return { ok: false, queueReply: binding.product==='antigravity' && toolName==='room_reply', error: '共享 MCP 进程缺少宿主 Hook 会话关联证据，拒绝读取或自动发布（T07）' };
+        return {
+          ok: false,
+          queueReply: binding.product === 'antigravity' && toolName === 'room_reply',
+          error: '共享 MCP 进程缺少宿主 Hook 会话关联证据，拒绝读取或自动发布（T07）',
+        };
       }
     }
     return { ok: true, binding };
@@ -233,53 +257,89 @@ export class AgentChatMcpHandler {
   // The root hook and stdio peer must have agreed at capture time. A queued
   // answer still needs the original, unspent DB challenge at publication time.
   // Only the local service calls this method. It is not an MCP tool.
-  collectReplies(dir:string,port:number) {
-    const prefix='reply-'+port+'-';
-    const grants='reply-grant-'+port+'-';
-    let names:string[];
-    try { names=fs.readdirSync(dir); } catch { return; }
-    for(const name of names) {
-      const file=path.join(dir,name);
+  collectReplies(dir: string, port: number, only?: string) {
+    const prefix = 'reply-' + port + '-';
+    const grants = 'reply-grant-' + port + '-';
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (only && name !== prefix + only + '.json') continue;
+      const file = path.join(dir, name);
       try {
-        if(name.startsWith(grants) && name.endsWith('.json')){
-          if(Date.now()-fs.statSync(file).mtimeMs>60000)fs.unlinkSync(file);
+        if (name.startsWith(grants) && name.endsWith('.json')) {
+          if (Date.now() - fs.statSync(file).mtimeMs > 60000) fs.unlinkSync(file);
           continue;
         }
-        if(!name.startsWith(prefix)||!/^del_[a-f0-9]{12}\.json$/.test(name.slice(prefix.length)))continue;
-        const id=name.slice(prefix.length,-5);
-        const d=this.store.getDelivery(id);
-        if(!d)continue; // A separate database may use the same service port.
-        const stat=fs.lstatSync(file);
-        if(!stat.isFile()||stat.size>32*1024*1024)continue;
-        const {grant,at,args}=JSON.parse(fs.readFileSync(file,'utf8'));
-        const binding=this.store.getBinding(d.bindingId);
-        if(!binding || binding.product!=='antigravity' || binding.isDemo ||
-           args?.deliveryId!==id || args.bindingId!==d.bindingId || args.nativeSessionId!==binding.nativeSessionId ||
-           grant?.conversationId!==binding.nativeSessionId || !Number.isSafeInteger(at) ||
-           !Number.isSafeInteger(grant.at) || at<grant.at || at-grant.at>30000)continue;
-        if(d.state==='published'||d.state==='cancelled'||d.state==='failed'||d.review==='closed'||
-           binding.status!=='active'||binding.bindingEpoch!==d.bindingEpoch||this.store.getMember(d.targetMemberId)?.leftAt){
+        if (!name.startsWith(prefix) || !/^del_[a-f0-9]{12}\.json$/.test(name.slice(prefix.length))) continue;
+        const id = name.slice(prefix.length, -5);
+        const d = this.store.getDelivery(id);
+        if (!d) continue; // A separate database may use the same service port.
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.size > 32 * 1024 * 1024) continue;
+        const { grant, at, args } = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const binding = this.store.getBinding(d.bindingId);
+        if (
+          !binding ||
+          binding.product !== 'antigravity' ||
+          binding.isDemo ||
+          args?.deliveryId !== id ||
+          args.bindingId !== d.bindingId ||
+          args.nativeSessionId !== binding.nativeSessionId ||
+          grant?.conversationId !== binding.nativeSessionId ||
+          !Number.isSafeInteger(at) ||
+          !Number.isSafeInteger(grant.at) ||
+          at < grant.at ||
+          at - grant.at > 30000
+        )
+          continue;
+        if (
+          d.state === 'published' ||
+          d.state === 'cancelled' ||
+          d.state === 'failed' ||
+          d.review === 'closed' ||
+          binding.status !== 'active' ||
+          binding.bindingEpoch !== d.bindingEpoch ||
+          this.store.getMember(d.targetMemberId)?.leftAt
+        ) {
           fs.unlinkSync(file);
           continue;
         }
-        if(this.store.getConnectorConfig('antigravity')?.enabled===false ||
-           this.store.getRoom(d.roomId)?.status!=='active'||this.store.getMember(d.targetMemberId)?.paused)continue;
-        if(!this.store.db.prepare('SELECT 1 FROM reply_challenges WHERE delivery_id=? AND challenge=?')
-          .get(id,String(args.challenge??''))){
+        if (
+          this.store.getConnectorConfig('antigravity')?.enabled === false ||
+          this.store.getRoom(d.roomId)?.status !== 'active' ||
+          this.store.getMember(d.targetMemberId)?.paused
+        )
+          continue;
+        if (
+          !this.store.db
+            .prepare('SELECT 1 FROM reply_challenges WHERE delivery_id=? AND challenge=?')
+            .get(id, String(args.challenge ?? ''))
+        ) {
           fs.unlinkSync(file);
           continue;
         }
-        const result=this.invoke('room_reply',args,true);
-        if(result.ok)fs.unlinkSync(file);
-      }catch { /* A temporary lock must not lose a reply or block other rooms. */ }
+        const result = this.invoke('room_reply', args, true, !!only && d.review === 'check');
+        if (result.ok) fs.unlinkSync(file);
+      } catch {
+        /* A temporary lock must not lose a reply or block other rooms. */
+      }
     }
   }
 
   callTool(name: string, args: Record<string, unknown>): Record<string, unknown> {
-    return this.invoke(name,args,false);
+    return this.invoke(name, args, false);
   }
 
-  private invoke(name:string,args:Record<string,unknown>,queued:boolean):Record<string,unknown> {
+  private invoke(
+    name: string,
+    args: Record<string, unknown>,
+    queued: boolean,
+    historyOnly = false,
+  ): Record<string, unknown> {
     if (name === 'room_join') {
       const defaultCap: CapabilityDeclaration = {
         discover: 'pair',
@@ -371,8 +431,11 @@ export class AgentChatMcpHandler {
           .prepare('INSERT OR REPLACE INTO reply_challenges VALUES (?,?)')
           .run(deliveryId, challenge);
         // An authenticated read proves receipt even if the notifier lost its acknowledgement.
-        if (binding.product==='antigravity' && ['queued_not_woken','submitting','unknown_submit'].includes(del.state))
-          this.store.updateDeliveryState(deliveryId,{state:'accepted',errorText:null});
+        if (
+          binding.product === 'antigravity' &&
+          ['queued_not_woken', 'submitting', 'unknown_submit'].includes(del.state)
+        )
+          this.store.updateDeliveryState(deliveryId, { state: 'accepted', errorText: null });
         else if (!del.recipientRead)
           this.store.emitEvent(del.roomId, 'delivery.updated', { delivery: { ...del, recipientRead: true } });
       }
@@ -389,6 +452,12 @@ export class AgentChatMcpHandler {
           ? {
               completion:
                 '群聊通过 room_reply 收取回复。原样传入 deliveryId、bindingId、nativeSessionId、challenge，正文放在 text，不含凭证。',
+              ...(member.toolScope === 'collaborate'
+                ? {
+                    askOwner:
+                      '需要房主答复时可用 room_ask，targetMemberId 填 owner，附上 roomId、deliveryId、bindingId、nativeSessionId、challenge、固定 requestId、question，可附 options 和 multiple。pending 时原样重试。',
+                  }
+                : {}),
               bindingId: binding.id,
               nativeSessionId: binding.nativeSessionId,
             }
@@ -397,8 +466,10 @@ export class AgentChatMcpHandler {
         roomId: del.roomId,
         state: this.store.getDelivery(deliveryId)?.state ?? del.state,
         envelopeText: (this.scheduler.journal?.hint(member) ?? '') + (del.envelopeText ?? ''),
-        ...(binding.product === 'antigravity' && member.allowExports !== false && member.allowNativeOutput &&
-            this.store.nativeTarget(del.messageId, member.memberId)
+        ...(binding.product === 'antigravity' &&
+        member.allowExports !== false &&
+        member.allowNativeOutput &&
+        this.store.nativeTarget(del.messageId, member.memberId)
           ? { fileInstruction: mcpPathHint }
           : {}),
       };
@@ -412,12 +483,21 @@ export class AgentChatMcpHandler {
         return { ok: false, error: '投递不属于当前绑定或绑定代次已失效' };
       }
       const member = this.store.getMember(del.targetMemberId);
-      const roomStatus=this.store.getRoom(del.roomId)?.status;
+      const roomStatus = this.store.getRoom(del.roomId)?.status;
       if (!member || member.leftAt || (live && roomStatus !== 'active'))
-        return { ok: false, error: '房间或成员不可用',
-          queueReply: !!member && !member.leftAt && roomStatus==='paused' && binding.product==='antigravity' };
-      if (args.filePaths !== undefined && (!Array.isArray(args.filePaths) || args.filePaths.length > 6 ||
-          args.filePaths.some(f => typeof f !== 'string' || !f.trim()) || args.pass))
+        return {
+          ok: false,
+          error: '房间或成员不可用',
+          queueReply:
+            !!member && !member.leftAt && roomStatus === 'paused' && binding.product === 'antigravity',
+        };
+      if (
+        args.filePaths !== undefined &&
+        (!Array.isArray(args.filePaths) ||
+          args.filePaths.length > 6 ||
+          args.filePaths.some((f) => typeof f !== 'string' || !f.trim()) ||
+          args.pass)
+      )
         return { ok: false, error: '附件路径无效' };
       const structured = ['pass', 'quoteSeq', 'omitMention'].some((key) => args[key] !== undefined);
       if (
@@ -455,6 +535,7 @@ export class AgentChatMcpHandler {
           args.attachments,
           controls,
           args.filePaths as string[] | undefined,
+          historyOnly,
         );
         if (result.ok)
           this.store.db.prepare('DELETE FROM reply_challenges WHERE delivery_id=?').run(deliveryId);
@@ -466,6 +547,7 @@ export class AgentChatMcpHandler {
     }
 
     if (name === 'room_ask') {
+      if (args.targetMemberId === 'owner') return askOwner(this.store, args);
       const roomId = String(args.roomId ?? '');
       const targetMemberId = String(args.targetMemberId ?? '');
       const question = String(args.question ?? '');

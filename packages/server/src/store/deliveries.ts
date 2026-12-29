@@ -201,6 +201,7 @@ export function publishDeliveryReply(
   uploads?: unknown,
   controls?: { pass: boolean; quoteSeq?: number; omitMention: boolean },
   filePaths?: string[],
+  historyOnly = false,
 ): { ok: boolean; duplicate?: boolean; message?: MessageRecord; error?: string } {
   const ts = nowIso();
   return this.transaction(() => {
@@ -426,7 +427,7 @@ export function publishDeliveryReply(
     this.emitEvent(del.roomId, 'message.created', {
       message,
       delegation,
-      historyOnly: del.reasonCode === 'legacy_final_review',
+      historyOnly: historyOnly || del.reasonCode === 'legacy_final_review',
     });
     this.updateDeliveryState(deliveryId, { state: 'published', candidateText: text, errorText: null });
     return { ok: true, message };

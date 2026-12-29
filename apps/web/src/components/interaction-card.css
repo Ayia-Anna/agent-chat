@@ -1,0 +1,165 @@
+.interaction-links {
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--divider);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.interaction-links button {
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--warn);
+}
+
+.interaction-links button span {
+  color: var(--dim);
+  font-family: var(--mono);
+}
+
+.del-chip.awaiting-input {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.interaction-card {
+  max-width: 660px;
+  margin-top: 12px;
+  padding: 14px clamp(12px, 2vw, 20px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 16px;
+}
+
+.interaction-card:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.interaction-card header,
+.interaction-card footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.interaction-card header {
+  color: var(--accent);
+}
+
+.interaction-card header strong {
+  color: var(--title);
+}
+
+.interaction-card header span {
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.interaction-card fieldset {
+  border: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.interaction-card fieldset:first-child {
+  margin-top: 0;
+}
+
+.interaction-card legend,
+.interaction-card p {
+  padding: 0;
+  margin: 10px 0;
+  color: var(--title);
+  white-space: pre-wrap;
+  max-width: 100%;
+}
+
+.interaction-card legend {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.interaction-card legend span,
+.interaction-card small {
+  font-size: 13px;
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.interaction-card legend span {
+  margin-inline-start: 8px;
+}
+
+.interaction-card small {
+  display: block;
+}
+
+.interaction-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  margin-block: 4px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: pre-wrap;
+}
+
+.interaction-option input {
+  width: 15px;
+  height: 15px;
+  margin: 3px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.interaction-option:hover {
+  background: var(--muted-bg);
+}
+
+.interaction-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--shade);
+}
+
+.interaction-card textarea,
+.interaction-card input[type='password'] {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  margin-top: 8px;
+  background: var(--bg);
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.interaction-card footer {
+  justify-content: flex-end;
+  padding-top: 12px;
+  margin-top: 14px;
+  border-top: 1px solid var(--divider);
+}
+
+.interaction-card .interaction-open {
+  margin-inline-end: auto;
+  color: var(--dim);
+  font-size: 13px;
+  padding-inline: 0;
+}
+
+.interaction-card .interaction-open:hover {
+  color: var(--accent);
+}
+
+.interaction-card [role='alert'] {
+  color: var(--danger);
+}

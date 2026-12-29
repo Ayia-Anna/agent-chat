@@ -1,17 +1,24 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { DeliveryRecord, RoomMemberRecord, RoomRecord } from '@agent-chat/shared';
+import type { DeliveryRecord, InteractionRecord, RoomMemberRecord, RoomRecord } from '@agent-chat/shared';
 import { api } from '../api';
 import { deliveryFeedback } from './chatLabels';
 import { Icon } from './Icon';
+import { interactionLabel } from './InteractionCard';
 
 type Props = {
   items: DeliveryRecord[];
   seats: Map<string, RoomMemberRecord>;
   room: RoomRecord | null;
+  interactions?: InteractionRecord[];
   changed: () => void;
 };
 
-function feedback(d: DeliveryRecord) {
+function deliveryStatus(d: DeliveryRecord, interaction?: InteractionRecord) {
+  if (interaction)
+    return {
+      label: interactionLabel(interaction),
+      title: interaction.kind === 'external' ? '请前往原会话处理。' : '请在这条消息下方回应。',
+    };
   if (d.review === 'adopted') return { label: '已收录', title: '房主已将这条回复收录到群聊。' };
   if (d.review === 'closed' && d.reasonCode !== 'owner_closed')
     return { label: '已核对', title: '房主已核对原会话。' };
@@ -19,7 +26,9 @@ function feedback(d: DeliveryRecord) {
     return { label: '有待核对的回复', title: '展开查看未自动发布的回复。' };
   if (d.state === 'unknown_submit' && !d.recipientRead) {
     if (
-      (d.targetProduct === 'codex' && d.nativeRequestId === 'agent-chat-' + d.id) ||
+      (d.targetProduct === 'codex' &&
+        (d.nativeRequestId === 'agent-chat-' + d.id ||
+          d.nativeRequestId?.startsWith('agent-chat-' + d.id + ':answer:'))) ||
       (d.targetProduct === 'opencode' && d.nativeRequestId === 'msg_' + d.id)
     )
       return { label: '等待同步', title: '正在自动核对原会话。确认后会更新状态或收取最终回复，无需重发。' };
@@ -35,7 +44,16 @@ function feedback(d: DeliveryRecord) {
   return deliveryFeedback(d.state, d.errorText, d.recipientRead, d.reasonCode);
 }
 
-export function DeliveryBar({ items, seats, room, changed }: Props) {
+function feedback(d: DeliveryRecord, interaction?: InteractionRecord) {
+  const status = deliveryStatus(d, interaction);
+  if (!d.codexBranch) return status;
+  return {
+    label: '可写分支 · ' + status.label,
+    title: '已在原项目的可写对话分支继续，原会话保留。' + (status.title || ''),
+  };
+}
+
+export function DeliveryBar({ items, seats, room, interactions, changed }: Props) {
   const [selected, select] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const panel = useId();
@@ -43,6 +61,7 @@ export function DeliveryBar({ items, seats, room, changed }: Props) {
     d.targetDisplayName ?? seats.get(d.targetMemberId)?.displayName ?? '原成员';
   const actionable = (d: DeliveryRecord) => d.review === 'waiting' || d.review === 'check';
   const current = items.find((d) => d.id === selected && actionable(d));
+  const prompt = (d: DeliveryRecord) => interactions?.find((i) => i.deliveryId === d.id);
   const retryable = (d: DeliveryRecord) =>
     room?.mode === 'live' &&
     room.status === 'active' &&
@@ -76,7 +95,8 @@ export function DeliveryBar({ items, seats, room, changed }: Props) {
       }}
     >
       {items.map((d) => {
-        const status = feedback(d);
+        const question = prompt(d);
+        const status = feedback(d, question);
         const text = '@' + name(d) + ' · ' + status.label;
         const cls = 'del-chip ' + (d.review === 'adopted' || d.review === 'closed' ? d.review : d.state);
         if (!actionable(d))
@@ -89,11 +109,15 @@ export function DeliveryBar({ items, seats, room, changed }: Props) {
         return (
           <button
             type="button"
-            className={cls}
+            className={question ? cls + ' awaiting-input' : cls}
             key={d.id}
             aria-expanded={open}
             aria-controls={open ? panel : undefined}
-            title={retryable(d) ? '通知已发给 Antigravity，尚未收到回复。' : status.title || '查看处理选项'}
+            title={
+              retryable(d) && !question
+                ? '通知已发给 Antigravity，尚未收到回复。'
+                : status.title || '查看处理选项'
+            }
             onClick={() => select(open ? '' : d.id)}
           >
             <span>{text}</span>
@@ -107,7 +131,11 @@ export function DeliveryBar({ items, seats, room, changed }: Props) {
           id={panel}
           item={current}
           name={name(current)}
-          retryable={retryable(current)}
+          interaction={prompt(current)}
+          retryable={retryable(current) && !prompt(current)}
+          recheck={
+            room?.mode === 'live' && room.status === 'active' && !seats.get(current.targetMemberId)?.paused
+          }
           changed={changed}
           close={() => select('')}
         />
@@ -120,6 +148,8 @@ function DeliveryPanel({
   id,
   item,
   name,
+  interaction,
+  recheck,
   retryable,
   changed,
   close,
@@ -127,6 +157,8 @@ function DeliveryPanel({
   id: string;
   item: DeliveryRecord;
   name: string;
+  interaction?: InteractionRecord;
+  recheck: boolean;
   retryable: boolean;
   changed: () => void;
   close: () => void;
@@ -134,6 +166,7 @@ function DeliveryPanel({
   const area = useRef<HTMLDivElement>(null);
   const [error, report] = useState('');
   const [busy, lock] = useState(false);
+  const [check, setCheck] = useState('');
   useEffect(() => {
     area.current?.scrollIntoView({ block: 'nearest' });
   }, []);
@@ -143,7 +176,24 @@ function DeliveryPanel({
     ? '原会话还没读取消息。只有在通知遗漏时才需要再次通知。'
     : candidate
       ? '以下文字尚未发布。收录后会以房主身份发给原消息的可见成员，不会再次派单。'
-      : feedback(item).title || (waiting ? '正在等待原会话回复。' : '请先核对原会话，避免重复发送。');
+      : feedback(item, interaction).title ||
+        (waiting ? '正在等待原会话回复。' : '请先核对原会话，避免重复发送。');
+
+  async function checkReply() {
+    if (busy) return;
+    lock(true);
+    report('');
+    setCheck('');
+    try {
+      const result = await api.recheckReply(item.id);
+      setCheck(result.detail);
+      changed();
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      lock(false);
+    }
+  }
 
   async function act(action: 'close' | 'adopt' | 'retry') {
     if (busy) return;
@@ -161,6 +211,7 @@ function DeliveryPanel({
     if (!window.confirm(prompt)) return;
     lock(true);
     report('');
+    setCheck('');
     try {
       if (action === 'retry') await api.retryNotice(item.id, item.attemptCount);
       else await api.reviewDelivery(item, action);
@@ -177,11 +228,17 @@ function DeliveryPanel({
     <div className="delivery-panel" role="region" aria-label={name + ' 的消息状态'} ref={area} id={id}>
       <p>{detail}</p>
       {candidate && <pre>{candidate}</pre>}
+      {check && <p role="status">{check}</p>}
       {error && <p role="alert">{error}</p>}
       <div>
         <button type="button" disabled={busy} onClick={() => act('close')}>
           {waiting ? '结束等待' : '标记已核对'}
         </button>
+        {recheck && (
+          <button type="button" disabled={busy} title="核对原会话回复，不重发任务" onClick={checkReply}>
+            重新检查回复
+          </button>
+        )}
         {retryable && (
           <button type="button" disabled={busy} aria-label={'再次通知 ' + name} onClick={() => act('retry')}>
             再次通知

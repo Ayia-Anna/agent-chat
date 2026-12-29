@@ -169,7 +169,7 @@ export class CodexAdapter implements AgentAdapter {
       )
       .map((t) => ({
         model: t.model,
-        effort: t.reasoningEffort,
+        effort: t.reasoningEffort ?? undefined,
         nativeSessionId: t.id,
         nativeTitle: (t.name || t.title || t.preview || 'Codex ' + t.id.slice(-4)).slice(0, 100),
         projectPath: t.cwd || '',
@@ -209,7 +209,12 @@ export class CodexAdapter implements AgentAdapter {
     supplements: string[] = [],
   ): Promise<ReconcileResult> {
     const bin = await locateCodexBinary(customBinaryPath);
-    if (!bin || requestId !== 'agent-chat-' + id) return { state: 'unknown_submit' };
+    if (
+      !bin ||
+      !requestId ||
+      (requestId !== 'agent-chat-' + id && !requestId.startsWith('agent-chat-' + id + ':answer:'))
+    )
+      return { state: 'unknown_submit' };
     try {
       return await this.readers.read(bin, (client) =>
         recoverCodex(client, binding.nativeSessionId, requestId, nativeOutput, supplements),

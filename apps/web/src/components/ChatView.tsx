@@ -5,6 +5,7 @@ import { MemberPanel, type Anchor } from './MemberPanel';
 import { People, ModelSettings } from './Rails';
 import { Projects } from './Projects';
 import { useRoomTimeline } from './useRoomTimeline';
+import { useRoomInteractions } from './useRoomInteractions';
 import { ChatComposer } from './ChatComposer';
 import { MessageActions } from './MessageActions';
 import { MessageTimeline } from './MessageTimeline';
@@ -28,6 +29,7 @@ interface ChatViewProps {
   workspaceMode: 'demo' | 'live';
   onOpenCreateRoom: (project: string) => void;
   refreshSignal: number;
+  interactionSignal: number;
   deskSignal: number;
   onMutated: () => void;
 }
@@ -39,6 +41,11 @@ export function ChatView(props: ChatViewProps) {
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
   const projectName = activeRoom?.projectName ?? '默认项目';
   const timeline = useRoomTimeline(activeRoomId, refreshSignal, activeRoom);
+  const interactions = useRoomInteractions(
+    props.workspaceMode === 'live' ? activeRoomId : '',
+    props.interactionSignal,
+    refreshSignal,
+  );
   useEffect(() => {
     if (!props.mentionTarget || props.mentionTarget.roomId !== activeRoomId) return;
     timeline.go({ aroundId: props.mentionTarget.messageId });
@@ -135,6 +142,7 @@ export function ChatView(props: ChatViewProps) {
             <>
               <MessageTimeline
                 timeline={timeline}
+                interactions={interactions}
                 quote={quote}
                 setActionMsg={setActionMsg}
                 openMember={openMember}

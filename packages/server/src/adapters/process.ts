@@ -27,6 +27,7 @@ export function openDiscovery(
   args: string[],
   options: ProcessContext & {
     observe?: (msg: Json) => void;
+    request?: (msg: Json) => Promise<Json | undefined>;
     frameLimit?: number;
     permission?: (params: Json) => Promise<string | undefined>;
     env?: NodeJS.ProcessEnv;
@@ -84,6 +85,20 @@ export function openDiscovery(
                   },
                 }),
               );
+            continue;
+          }
+          if (options.request) {
+            void options.request(msg).then(
+              (result) =>
+                send({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  ...(result === undefined
+                    ? { error: { code: -32601, message: 'Unsupported' } }
+                    : { result }),
+                }),
+              () => send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Request failed' } }),
+            );
             continue;
           }
           send({

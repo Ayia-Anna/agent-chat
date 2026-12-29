@@ -27,7 +27,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
 // Append-only migrations. Versions 1–4 also had unnumbered changes; v5
 // consolidates those variants once before new databases take the fast path.
-const migrations = [migrateToV1, migrateToV2, migrateFiles, migrateWorktrees, migrateToV5];
+const migrations = [migrateToV1, migrateToV2, migrateFiles, migrateWorktrees, migrateToV5, migrateToV6];
 
 function schemaVersion(db: DatabaseSync): number {
   const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
@@ -53,6 +53,38 @@ export function initSchema(db: DatabaseSync): void {
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+function migrateToV6(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS codex_branches(
+    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+    source_binding_id TEXT NOT NULL
+  )`);
+  // Client ids for in-turn answers only. Never store the answer text here.
+  db.exec(`CREATE TABLE IF NOT EXISTS codex_answer_inputs(
+    delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+    input_id TEXT NOT NULL,
+    PRIMARY KEY(delivery_id,input_id)
+  )`);
+  // A worker may outlive the HTTP service. Keep the question and its single
+  // reply together until the owning adapter has consumed the reply.
+  db.exec(`CREATE TABLE IF NOT EXISTS interactions(
+    id TEXT PRIMARY KEY,
+    delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+    native_key TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    answer_json TEXT,
+    owner_pid INTEGER,
+    owner_key TEXT,
+    alerted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(delivery_id,native_key)
+  );
+  CREATE TRIGGER IF NOT EXISTS clear_finished_interactions AFTER UPDATE OF state ON deliveries
+  WHEN NEW.state NOT IN ('submitting','running','accepted','queued_not_woken','unknown_submit')
+  BEGIN
+    DELETE FROM interactions WHERE delivery_id=NEW.id;
+  END;`);
 }
 
 function migrateToV2(db: DatabaseSync) {

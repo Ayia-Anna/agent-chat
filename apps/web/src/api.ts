@@ -5,6 +5,8 @@ import type {
   BindingRecord,
   ConnectorStatusRecord,
   DeliveryRecord,
+  InteractionAnswer,
+  InteractionRecord,
   DiscussionMode,
   MessageRecord,
   PairingRecord,
@@ -197,6 +199,25 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ attemptCount, confirmed: true }) },
       false,
     ),
+  recheckReply: (id: string) =>
+    apiFetch<{ ok: true; detail: string }>(`/v1/deliveries/${encodeURIComponent(id)}/recheck`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  roomInteractions: (roomId: string, signal: AbortSignal) =>
+    apiFetch<{ interactions: InteractionRecord[] }>(`/v1/rooms/${encodeURIComponent(roomId)}/interactions`, {
+      signal,
+    }),
+  answerInteraction: (id: string, answer: InteractionAnswer) =>
+    apiFetch<{ ok: true }>(`/v1/interactions/${encodeURIComponent(id)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify(answer),
+    }),
+  openInteraction: (id: string) =>
+    apiFetch<{ ok: true }>(`/v1/interactions/${encodeURIComponent(id)}/open`, {
+      method: 'POST',
+      body: '{}',
+    }),
   getRoomMessages: (roomId: string, query = '', signal?: AbortSignal) =>
     apiFetch<{
       room: RoomRecord;

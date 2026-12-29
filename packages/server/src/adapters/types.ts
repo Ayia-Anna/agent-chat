@@ -3,6 +3,8 @@ import type {
   CapabilityDeclaration,
   ConnectorStatusRecord,
   DeliveryState,
+  InteractionRequest,
+  InteractionAnswer,
   ProductId,
 } from '@agent-chat/shared';
 
@@ -29,6 +31,9 @@ export interface Supplement {
   settle: (result: 'merged' | 'defer' | 'unknown') => void;
 }
 export interface SubmitDeliveryInput {
+  adoptCodexBranch?: (threadId: string, title: string) => boolean;
+  interaction?: (request: InteractionRequest, signal: AbortSignal) => Promise<InteractionAnswer | undefined>;
+  externalInteraction?: (waiting: 'approval' | 'question' | null) => void;
   steer?: boolean;
   takeSupplement?: () => Supplement | undefined;
   antigravityProject?: import('./antigravity-projects.ts').AntigravityProject;
@@ -46,6 +51,9 @@ export interface SubmitDeliveryInput {
   authorDisplayName: string;
   recipientDisplayName: string;
   isDemo: boolean;
+  recordCodexInput?: (turnId: string, inputId: string) => boolean;
+  continueCodex?: (turnId: string, requestId: string) => boolean;
+  canPrepare?: () => boolean;
   canSubmit?: () => boolean;
   isRunning?: () => boolean;
   onRunning?: (turnId?: string) => void;
@@ -89,6 +97,7 @@ export interface AgentAdapter {
     nativeOutput?: boolean,
     customBinaryPath?: string | null,
     supplements?: string[],
+    store?: import('../store.ts').RoomStore,
   ): Promise<ReconcileResult>;
   cancel(
     binding: BindingRecord,

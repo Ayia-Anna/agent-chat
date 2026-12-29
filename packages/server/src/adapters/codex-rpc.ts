@@ -2,8 +2,11 @@ import { fileURLToPath } from 'node:url';
 import { isSameWorkspacePath, normalizeWorkspacePath } from '@agent-chat/shared';
 import { codexOutputs, type NativeItem } from '../outputs.ts';
 import { openDiscovery } from './process.ts';
+import { CodexQuestions } from './codex-questions.ts';
 import { checkCodexProject, codexAccountKey } from './codex-projects.ts';
 import { folderSetKey } from '../project-folders.ts';
+import { linkCodexSidebar } from './codex-sidebar.ts';
+import { desktopHasProjectWrite } from './codex-desktop.ts';
 import type { SubmitDeliveryInput, SubmitDeliveryResult, ReconcileResult } from './types.ts';
 
 type Json = Record<string, unknown>;
@@ -21,16 +24,22 @@ export type CodexThread = {
   preview?: string;
   cwd?: string;
   model?: string;
-  reasoningEffort?: string;
+  reasoningEffort?: string | null;
   originator?: string;
-  status?: { type: string };
+  status?: { type: string; activeFlags?: string[] };
   parentThreadId?: string;
+  forkedFromId?: string | null;
   ephemeral?: boolean;
 };
 
 class RpcError extends Error {}
 
-export function codexClient(binary: string, keepReadOnly = false, deliveryId?: string) {
+export function codexClient(
+  binary: string,
+  keepReadOnly = false,
+  deliveryId?: string,
+  questions?: CodexQuestions,
+) {
   // A full turn can echo 8 MiB of submitted images encoded as Base64.
   let completed: { threadId: string; turnId?: string } | undefined;
   let wake: (() => void) | undefined;
@@ -48,7 +57,9 @@ export function codexClient(binary: string, keepReadOnly = false, deliveryId?: s
     product: 'codex',
     deliveryId,
     frameLimit: 16 * 1024 * 1024,
+    request: questions && ((msg) => questions.handle(msg)),
     observe: (msg) => {
+      questions?.observe(msg);
       if (msg.method === 'account/updated') accountChanged = true;
       if (msg.method !== 'turn/completed') return;
       const params = msg.params as { threadId: string; turn?: { id: string } };
@@ -76,7 +87,9 @@ export function codexClient(binary: string, keepReadOnly = false, deliveryId?: s
   let nextId = 0;
   async function call<T>(method: string, params: Json): Promise<T> {
     const id = ++nextId;
-    const response = pipe.wait(id, 15000);
+    // Account verification can wait for the native client's network refresh.
+    // Give it time before submission, without retrying a mutating method.
+    const response = pipe.wait(id, method === 'account/read' ? 45000 : 15000);
     pipe.send({ jsonrpc: '2.0', id, method, params });
     const msg = await response;
     if (msg?.error) throw new RpcError(String((msg.error as Json).message));
@@ -86,7 +99,10 @@ export function codexClient(binary: string, keepReadOnly = false, deliveryId?: s
   return {
     call,
     waitForTurn,
-    close: pipe.close,
+    close: (graceMs = 0) => {
+      questions?.close();
+      return pipe.close(graceMs);
+    },
     usable: () => !accountChanged && pipe.usable(),
     async initialize() {
       await call('initialize', {
@@ -310,9 +326,12 @@ export class CodexRun {
   }
 
   async submit(binary: string, input: SubmitDeliveryInput): Promise<SubmitDeliveryResult> {
-    const threadId = (this.threadId = input.binding.nativeSessionId);
-    const clientUserMessageId = 'agent-chat-' + input.deliveryId;
-    const client = (this.client = codexClient(binary, !input.nativeOutput, input.deliveryId));
+    let threadId = (this.threadId = input.binding.nativeSessionId);
+    let clientUserMessageId = 'agent-chat-' + input.deliveryId;
+    const questions =
+      input.interaction &&
+      new CodexQuestions(threadId, () => (this.stopped ? undefined : this.ownedTurn), input.interaction);
+    const client = (this.client = codexClient(binary, !input.nativeOutput, input.deliveryId, questions));
     const call = client.call;
     // A desktop-owned turn can be observed, but must never become our interrupt target.
     let observedTurn: string | undefined;
@@ -362,6 +381,8 @@ export class CodexRun {
               ? {}
               : { sandbox: 'read-only', approvalPolicy: 'never' }),
         });
+        if (writable && resumed.sandbox?.type !== 'workspaceWrite')
+          return { state: 'failed', errorText: 'Codex 未授予项目写入权限，未发送。请检查原生沙箱设置。' };
         if (
           resumed.thread.id !== threadId ||
           resumed.thread.status?.type !== 'idle' ||
@@ -383,7 +404,80 @@ export class CodexRun {
         if (!(e instanceof RpcError && /already has an active writer/i.test(e.message))) throw e;
         desktop = true;
       }
-      if (this.stopped || input.canSubmit?.() === false) return { state: 'cancelled' };
+      // A desktop queue item cannot set a sandbox. A writable project needs
+      // its own verified writer if the source thread already has one.
+      let model = input.model;
+      let effort = input.effort;
+      const modelMismatch =
+        (input.model && input.model !== thread.model) ||
+        (input.effort && input.effort !== thread.reasoningEffort);
+      if (desktop && writable && receipt && (modelMismatch || !desktopHasProjectWrite(threadId, receipt))) {
+        if (this.stopped) return { state: 'cancelled' };
+        if (input.canPrepare?.() === false) return { state: 'queued_not_woken', deferred: true };
+        if (!input.adoptCodexBranch)
+          return { state: 'failed', errorText: '无法接续原项目的可写会话，未发送' };
+        phase = '创建项目可写分支';
+        model ||= thread.model;
+        effort ||= thread.reasoningEffort ?? undefined;
+        const branch = await call<{
+          model: string;
+          reasoningEffort?: string;
+          thread: CodexThread;
+          runtimeWorkspaceRoots: string[];
+          sandbox: { type: string };
+        }>('thread/fork', {
+          threadId,
+          cwd: writable[0],
+          runtimeWorkspaceRoots: writable,
+          excludeTurns: true,
+          ephemeral: false,
+          sandbox: 'workspace-write',
+          approvalPolicy: 'never',
+          model,
+          config: effort ? { model_reasoning_effort: effort } : undefined,
+          deferGoalContinuation: true,
+        });
+        const target = branch.thread;
+        if (
+          (model && branch.model !== model) ||
+          (effort && branch.reasoningEffort !== effort) ||
+          !target?.id ||
+          target.id === threadId ||
+          target.forkedFromId !== threadId ||
+          target.ephemeral ||
+          target.parentThreadId ||
+          target.projectId !== receipt.projectId ||
+          !target.cwd ||
+          folderSetKey([target.cwd]) !== folderSetKey([writable[0]]) ||
+          !Array.isArray(branch.runtimeWorkspaceRoots) ||
+          folderSetKey(branch.runtimeWorkspaceRoots) !== folderSetKey(writable) ||
+          branch.sandbox?.type !== 'workspaceWrite' ||
+          target.status?.type !== 'idle' ||
+          (await codexAccountKey(client)) !== receipt.accountKey ||
+          !(await checkCodexProject(client, receipt))
+        )
+          return { state: 'failed', errorText: '未能核实 Codex 分支的项目、来源或写入权限，未发送' };
+        const title = input.recipientDisplayName.slice(0, 80) + ' · 项目写入';
+        await call('thread/name/set', { threadId: target.id, name: title });
+        const latest = (await turnPage(client, threadId, 1, 'notLoaded')).data;
+        if (
+          (await call<{ data: unknown[] }>('thread/queue/list', { threadId, limit: 1 })).data.length ||
+          latest[0]?.id !== last[0]?.id ||
+          (latest[0] && stillOpen(latest[0]))
+        )
+          return { state: 'failed', errorText: '创建分支时原会话有新消息，未发送' };
+        if (this.stopped || !input.adoptCodexBranch(target.id, title)) return { state: 'cancelled' };
+        threadId = this.threadId = target.id;
+        // Legacy sidebar metadata is best-effort. The authoritative project was verified above.
+        try {
+          linkCodexSidebar(receipt, threadId, writable[0].split(/[\\/]/).pop() || title);
+        } catch {
+          /* A locked desktop index must not drop a verified new binding. */
+        }
+        questions?.setThread(threadId);
+        desktop = false;
+      }
+      if (this.stopped) return { state: 'cancelled' };
       const text = input.envelopeText;
       const images = (input.files ?? []).map((f) => ({ type: 'image', url: f.uri }));
       const params = {
@@ -391,29 +485,11 @@ export class CodexRun {
         clientUserMessageId,
         input: [{ type: 'text', text, text_elements: [] }, ...images],
       };
-      if (
-        desktop &&
-        ((input.model && input.model !== thread.model) ||
-          (input.effort && input.effort !== thread.reasoningEffort))
-      ) {
-        return {
-          state: 'failed',
-          errorText: '桌面正持有该对话，无法覆盖模型。请选择跟随原会话或先在 Codex 中切换。',
-        };
-      }
-      phase = '提交';
-      this.started = true;
-      if (desktop) {
-        const { queuedSubmission: q } = await call<{
-          queuedSubmission: { id: string; clientUserMessageId: string };
-        }>('thread/queue/add', params);
-        if (!q.id || q.clientUserMessageId !== clientUserMessageId) throw Error('Missing queue receipt');
-        this.queuedId = q.id;
-      } else {
-        const r = await call<{ turn: Turn }>('turn/start', {
-          ...params,
-          model: input.model,
-          effort: input.effort,
+      const start = (payload: typeof params) =>
+        call<{ turn: Turn }>('turn/start', {
+          ...payload,
+          model,
+          effort,
           ...(writable
             ? {
                 approvalPolicy: 'never',
@@ -429,6 +505,24 @@ export class CodexRun {
               ? {}
               : { approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
         });
+
+      if (desktop && modelMismatch) {
+        return {
+          state: 'failed',
+          errorText: '桌面正持有该对话，无法覆盖模型。请选择跟随原会话或先在 Codex 中切换。',
+        };
+      }
+      if (input.canSubmit?.() === false) return { state: 'queued_not_woken', deferred: true };
+      phase = '提交';
+      this.started = true;
+      if (desktop) {
+        const { queuedSubmission: q } = await call<{
+          queuedSubmission: { id: string; clientUserMessageId: string };
+        }>('thread/queue/add', params);
+        if (!q.id || q.clientUserMessageId !== clientUserMessageId) throw Error('Missing queue receipt');
+        this.queuedId = q.id;
+      } else {
+        const r = await start(params);
         if (!r.turn.id) throw Error('Missing turn receipt');
         this.ownedTurn = r.turn.id;
       }
@@ -440,6 +534,8 @@ export class CodexRun {
       phase = '回读';
       const supplements: string[] = [];
       let canSteer = true;
+      let nextFlagRead = 0;
+      let external: 'approval' | 'question' | undefined;
       const deadline = Date.now() + (this.readTimeoutMs ?? (this.ownedTurn ? Infinity : 90000));
       do {
         await client.waitForTurn(threadId, this.ownedTurn);
@@ -468,6 +564,92 @@ export class CodexRun {
           !!input.nativeOutput,
           supplements,
         );
+        if (
+          this.ownedTurn &&
+          questions &&
+          result.nativeTurnId === this.ownedTurn &&
+          ['candidate', 'running', 'ambiguous'].includes(result.state)
+        ) {
+          const oldTurn = this.ownedTurn;
+          if (result.state === 'ambiguous') {
+            const last = (await turnPage(client, threadId, 1, 'full')).data[0];
+            if (last?.id === oldTurn) for (const item of last.items) questions.capture(oldTurn, item as Json);
+          }
+          const answer = await questions.askAsync(oldTurn);
+          if (answer && !this.stopped && input.isRunning?.() !== false) {
+            const tail = async () => {
+              const recent = (await turnPage(client, threadId, 1, 'full')).data[0];
+              if (
+                recent?.id !== oldTurn ||
+                matchCodexTurn([recent], clientUserMessageId, oldTurn, supplements).nativeTurnId !==
+                  oldTurn ||
+                (await call<{ data: unknown[] }>('thread/queue/list', { threadId, limit: 1 })).data.length
+              )
+                return;
+              return recent;
+            };
+            let recent = await tail();
+            if (!recent) {
+              return {
+                state: 'ambiguous',
+                nativeTurnId: oldTurn,
+                errorText: '原会话有新输入，未发送答案，请核对原会话',
+              };
+            }
+            const inputText = [{ type: 'text', text: answer, text_elements: [] }];
+            if (stillOpen(recent)) {
+              const id = input.deliveryId + ':input:' + crypto.randomUUID();
+              if (this.stopped || input.recordCodexInput?.(oldTurn, id) === false)
+                return {
+                  state: 'ambiguous',
+                  nativeTurnId: oldTurn,
+                  errorText: '当前任务已暂停或结束，未发送答案',
+                };
+              try {
+                await call('turn/steer', {
+                  threadId,
+                  expectedTurnId: oldTurn,
+                  clientUserMessageId: 'agent-chat-' + id,
+                  input: inputText,
+                });
+                supplements.push(id);
+                continue;
+              } catch (error) {
+                // The turn can finish while the owner clicks. Continue only on
+                // an explicit rejection and an unchanged completed turn. A
+                // transport failure may mean the answer already went through.
+                if (!(error instanceof RpcError)) throw error;
+                recent = await tail();
+                if (recent?.status !== 'completed')
+                  return {
+                    state: 'ambiguous',
+                    nativeTurnId: oldTurn,
+                    errorText: '原会话未接受答案，请核对当前轮次',
+                  };
+              }
+            }
+            // Only the answer goes to a follow-up turn. Journal its unique
+            // client id before sending so a restart can reconcile that turn.
+            const nextId = 'agent-chat-' + input.deliveryId + ':answer:' + oldTurn;
+            if (recent.status !== 'completed' || this.stopped || !input.continueCodex?.(oldTurn, nextId))
+              return {
+                state: 'ambiguous',
+                nativeTurnId: oldTurn,
+                errorText: '原轮次已结束，未发送答案，请核对原会话',
+              };
+            clientUserMessageId = nextId;
+            this.ownedTurn = undefined;
+            const next = await start({ threadId, clientUserMessageId, input: inputText });
+            if (!next.turn.id) throw Error('Missing continuation turn');
+            this.ownedTurn = next.turn.id;
+            input.onRunning?.(this.ownedTurn);
+            if (this.stopped) {
+              await this.cancel();
+              return { state: 'cancelled' };
+            }
+            continue;
+          }
+        }
         if (observedTurn && result.nativeTurnId && observedTurn !== result.nativeTurnId)
           return {
             state: 'ambiguous',
@@ -478,6 +660,21 @@ export class CodexRun {
         if (desktop && result.nativeTurnId && !observedTurn) {
           observedTurn = result.nativeTurnId;
           input.onRunning?.(observedTurn);
+        }
+        if (desktop && result.nativeTurnId && input.externalInteraction && Date.now() >= nextFlagRead) {
+          nextFlagRead = Date.now() + 3000;
+          const snapshot = await call<{ thread: CodexThread }>('thread/read', { threadId }).catch(() => null);
+          const status = snapshot?.thread?.id === threadId ? snapshot.thread.status : undefined;
+          const flags = status?.type === 'active' ? status.activeFlags : undefined;
+          if (Array.isArray(flags)) {
+            const waiting = flags.includes('waitingOnApproval')
+              ? 'approval'
+              : flags.includes('waitingOnUserInput')
+                ? 'question'
+                : undefined;
+            if (waiting !== external) input.externalInteraction(waiting ?? null);
+            external = waiting;
+          }
         }
         // The queue timeout is only for unconfirmed pickup. A slow network or
         // a long task does not expire an exact, still-open desktop turn.

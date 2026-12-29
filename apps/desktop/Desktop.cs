@@ -194,6 +194,12 @@ class Desktop:Form {
         int count=alerts["mentions"];
         string title=count>1?"Agent Chat · 有 "+count+" 条消息 @ 你":"Agent Chat · 有人 @ 你";
         string body=NoticeName((string)item["sender"])+" 在「"+NoticeName((string)item["room"])+"」中提到了你";
+        if(item.ContainsKey("interactionKind")){
+            string kind=item["interactionKind"];
+            string action=kind=="approval"?"等待你授权":kind=="question"?"等待你回答":"需要在原应用处理";
+            title=alerts["total"]>1?"Agent Chat · 有 "+alerts["total"]+" 项等待处理":"Agent Chat · "+action;
+            body=NoticeName((string)item["sender"])+" 在「"+NoticeName((string)item["room"])+"」中"+action;
+        }
         mentionTarget=json.Serialize(new{type="chat:mention",roomId=(string)item["roomId"],messageId=(string)item["messageId"]});
         tray.ShowBalloonTip(5000,title,body+"\n点击查看第 "+item["seq"]+" 条消息",ToolTipIcon.Info);
     }

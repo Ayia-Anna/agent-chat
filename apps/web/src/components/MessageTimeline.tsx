@@ -1,37 +1,68 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { type MessageRecord } from '@agent-chat/shared';
 import { DeliveryBar } from './DeliveryBar';
+import { Icon } from './Icon';
 import { Avatar } from './MemberPanel';
 import { Media } from './Media';
 import { PRODUCT_LABELS } from './chatLabels';
 import { type Timeline } from './useRoomTimeline';
+import type { useRoomInteractions } from './useRoomInteractions';
+import { InteractionCard, interactionLabel } from './InteractionCard';
 import { Markdown } from './DeferredMarkdown';
 export function MessageTimeline({
   timeline,
+  interactions,
   quote,
   setActionMsg,
   openMember,
   onMutated,
 }: {
   timeline: Timeline;
+  interactions: ReturnType<typeof useRoomInteractions>;
   quote: (msg: MessageRecord) => void;
   setActionMsg: (msg: MessageRecord) => void;
   openMember: (id: string, x: number, y: number) => void;
   onMutated: () => void;
 }) {
-  const {
-    messages,
-    members,
-    room,
-    listRef,
-    unreadBelow,
-    setUnreadBelow,
-    go,
-    msgRefs,
-    latest,
-    failure,
-  } = timeline;
+  const { messages, members, room, listRef, unreadBelow, setUnreadBelow, go, msgRefs, latest, failure } =
+    timeline;
   const seats = useMemo(() => new Map(members.map((m) => [m.memberId, m])), [members]);
+  const pending = useMemo(() => {
+    const byMessage = new Map<string, typeof interactions.items>();
+    for (const item of interactions.items) {
+      const items = byMessage.get(item.messageId) ?? [];
+      items.push(item);
+      byMessage.set(item.messageId, items);
+    }
+    return byMessage;
+  }, [interactions.items]);
+  // Keep a shortcut for off-screen prompts, including ones on older pages.
+  const [inView, setInView] = useState(() => new Set<string>());
+  useLayoutEffect(() => {
+    if (!pending.size || !listRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setInView((previous) => {
+          const next = new Set(previous);
+          for (const entry of entries) {
+            const id = (entry.target as HTMLElement).dataset.interaction!;
+            if (entry.isIntersecting) next.add(id);
+            else next.delete(id);
+          }
+          return next;
+        });
+      },
+      { root: listRef.current },
+    );
+    const mounted = new Set<string>();
+    listRef.current.querySelectorAll<HTMLElement>('[data-interaction]').forEach((el) => {
+      mounted.add(el.dataset.interaction!);
+      observer.observe(el);
+    });
+    setInView((current) => new Set([...current].filter((id) => mounted.has(id))));
+    return () => observer.disconnect();
+  }, [pending, messages, listRef]);
+  const shortcuts = interactions.items.filter((i) => !inView.has(i.id));
   return (
     <>
       {failure && (
@@ -39,6 +70,38 @@ export function MessageTimeline({
           {failure}
           <button onClick={() => go({})}>重新加载</button>
         </div>
+      )}
+      {interactions.error && (
+        <div className="error-banner" role="alert">
+          {interactions.error}
+          <button type="button" onClick={() => interactions.refresh()}>
+            重新加载待处理请求
+          </button>
+        </div>
+      )}
+      {shortcuts.length > 0 && (
+        <nav className="interaction-links" aria-label="本群待处理请求">
+          {shortcuts.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                const card = msgRefs.current[item.messageId]?.querySelector<HTMLElement>(
+                  '[data-interaction="' + CSS.escape(item.id) + '"]',
+                );
+                if (!card) go({ aroundId: item.messageId });
+                else {
+                  card.focus({ preventScroll: true });
+                  card.scrollIntoView({ block: 'center' });
+                }
+              }}
+            >
+              <span>#{item.seq}</span>
+              {item.memberName} · {interactionLabel(item)}
+              <Icon name="down" size={13} />
+            </button>
+          ))}
+        </nav>
       )}
       <div
         className="msg-list"
@@ -135,8 +198,22 @@ export function MessageTimeline({
               ))}
 
               {!!msg.deliveries?.length && (
-                <DeliveryBar items={msg.deliveries} seats={seats} room={room} changed={onMutated}/>
+                <DeliveryBar
+                  items={msg.deliveries}
+                  seats={seats}
+                  room={room}
+                  changed={onMutated}
+                  interactions={pending.get(msg.id)}
+                />
               )}
+              {pending.get(msg.id)?.map((item) => (
+                <InteractionCard
+                  key={item.id}
+                  item={item}
+                  refresh={interactions.refresh}
+                  showMember={(msg.deliveries?.length ?? 0) !== 1}
+                />
+              ))}
             </div>
           </div>
         ))}

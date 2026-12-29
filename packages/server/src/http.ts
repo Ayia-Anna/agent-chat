@@ -3,6 +3,7 @@ import { bridgeRoute } from './routes/bridge.ts';
 import { connectorsRoute } from './routes/connectors.ts';
 import { workspaceRoute } from './routes/workspace.ts';
 import { messagesRoute } from './routes/messages.ts';
+import { interactionsRoute } from './routes/interactions.ts';
 import { eventsRoute } from './routes/events.ts';
 import { worktreesRoute } from './routes/worktrees.ts';
 import { systemRoute } from './routes/system.ts';
@@ -18,7 +19,15 @@ import type { AdapterRegistry } from './adapters/registry.ts';
 import type { AgentChatMcpHandler } from './mcp.ts';
 
 // Only bridge endpoints use their own credentials. All other routes run after bearer authentication.
-const routes = [connectorsRoute, workspaceRoute, messagesRoute, eventsRoute, worktreesRoute, systemRoute];
+const routes = [
+  connectorsRoute,
+  workspaceRoute,
+  messagesRoute,
+  interactionsRoute,
+  eventsRoute,
+  worktreesRoute,
+  systemRoute,
+];
 
 export interface HttpServerOptions {
   host?: string;
@@ -161,6 +170,9 @@ export function createHttpServer(
         scheduler,
         adapters,
         mcp,
+        collectReply: (id) => {
+          if (opts.credentialDir) mcp.collectReplies(opts.credentialDir, boundPort, id);
+        },
         access,
         updates,
         desktopManaged: !!desktopKey,

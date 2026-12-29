@@ -10,6 +10,7 @@ export async function messagesRoute({
   method,
   store,
   scheduler,
+  collectReply,
 }: RequestContext): Promise<void | false> {
   const copyMatch = /^\/v1\/rooms\/([^/]+)\/copy$/.exec(pathname);
   if (copyMatch && method === 'GET') {
@@ -156,6 +157,13 @@ export async function messagesRoute({
       return true;
     });
     sendJson(res, claimed ? 200 : 409, { claimed });
+    return;
+  }
+
+  const recheck = /^\/v1\/deliveries\/(del_[0-9a-f]{12})\/recheck$/.exec(pathname);
+  if (recheck && method === 'POST') {
+    const detail = await scheduler.recheckReply(recheck[1], collectReply);
+    sendJson(res, 200, { ok: true, detail });
     return;
   }
 

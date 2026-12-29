@@ -1,5 +1,6 @@
 import { type DeliveryRecord, type DeliveryState, type ProductId } from '@agent-chat/shared';
 export const deliverySelect = `SELECT d.*, v.outcome AS review_outcome,
+    EXISTS(SELECT 1 FROM codex_branches WHERE delivery_id=d.id) AS codex_branch,
     EXISTS(SELECT 1 FROM reply_challenges c WHERE c.delivery_id=d.id) AS recipient_read,
     m.display_name AS target_display_name, m.product AS target_product, b.session_tail AS target_session_tail
   FROM deliveries d
@@ -29,6 +30,7 @@ function reviewState(r: Record<string, unknown>): DeliveryRecord['review'] {
 export function mapDelivery(r: Record<string, unknown>): DeliveryRecord {
   return {
     id: String(r.id),
+    codexBranch: Boolean(r.codex_branch) || undefined,
     messageId: String(r.message_id),
     roomId: String(r.room_id),
     roundId: String(r.round_id),

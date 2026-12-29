@@ -193,6 +193,10 @@ with tempfile.TemporaryDirectory() as folder:
               ""roomId"":""room1"",""messageId"":""msg1"",""seq"":28,""sender"":""氖基米"",""room"":""对齐需求""}}"));
             if(d.soundCount!=2||!d.balloon.Contains("氖基米")||!d.balloon.Contains("对齐需求")||
                !d.balloon.Contains("28")||!d.mentionTarget.Contains("msg1"))throw new Exception("mention alert");
+            d.MessageAlert(json.DeserializeObject(@"{""total"":1,""mentions"":0,""latest"":{
+              ""roomId"":""room2"",""messageId"":""msg2"",""seq"":29,""sender"":""测试成员"",""room"":""待回答"",""interactionKind"":""question""}}"));
+            if(d.soundCount!=3||!d.balloon.Contains("等待你回答")||!d.balloon.Contains("29")||
+               !d.mentionTarget.Contains("msg2"))throw new Exception("question alert");
             d.Notice("tray");
             if(d.mentionTarget!=null)throw new Exception("stale mention");
             Console.WriteLine("Desktop sound, mention balloon and navigation target OK");

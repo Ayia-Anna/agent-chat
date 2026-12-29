@@ -101,9 +101,10 @@ export function useRoomTimeline(activeRoomId: string, refreshSignal: number, sna
           forceScrollBottomRef.current = false;
           requestAnimationFrame(() => {
             if (controller.signal.aborted || !el) return;
-            if (request?.has('aroundId'))
-              msgRefs.current[request.get('aroundId')!]?.scrollIntoView({ block: 'center' });
-            else if (request || res.messages.length)
+            if (request?.has('aroundId')) {
+              const target = msgRefs.current[request.get('aroundId')!];
+              (target?.querySelector('[data-interaction]') ?? target)?.scrollIntoView({ block: 'center' });
+            } else if (request || res.messages.length)
               el.scrollTop = request?.has('afterSeq') ? 0 : el.scrollHeight;
           });
         } else if (res.messages.length) setUnreadBelow((n) => n + res.messages.length);

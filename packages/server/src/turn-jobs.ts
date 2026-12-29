@@ -1,4 +1,6 @@
 import { executionPolicy } from './adapters/execution.ts';
+import { bindCodexBranch } from './store/codex-branch.ts';
+import { closeInteraction, ensureInteraction, requestInteraction } from './interactions.ts';
 import { toolPath } from './attachments.ts';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +34,9 @@ export function startTurn(store: RoomStore, input: SubmitDeliveryInput) {
 }
 
 export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
-  const { binding, deliveryId: id, roomId } = input;
-  function active(state: string) {
+  const { deliveryId: id, roomId } = input;
+  let binding = input.binding;
+  function active(state: string, allowPaused = false) {
     const d = store.getDelivery(id);
     if (!d || d.state !== state || d.bindingId !== binding.id || d.roomId !== roomId) return false;
     const seat = store.getMember(d.targetMemberId);
@@ -41,10 +44,11 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
     return (
       !!seat &&
       !seat.leftAt &&
-      !seat.paused &&
+      (allowPaused || !seat.paused) &&
       current?.status === 'active' &&
       current.bindingEpoch === d.bindingEpoch &&
-      store.getRoom(roomId)?.status === 'active' &&
+      (store.getRoom(roomId)?.status === 'active' ||
+        (allowPaused && store.getRoom(roomId)?.status === 'paused')) &&
       (!input.nativeOutput || seat.allowNativeOutput === true) &&
       store.getConnectorConfig(binding.product, binding.isDemo)?.enabled !== false &&
       !!store.db
@@ -69,6 +73,59 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
     ORDER BY d.rowid LIMIT 1`);
   const findNext = () => next.get(id, new Date().toISOString(), input.nativeOutput ? 1 : 0);
   return {
+    recordCodexInput: (turnId: string, inputId: string) =>
+      store.transaction(() => {
+        if (
+          binding.product !== 'codex' ||
+          !active('running') ||
+          store.getDelivery(id)?.nativeTurnId !== turnId
+        )
+          return false;
+        store.db
+          .prepare('INSERT INTO codex_answer_inputs(delivery_id,input_id) VALUES (?,?)')
+          .run(id, inputId);
+        return true;
+      }),
+    continueCodex: (turnId: string, requestId: string) =>
+      store.transaction(() => {
+        if (
+          binding.product !== 'codex' ||
+          !active('running') ||
+          store.getDelivery(id)?.nativeTurnId !== turnId
+        )
+          return false;
+        store.updateDeliveryState(id, { state: 'running', nativeRequestId: requestId, nativeTurnId: null });
+        return true;
+      }),
+    canPrepare: () => active('submitting'),
+    adoptCodexBranch: (threadId: string, title: string) => {
+      const nextBinding = store.transaction(() =>
+        active('submitting', true) ? bindCodexBranch(store, input, threadId, title) : undefined,
+      );
+      if (!nextBinding) return false;
+      binding = nextBinding;
+      return true;
+    },
+    interaction: (request: import('@agent-chat/shared').InteractionRequest, signal: AbortSignal) =>
+      requestInteraction(store, id, request, signal),
+    externalInteraction: (waiting: 'approval' | 'question' | null) => {
+      for (const type of ['approval', 'question'] as const) {
+        const key = 'desktop-' + type;
+        if (type !== waiting) closeInteraction(store, id, key);
+        else if (active('running')) {
+          ensureInteraction(store, id, key, {
+            kind: 'external',
+            canSkip: false,
+            questions: [
+              {
+                id: type,
+                question: type === 'approval' ? '请前往原会话处理授权请求。' : '请前往原会话回答问题。',
+              },
+            ],
+          });
+        }
+      }
+    },
     takeSupplement: (): import('./adapters/types.ts').Supplement | undefined => {
       if (!findNext()) return;
       return store.transaction(() => {
@@ -119,7 +176,7 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
     canSubmit: () =>
       store.transaction(() => {
         if (!active('submitting')) return false;
-        if (!policy.preflightPrefix || !policy.requestPrefix || input.nativeOutput) return true;
+        if (!policy.preflightPrefix || !policy.requestPrefix) return true;
         return (
           store.db
             .prepare(

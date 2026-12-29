@@ -20,8 +20,13 @@ export class TurnSupervisor {
     this.adapters = adapters;
     this.localRun = localRun;
   }
-  private complete(id: string, text: string, files?: import('./attachments.ts').Upload[]) {
-    return this.store.publishDeliveryReply(id, text, [], files);
+  private complete(
+    id: string,
+    text: string,
+    files?: import('./attachments.ts').Upload[],
+    historyOnly = false,
+  ) {
+    return this.store.publishDeliveryReply(id, text, [], files, undefined, undefined, historyOnly);
   }
 
   // Keep the mailbox until stopRoom has observed the worker's acknowledgement.
@@ -52,7 +57,7 @@ export class TurnSupervisor {
     return !!this.store.db.prepare('SELECT 1 FROM turn_jobs WHERE delivery_id=?').get(id);
   }
 
-  finishDelivery(id: string, res: SubmitDeliveryResult) {
+  finishDelivery(id: string, res: SubmitDeliveryResult, historyOnly = false) {
     this.store.transaction(() => {
       const d = this.store.getDelivery(id);
       if (!d) return;
@@ -80,7 +85,7 @@ export class TurnSupervisor {
         refundRejected: b ? executionPolicy(b).refundBeforeStart : false,
       });
       if (res.state === 'candidate' && (res.immediateReplyText || res.uploads?.length))
-        this.complete(id, res.immediateReplyText || '[附件]', res.uploads);
+        this.complete(id, res.immediateReplyText || '[附件]', res.uploads, historyOnly);
     });
   }
 
@@ -90,7 +95,12 @@ export class TurnSupervisor {
     const db = this.store.db;
     // Detached workers commit to SQLite without reaching the UI event stream.
     // Relay each accepted supplement once, including after a service restart.
-    const merged = db.prepare(`SELECT delivery_id FROM delivery_supplements WHERE merged=1`).all();
+    const merged = db
+      .prepare(
+        `SELECT delivery_id FROM delivery_supplements
+      WHERE merged=1 AND (? IS NULL OR parent_id=?)`,
+      )
+      .all(only ?? null, only ?? null);
     for (const row of merged)
       this.store.transaction(() => {
         const d = this.store.getDelivery(String(row.delivery_id));
@@ -152,7 +162,16 @@ export class TurnSupervisor {
             const result = decodeTurn(String(row.response));
             if (d.state === 'unknown_submit' && result.state === 'candidate')
               this.store.updateDeliveryState(id, { state: 'running', errorText: null });
-            this.finishDelivery(id, result);
+            this.finishDelivery(id, result, !!only && d.review === 'check');
+          } else if (
+            d.state === 'submitting' &&
+            b &&
+            executionPolicy(b).preflightPrefix &&
+            d.nativeRequestId === 'preflight-' + id &&
+            !d.nativeTurnId &&
+            d.attemptCount === 1
+          ) {
+            this.finishDelivery(id, { state: 'queued_not_woken', deferred: true });
           } else if (d.state === 'submitting' || d.state === 'running')
             this.store.updateDeliveryState(id, {
               state: 'unknown_submit',
@@ -188,6 +207,116 @@ export class TurnSupervisor {
     return jobs.length > 0;
   }
 
+  private readNativeReply(d: NonNullable<ReturnType<RoomStore['getDelivery']>>) {
+    const binding = this.store.getBinding(d.bindingId)!;
+    return this.adapters.get(binding.product, false).reconcile(
+      binding,
+      d.id,
+      d.nativeRequestId,
+      this.store.nativeTarget(d.messageId, d.targetMemberId),
+      this.store.getConnectorConfig(binding.product)?.customBinaryPath,
+      this.store.db
+        .prepare(
+          `SELECT delivery_id FROM delivery_supplements WHERE parent_id=?
+          UNION ALL SELECT input_id FROM codex_answer_inputs WHERE delivery_id=?`,
+        )
+        .all(d.id, d.id)
+        .map((s) => String(s.delivery_id)),
+      this.store,
+    );
+  }
+
+  // Manual checks are scoped to one receipt. Never wake a queue or replay a prompt here.
+  async recheckReply(id: string, collect?: (id: string) => void): Promise<string> {
+    const store = this.store;
+    const eligible = () => {
+      const d = store.getDelivery(id);
+      if (!d) throw new RangeError('找不到原投递');
+      const b = store.getBinding(d.bindingId);
+      const room = store.getRoom(d.roomId);
+      const seat = store.getMember(d.targetMemberId);
+      if (
+        !b ||
+        b.isDemo ||
+        b.bindingEpoch !== d.bindingEpoch ||
+        b.status !== 'active' ||
+        room?.mode !== 'live' ||
+        room.status !== 'active' ||
+        !seat ||
+        seat.leftAt ||
+        seat.paused ||
+        store.getConnectorConfig(b.product)?.enabled === false
+      )
+        throw new RangeError('请确认群聊、成员和连接器仍在使用中');
+      return d;
+    };
+    const original = eligible();
+    const published = '回复已收录到群聊。';
+    if (original.state === 'published') return published;
+    if (!['waiting', 'check'].includes(original.review ?? '')) return '这条投递已经处理。';
+    if (!original.attemptCount) return '消息还在本地排队，未发到原会话。';
+    const policy = executionPolicy(store.getBinding(original.bindingId)!);
+    if (policy.execution === 'sidecar') collect?.(id);
+    if (this.hasJob(id)) this.collectTurns(id);
+    const d = eligible();
+    if (d.state === 'published') return published;
+    if (d.candidateText) return '已有候选回复，请在此处核对后收录。';
+    if (policy.execution === 'sidecar')
+      return d.recipientRead ? '已读取，尚未收到原会话的群聊回复。' : '还未收到原会话的读取记录。';
+    if (policy.reconcile === 'none')
+      return this.hasJob(id) ? '执行进程仍在工作，尚未回传完整回复。' : '没有暂存回复，请查看原会话。';
+    if (
+      !['accepted', 'queued_not_woken', 'running', 'unknown_submit', 'ambiguous'].includes(d.state) ||
+      (d.nativeRequestId !== policy.requestPrefix + id &&
+        !(
+          policy.reconcile === 'turn' && d.nativeRequestId?.startsWith(policy.requestPrefix + id + ':answer:')
+        ))
+    )
+      return '缺少可核对的原请求记录，请查看原会话。';
+    if (
+      policy.reconcile === 'turn' &&
+      (this.hasJob(id) || this.localRun(store.getBinding(d.bindingId)!.nativeSessionKey))
+    )
+      return '原会话仍在执行，尚未回传完整回复。';
+    const result = await this.readNativeReply(d);
+    if (this.detached) return '服务已停止。';
+    if (
+      result.state !== 'candidate' ||
+      (!result.replyText && !result.uploads?.length) ||
+      result.mergedInto ||
+      (d.nativeTurnId && d.nativeTurnId !== result.nativeTurnId) ||
+      (policy.reconcile === 'turn' && !result.nativeTurnId)
+    )
+      return '还没有能唯一匹配的完整回复，未重发任务。';
+    return store.transaction(() => {
+      const current = eligible();
+      if (current.state === 'published') return published;
+      if (
+        current.state !== d.state ||
+        current.review !== d.review ||
+        current.candidateText ||
+        current.nativeTurnId !== d.nativeTurnId ||
+        current.nativeRequestId !== d.nativeRequestId ||
+        current.bindingId !== d.bindingId ||
+        current.updatedAt !== d.updatedAt
+      )
+        return '投递状态已变化，请查看最新消息。';
+      if (!d.nativeTurnId && result.nativeTurnId)
+        store.updateDeliveryState(id, { state: d.state, nativeTurnId: result.nativeTurnId });
+      const saved = this.complete(
+        id,
+        result.replyText || '[附件]',
+        result.uploads,
+        original.review === 'check',
+      );
+      return saved.ok
+        ? saved.message
+          ? published
+          : '原会话选择不发言。'
+        : (saved.error ?? '请核对原会话。');
+    });
+  }
+
   async reconcile() {
     const rows = this.store.db
       .prepare(
@@ -198,7 +327,8 @@ export class TurnSupervisor {
       AND r.status='active' AND r.mode='live' AND m.left_at IS NULL AND m.paused=0
       AND d.state IN ('accepted','queued_not_woken','running','unknown_submit','ambiguous')
       AND EXISTS(SELECT 1 FROM json_each(?) policy
-        WHERE policy.value->>'product'=b.product AND d.native_request_id=(policy.value->>'prefix')||d.id
+        WHERE policy.value->>'product'=b.product AND (d.native_request_id=(policy.value->>'prefix')||d.id
+        OR (policy.value->>'mode'='turn' AND d.native_request_id GLOB (policy.value->>'prefix')||d.id||':answer:?*'))
           AND ((policy.value->>'mode'='inbox' AND (d.state IN ('accepted','queued_not_woken','running','unknown_submit')
             OR (d.state='ambiguous' AND d.reason_code='pending_tool_review' AND EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id))))
           OR (policy.value->>'mode'='turn'
@@ -224,18 +354,7 @@ export class TurnSupervisor {
         if (policy.reconcile === 'turn' && this.localRun(binding.nativeSessionKey)) return;
         const historical = d.state === 'ambiguous' && d.reasonCode === 'legacy_final_review';
         if (historical) this.checkedLegacyFinals.add(d.id);
-        const nativeOutput = this.store.nativeTarget(d.messageId, d.targetMemberId);
-        const result = await this.adapters.get(binding.product, false).reconcile(
-          binding,
-          d.id,
-          d.nativeRequestId,
-          nativeOutput,
-          this.store.getConnectorConfig(binding.product)?.customBinaryPath,
-          this.store.db
-            .prepare('SELECT delivery_id FROM delivery_supplements WHERE parent_id=?')
-            .all(d.id)
-            .map((s) => String(s.delivery_id)),
-        );
+        const result = await this.readNativeReply(d);
         if (historical) {
           if (
             this.detached ||
@@ -351,8 +470,7 @@ export class TurnSupervisor {
           `SELECT d.id FROM deliveries d JOIN bindings b ON b.id=d.binding_id
         WHERE b.product IN (SELECT value FROM json_each(?)) AND d.state='submitting'
           AND NOT EXISTS(SELECT 1 FROM turn_jobs WHERE delivery_id=d.id)
-          AND d.attempt_count=1 AND d.native_request_id='preflight-'||d.id AND d.native_turn_id IS NULL
-          AND NOT EXISTS(SELECT 1 FROM native_targets n WHERE n.message_id=d.message_id AND n.member_id=d.target_member_id)`,
+          AND d.attempt_count=1 AND d.native_request_id='preflight-'||d.id AND d.native_turn_id IS NULL`,
         )
         .all(productsFor((p) => !!p.preflightPrefix));
       for (const d of probes) {

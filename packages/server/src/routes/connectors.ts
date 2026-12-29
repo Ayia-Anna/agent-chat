@@ -11,12 +11,17 @@ export async function connectorsRoute({
   store,
   adapters,
   mcp,
+  streams,
   access,
 }: RequestContext): Promise<void | false> {
   // MCP Streamable HTTP endpoint (2026-07-28 stateless JSON-RPC)
   if (pathname === '/v1/mcp' && method === 'POST') {
     const body = await readJsonBody(req);
-    const resp = mcp.handleJsonRpc(body);
+    streams.add(res);
+    const resp = await mcp
+      .handleHttpRpc(body, () => res.destroyed || res.writableEnded)
+      .finally(() => streams.delete(res));
+    if (res.destroyed || res.writableEnded) return;
     if (!resp) {
       res.writeHead(202);
       res.end();
@@ -92,7 +97,7 @@ export async function connectorsRoute({
     }
     const projectPath = body.projectPath ? String(body.projectPath) : undefined;
     const adapter = adapters.get(product, false);
-    const found = await measure(store,'discovery',product,()=>adapter.discover(projectPath));
+    const found = await measure(store, 'discovery', product, () => adapter.discover(projectPath));
     const bindings = store.transaction(() =>
       found.map((s) => {
         if (product === 'antigravity' && !s.projectPath) {

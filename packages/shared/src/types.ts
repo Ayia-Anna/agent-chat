@@ -177,6 +177,38 @@ export interface MessageRecord {
   deliveries?: DeliveryRecord[];
 }
 
+export interface InteractionQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  options?: { label: string; description?: string }[];
+  multiple?: boolean;
+  allowText?: boolean;
+  secret?: boolean;
+}
+
+export interface InteractionRequest {
+  kind: 'question' | 'approval' | 'external';
+  questions: InteractionQuestion[];
+  canSkip: boolean;
+}
+
+export type InteractionAnswer =
+  { skip: true; answers?: never } | { skip?: false; answers: Record<string, string[]> };
+
+export interface InteractionRecord extends InteractionRequest {
+  id: string;
+  roomId: string;
+  messageId: string;
+  deliveryId: string;
+  memberId: string;
+  memberName: string;
+  nativeSessionId: string;
+  product: ProductId;
+  createdAt: string;
+  seq: number;
+}
+
 export type DeliveryReason =
   | 'passed'
   | 'owner_closed'
@@ -201,6 +233,7 @@ export type DeliveryReason =
   | 'stale_binding';
 
 export interface DeliveryRecord {
+  codexBranch?: boolean;
   reasonCode?: DeliveryReason | null;
   id: string;
   messageId: string;
