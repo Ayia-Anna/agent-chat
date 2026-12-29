@@ -36,6 +36,7 @@ const migrations = [
   migrateToV6,
   migrateToV7,
   migrateToV8,
+  migrateToV9,
 ];
 
 function schemaVersion(db: DatabaseSync): number {
@@ -62,6 +63,12 @@ export function initSchema(db: DatabaseSync): void {
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+function migrateToV9(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_codex_forks(
+ delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+ thread_id TEXT NOT NULL,PRIMARY KEY(delivery_id,thread_id))`);
 }
 
 function migrateToV8(db: DatabaseSync) {

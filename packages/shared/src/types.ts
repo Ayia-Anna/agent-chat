@@ -253,6 +253,9 @@ export type DeliveryReason =
   | 'stale_binding';
 
 export interface DeliveryRecord {
+  pendingForks?: string;
+  blockedBy?: string;
+  blockedByRoomId?: string;
   codexBranch?: boolean;
   reasonCode?: DeliveryReason | null;
   id: string;
@@ -317,6 +320,7 @@ export interface PairingRecord {
 }
 
 export interface ConnectorStatusRecord {
+  checks?: { messaging: string; projects: string; questions: string; reference: string };
   product: ProductId;
   name: string;
   enabled: boolean;

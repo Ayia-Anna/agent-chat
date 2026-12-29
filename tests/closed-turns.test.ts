@@ -220,8 +220,27 @@ test('Antigravity requires the exact sidecar turn, idle conversation and finishe
     GetTrajectoryTurns: { turns: [{ firstStep }] },
     GetCascadeTrajectorySteps: { steps: [step] },
   };
-  const address = await host(t, (req, res) => {
-    res.end(JSON.stringify(methods[req.url!.split('/').pop()!]));
+  let extra = false;
+  const address = await host(t, async (req, res) => {
+    const method = req.url!.split('/').pop()!;
+    if (extra && method === 'GetTrajectoryTurns') {
+      let body = '';
+      for await (const part of req) body += part;
+      if (JSON.parse(body).stepIndices[0] === 2) {
+        res.end(
+          JSON.stringify({
+            turns: [
+              {
+                startStepIndex: 2,
+                firstStep: { metadata: metadata(2), userInput: { userResponse: 'next' } },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+    }
+    res.end(JSON.stringify(methods[method]));
   });
   const adapters = new AdapterRegistry({ address, csrf: 'test' });
   const poll = () => pollClosedTurns(f.store, adapters);
@@ -240,6 +259,11 @@ test('Antigravity requires the exact sidecar turn, idle conversation and finishe
   await poll();
   assert.ok(held(f.store));
   step.metadata.sourceTrajectoryStepInfo.trajectoryId = 'traj';
+  extra = true;
+  Object.assign(methods.GetConversationMetadata as object, { numSteps: 3 });
+  methods.GetCascadeTrajectorySteps = {
+    steps: [step, { metadata: metadata(2), userInput: { userResponse: 'next' } }],
+  };
   await poll();
   assert.equal(held(f.store), false);
   assert.equal(f.store.getLatestSeq(f.roomId), 1);

@@ -1,3 +1,4 @@
+import { setProjectSerialization } from '../packages/server/src/project-serialization.ts';
 import { roomFiles, toolContent } from '../packages/server/src/mcp-files.ts';
 import { decodeFiles } from '../packages/server/src/attachments.ts';
 import { estimateTokens } from '@agent-chat/shared';
@@ -2243,9 +2244,16 @@ test('earlier seats precede later questions and relays, with fresh scoped histor
   const { ask, reply, order, sent, store, roomId } = serialFixture(t);
   await ask('ab', '第一轮');
   const later = await ask('b', '未来指令');
+  const blocker = () =>
+    store
+      .deliveryMap(roomId, [store.getDelivery(later)!.messageId])
+      .values()
+      .next().value?.[0].blockedBy;
+  assert.match(blocker() ?? '', /#1 @a/);
   assert.equal(order(), 'a');
   await reply('@c 请复核前一轮');
   assert.equal(order(), 'ab');
+  assert.match(blocker() ?? '', /#1 @b/);
   assert.doesNotMatch(sent[1].envelope, /未来指令/);
   assert.match(sent[1].envelope, /请复核前一轮/);
   await reply('第一轮结论');
@@ -2325,4 +2333,29 @@ test('last speaking slot goes to the first mention and later seats explain the s
   assert.equal(store.getRoom(roomId)?.budgetRemaining, 0);
   await reply('完成');
   assert.equal(order(), 'ac');
+});
+
+test('queue explanation identifies a different room sharing the project and follows review state', async (t) => {
+  const { store, scheduler, roomId, ask, cwd, bindings } = serialFixture(t);
+  store.createProject('live', 'Shared', [cwd]);
+  store.editRoom(roomId, 'live', { projectName: 'Shared' });
+  const other = store.createRoom({ name: 'Next', projectName: 'Shared', mode: 'live' }).id;
+  store.addMembersBatch(other, [{ bindingId: bindings[3].id }]);
+  const target = store.listMembers(other, false).find((m) => m.bindingId)!;
+  setProjectSerialization(store, roomId, true);
+  const first = await ask('a');
+  const result = scheduler.sendMessage({
+    roomId: other,
+    mode: 'mention',
+    text: 'test',
+    responderMemberIds: [target.memberId],
+  });
+  assert.ok(result.ok, result.error);
+  await scheduler.drain();
+  const id = result.deliveries![0].messageId;
+  const read = () => store.deliveryMap(other, [id]).get(id)![0];
+  assert.equal(read().blockedByRoomId, roomId);
+  assert.match(read().blockedBy ?? '', /「Test」 #1 @a 完成/);
+  store.updateDeliveryState(first, { state: 'unknown_submit' });
+  assert.match(read().blockedBy ?? '', /同步或核对/);
 });

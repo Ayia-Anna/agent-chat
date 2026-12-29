@@ -5,6 +5,7 @@ import {
   type ProductId,
   type SpeakerReservation,
 } from '@agent-chat/shared';
+import { queueReasons } from '../repos/session-queue.ts';
 import { attachments } from '../attachments.ts';
 import { deliverySelect, mapDelivery } from './delivery-row.ts';
 // ==================== Messages & Deliveries ====================
@@ -17,11 +18,18 @@ export function deliveryMap(this: RoomStore, roomId: string, ids: string[]) {
     )
     .all(roomId, JSON.stringify(ids)) as Array<Record<string, unknown>>;
 
+  const queued = delRows
+    .filter((d) => d.state === 'queued_not_woken' && d.attempt_count === 0)
+    .map((d) => String(d.id));
+  const reasons = queued.length ? queueReasons(this, roomId, queued) : undefined;
   const deliveriesByMsg = new Map<string, DeliveryRecord[]>();
   for (const d of delRows) {
     const msgId = String(d.message_id);
     const list = deliveriesByMsg.get(msgId) ?? [];
-    list.push(mapDelivery(d));
+    const delivery = mapDelivery(d);
+    const reason = reasons?.get(delivery.id);
+    if (reason) Object.assign(delivery, reason);
+    list.push(delivery);
     deliveriesByMsg.set(msgId, list);
   }
 

@@ -104,10 +104,19 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
         return true;
       }),
     canPrepare: () => active('submitting'),
+    recordCodexFork: (threadId: string) => {
+      if (binding.product === 'codex')
+        store.db.prepare('INSERT OR IGNORE INTO pending_codex_forks VALUES (?,?)').run(id, threadId);
+    },
     adoptCodexBranch: (threadId: string, title: string) => {
-      const nextBinding = store.transaction(() =>
-        active('submitting', true) ? bindCodexBranch(store, input, threadId, title) : undefined,
-      );
+      const nextBinding = store.transaction(() => {
+        const next = active('submitting', true) ? bindCodexBranch(store, input, threadId, title) : undefined;
+        if (next)
+          store.db
+            .prepare('DELETE FROM pending_codex_forks WHERE delivery_id=? AND thread_id=?')
+            .run(id, threadId);
+        return next;
+      });
       if (!nextBinding) return false;
       binding = nextBinding;
       return true;

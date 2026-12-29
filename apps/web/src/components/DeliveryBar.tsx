@@ -53,11 +53,14 @@ function deliveryStatus(d: DeliveryRecord, interaction?: InteractionRecord) {
             : '原会话连接已中断，未收到完整回复。请核对原会话，未重发。',
       };
   }
-  return deliveryFeedback(d.state, d.errorText, d.recipientRead, d.reasonCode);
+  const result = deliveryFeedback(d.state, d.errorText, d.recipientRead, d.reasonCode);
+  return d.blockedBy ? { ...result, title: d.blockedBy } : result;
 }
 
 function feedback(d: DeliveryRecord, interaction?: InteractionRecord) {
   const status = deliveryStatus(d, interaction);
+  if (d.pendingForks)
+    return { ...status, title: (status.title || '') + ' 尚未接管的 Codex 分支 ' + d.pendingForks };
   if (!d.codexBranch) return status;
   return {
     label: '可写分支 · ' + status.label,

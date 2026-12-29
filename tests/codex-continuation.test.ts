@@ -100,7 +100,7 @@ for await (const line of createInterface({input:process.stdin})){
 }
 process.exit();`;
 
-for (const mode of ['steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
+for (const mode of ['decline', 'steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
   const desktop = mode.startsWith('desktop');
   test('Codex handles async question via ' + mode, { timeout: 15000 }, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ac-branch-rpc-'));
@@ -126,7 +126,9 @@ for (const mode of ['steer', 'continue', 'race', 'desktop', 'desktop-open', 'des
       promptText: 'original job',
       isDemo: false,
       codexProject: desktop ? undefined : { projectId: 'project', roots: [process.cwd()], accountKey },
+      recordCodexFork: (id) => events.push('record ' + id),
       adoptCodexBranch: (id) => {
+        if (mode === 'decline') return false;
         events.push(id);
         return true;
       },
@@ -153,6 +155,11 @@ for (const mode of ['steer', 'continue', 'race', 'desktop', 'desktop-open', 'des
         return { answers: { [q.id]: ['Blue'] } };
       },
     });
+    if (mode === 'decline') {
+      assert.equal(result.state, 'cancelled');
+      assert.deepEqual(events, ['record branch']);
+      return;
+    }
     if (mode === 'desktop-change') {
       assert.equal(result.state, 'ambiguous');
       assert.deepEqual(events, ['commit', 'first', 'Color?']);
@@ -161,7 +168,7 @@ for (const mode of ['steer', 'continue', 'race', 'desktop', 'desktop-open', 'des
     assert.equal(result.state, 'candidate', result.errorText ?? '');
     assert.equal(result.immediateReplyText, 'Blue');
     assert.deepEqual(events, [
-      ...(desktop ? [] : ['branch']),
+      ...(desktop ? [] : ['record branch', 'branch']),
       'commit',
       'first',
       'Color?',

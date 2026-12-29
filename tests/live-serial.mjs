@@ -156,7 +156,12 @@ try {
     parallel = false;
     setProjectSerialization(store, group, true);
     send('A', once());
-    assert.equal(store.getDelivery(send('D', once(), 'queue', other)).attemptCount, 0);
+    const queued = store.getDelivery(send('D', once(), 'queue', other));
+    assert.equal(queued.attemptCount, 0);
+    const item = store.deliveryMap(other, [queued.messageId]).get(queued.messageId)[0];
+    assert.equal(item.blockedByRoomId, group);
+    assert.ok(item.blockedBy.includes(store.getRoom(group).name));
+    log('blocked', item.blockedBy);
     await until(done);
     setProjectSerialization(store, group, false);
   });

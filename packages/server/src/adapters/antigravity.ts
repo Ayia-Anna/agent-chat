@@ -1,3 +1,4 @@
+import { antigravityModelId, antigravityEffort } from './antigravity-models.ts';
 import {
   antigravityCall,
   antigravityProject,
@@ -137,7 +138,7 @@ export class AntigravityAdapter implements AgentAdapter {
         {
           title: input.title,
           projectId: receipt.projectId ?? undefined,
-          model: input.effort ? input.model + '-' + input.effort : input.model,
+          model: input.model ? antigravityModelId(input.model, input.effort) : undefined,
         },
       );
       if (
@@ -154,7 +155,7 @@ export class AntigravityAdapter implements AgentAdapter {
         onlineState: 'manual_collect',
         capabilities: ANTIGRAVITY_CAP,
         model: input.model ?? 'flash',
-        effort: input.effort,
+        effort: antigravityEffort(input.model ?? 'flash', input.effort),
         antigravityProject: receipt,
       };
       input.onCreated?.(conversation.id, session);
@@ -185,7 +186,8 @@ export class AntigravityAdapter implements AgentAdapter {
   async probe(customBinaryPath?: string | null) {
     if (customBinaryPath !== undefined) this.customBinaryPath = customBinaryPath;
     const bat = locateAgentApiBat(this.customBinaryPath);
-    const hasConvService = Boolean(await this.service());
+    const service = await this.service();
+    const hasConvService = !!service;
 
     if (!bat) {
       return {
@@ -207,7 +209,7 @@ export class AntigravityAdapter implements AgentAdapter {
       product: this.product,
       name: this.displayName,
       detectedStatus: hasSend ? ('found' as const) : ('needs_auth' as const),
-      version: 'App (agentapi)',
+      version: service?.version || 'App (agentapi)',
       binaryPath: bat,
       detail: hasConvService
         ? '已连接 Antigravity 会话服务。群聊收发需启用桥接插件。'

@@ -104,6 +104,7 @@ try {
             item.kind === 'question' && item.questions.length === 1 && !answered,
             'unexpected question',
           );
+          assert.equal((await api('rooms?mode=live')).rooms.find((r) => r.id === roomId).pendingQuestions, 1);
           const q = item.questions[0];
           const choices = q.options?.map((o) => o.label);
           log('form', !!q.multiple, choices?.length);

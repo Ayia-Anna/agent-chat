@@ -17,6 +17,7 @@ import type {
 
 export interface RoomWithMembers extends RoomRecord {
   members: RoomMemberRecord[];
+  pendingQuestions?: number;
   messageCount: number;
   pinned: boolean;
 }

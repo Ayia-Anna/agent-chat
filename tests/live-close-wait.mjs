@@ -66,6 +66,12 @@ function checkQueued(id, holder) {
   const queued = store.getDelivery(id);
   assert.equal(queued.state, 'queued_not_woken');
   assert.equal(queued.attemptCount, 0);
+  const block = store
+    .deliveryMap(queued.roomId, [queued.messageId])
+    .get(queued.messageId)
+    .find((d) => d.id === id);
+  assert.equal(block.blockedByRoomId, store.getDelivery(holder).roomId);
+  log('blocked', block.blockedBy);
   if (!oc) assert.ok(job.get(holder));
   assert.ok(!job.get(id));
   assert.ok(!submitted.has(id));

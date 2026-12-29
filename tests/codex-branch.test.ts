@@ -36,6 +36,33 @@ test('reuse a desktop queue only for the exact live thread, project and writable
   assert.equal(check(), true);
   assert.equal(desktopHasProjectWrite('other', project, home), false);
   assert.equal(desktopHasProjectWrite('thread', { ...project, projectId: 'other' }, home), false);
+  for (const kind of ['tmpdir', 'slash_tmp', 'root']) {
+    const entries = [
+      ...project.roots.map((path) => ({ access: 'write', path: { type: 'path', path } })),
+      { access: 'write', path: { type: 'special', value: { kind } } },
+    ];
+    db.prepare('UPDATE threads SET sandbox_policy=?').run(
+      JSON.stringify({ type: 'managed', file_system: { type: 'restricted', entries } }),
+    );
+    assert.equal(check(), kind !== 'root');
+  }
+  set(project.roots);
+  const newer = new DatabaseSync(join(home, 'state_10.sqlite'));
+  try {
+    assert.equal(check(), false);
+    newer.exec(
+      'CREATE TABLE threads(id TEXT PRIMARY KEY, project_id TEXT, archived INTEGER,cwd TEXT,sandbox_policy TEXT)',
+    );
+    for (const type of ['workspaceWrite', 'workspace-write', 'dangerFullAccess']) {
+      newer
+        .prepare("INSERT OR REPLACE INTO threads VALUES ('thread','project',0,?,?)")
+        .run(project.roots[0], JSON.stringify({ type, writableRoots: project.roots.slice(1) }));
+      assert.equal(check(), type !== 'dangerFullAccess');
+    }
+  } finally {
+    newer.close();
+    rmSync(join(home, 'state_10.sqlite'));
+  }
   db.exec('UPDATE threads SET archived=1');
   assert.equal(check(), false);
   db.exec("UPDATE threads SET archived=0, sandbox_policy='malformed'");
@@ -95,7 +122,10 @@ test('writable forks of a private conversation remain private across successive 
   const { db, store, scheduler, adapters, roomId, other, source, member, send } = await setup(t);
   db.prepare('INSERT INTO private_sessions VALUES (?,?)').run(source.nativeSessionKey, roomId);
   adapters.codex.submit = async (input) => {
+    input.recordCodexFork!(input.promptText);
+    assert.equal(store.getDelivery(input.deliveryId)?.pendingForks, input.promptText);
     assert.ok(input.adoptCodexBranch!(input.promptText, 'branch'));
+    assert.equal(store.getDelivery(input.deliveryId)?.pendingForks, undefined);
     assert.ok(input.canSubmit!());
     return { state: 'candidate', immediateReplyText: 'done' };
   };
@@ -114,12 +144,14 @@ test('revoking project writes while a fork is in flight leaves the original seat
   let adopted: boolean | undefined;
   adapters.codex.submit = async (input) => {
     store.updateMember(roomId, member().memberId, { allowNativeOutput: false });
+    input.recordCodexFork!('new-thread');
     adopted = input.adoptCodexBranch!('new-thread', 'branch');
     return { state: 'cancelled' };
   };
   const id = send('fork');
   await scheduler.drain();
   assert.equal(adopted, false);
+  assert.equal(store.getDelivery(id)?.pendingForks, 'new-thread');
   assert.equal(store.getDelivery(id)?.reasonCode, 'permission_revoked');
   assert.equal(member().bindingId, source.id);
   assert.equal(store.listBindings().length, 1);

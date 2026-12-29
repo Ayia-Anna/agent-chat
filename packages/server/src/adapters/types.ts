@@ -33,6 +33,7 @@ export interface Supplement {
 export interface SubmitDeliveryInput {
   canAskOwner?: boolean;
   canAskOwnerNow?: () => boolean;
+  recordCodexFork?: (threadId: string) => void;
   adoptCodexBranch?: (threadId: string, title: string) => boolean;
   interaction?: (request: InteractionRequest, signal: AbortSignal) => Promise<InteractionAnswer | undefined>;
   externalInteraction?: (waiting: 'approval' | 'question' | null) => void;

@@ -1,3 +1,4 @@
+import { antigravityModelId } from '../adapters/antigravity-models.ts';
 import { sessionBusySql } from '../repos/session-queue.ts';
 import type { RoomStore } from '../store.ts';
 import { type ProductId } from '@agent-chat/shared';
@@ -180,7 +181,9 @@ export function claimSidecar(this: RoomStore) {
     return {
       deliveryId,
       receipt,
-      model: row.model ? String(row.model) + (row.effort ? '-' + row.effort : '') : undefined,
+      model: row.model
+        ? antigravityModelId(String(row.model), row.effort ? String(row.effort) : undefined)
+        : undefined,
       bindingId: row.binding,
       conversationId: row.native_session_id,
       createdAt: row.created_at,

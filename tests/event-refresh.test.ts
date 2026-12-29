@@ -67,6 +67,10 @@ test('SSE isolates delivery updates to the active timeline and batches related i
   const event = (eventType: string, roomId: string | null) => ({ roomId, eventType });
   const delivery = event('delivery.updated', 'background');
   const active = event('delivery.updated', 'open');
+  assert.deepEqual(refreshViews(initialRefresh, [delivery], 'open', new Set(['background'])), {
+    ...initialRefresh,
+    timeline: 1,
+  });
   assert.deepEqual(parseChange('id: 1\nevent: delivery.updated\ndata: ' + JSON.stringify(active)), active);
   assert.equal(parseChange('data: {oops'), null);
   const refresh = (...events: (typeof active)[]) => refreshViews(initialRefresh, events, 'open');
@@ -91,8 +95,8 @@ test('SSE isolates delivery updates to the active timeline and batches related i
   assert.deepEqual(refresh(event('dispatch.updated', null)), { ...initialRefresh, desk: 1 });
   assert.equal(refresh(event('dispatch.updated', 'background')), initialRefresh);
   const question = event('interaction.updated', 'open');
-  assert.deepEqual(refresh(question, question), { ...initialRefresh, interactions: 1 });
-  assert.equal(refresh(event('interaction.updated', 'background')), initialRefresh);
+  assert.deepEqual(refresh(question, question), { ...initialRefresh, rooms: 1, interactions: 1 });
+  assert.deepEqual(refresh(event('interaction.updated', 'background')), { ...initialRefresh, rooms: 1 });
   const all = { rooms: 1, timeline: 1, desk: 1, approvals: 1, sessions: 1, interactions: 1 };
   assert.deepEqual(refresh(event('stream.reset', null)), all);
   assert.deepEqual(refreshViews(initialRefresh, null, 'open'), all);

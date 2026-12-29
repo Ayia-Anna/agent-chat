@@ -197,6 +197,16 @@ export function SettingsView({
                         )}
                       </strong>
                       <small>{c.detail}</small>
+                      {c.checks && (
+                        <div className="connector-checks">
+                          <small>基础收发 · {c.checks.messaging}</small>
+                          <small>项目创建 · {c.checks.projects}</small>
+                          <small className={c.checks.questions.startsWith('降级') ? 'degraded' : ''}>
+                            原生提问 · {c.checks.questions}
+                          </small>
+                          <small>历史收发验收版本 · {c.checks.reference}</small>
+                        </div>
+                      )}
                     </div>
                     <span className={`pill-tag ${badge.cls}`}>{badge.text}</span>
                     <button className="btn-outline" onClick={() => handleToggle(c.product, !c.enabled)}>
@@ -207,7 +217,7 @@ export function SettingsView({
               })}
 
               <p style={{ marginTop: 18, fontSize: 13, color: 'var(--dim)' }}>
-                所有探测仅检查可执行文件、版本与受支持能力，不读取聊天正文、历史数据库或账户凭据。
+                本机检测只检查程序、服务和适配条件，不会发起真实对话。历史验收版本仅供参考。
               </p>
             </>
           )}

@@ -25,7 +25,7 @@ function scopes({ roomId, eventType }: Change, active: string): Scope[] {
   const current = roomId === active;
   switch (eventType) {
     case 'interaction.updated':
-      return current ? ['interactions'] : [];
+      return current ? ['rooms', 'interactions'] : ['rooms'];
     case 'turn.started':
     case 'delivery.reviewed':
     case 'delivery.updated':
@@ -65,8 +65,31 @@ function scopes({ roomId, eventType }: Change, active: string): Scope[] {
 
 // A fresh connection, a local mutation or an undecodable event uses null.
 // Collapse a burst into one request per affected view.
-export function refreshViews(state: RefreshState, changes: Change[] | null, active: string): RefreshState {
+export function refreshViews(
+  state: RefreshState,
+  changes: Change[] | null,
+  active: string,
+  sources?: ReadonlySet<string>,
+): RefreshState {
   const dirty = new Set(changes ? changes.flatMap((change) => scopes(change, active)) : all);
+  if (
+    sources?.size &&
+    changes?.some(
+      (c) =>
+        c.roomId &&
+        sources.has(c.roomId) &&
+        [
+          'delivery.updated',
+          'delivery.reviewed',
+          'message.created',
+          'room.updated',
+          'member.updated',
+          'room.stopped',
+          'room.deleted',
+        ].includes(c.eventType),
+    )
+  )
+    dirty.add('timeline');
   if (!dirty.size) return state;
   const next = { ...state };
   for (const key of dirty) next[key]++;

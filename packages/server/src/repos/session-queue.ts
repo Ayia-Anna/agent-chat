@@ -12,7 +12,7 @@ export function sessionBusySql() {
 
 // Both dispatch and recovery use the original round position. A later seat in
 // a roundtable can be materialized *after* a newer message was already queued.
-function heads(store: RoomStore) {
+function heads(store: RoomStore, blockers?: Map<string, string>) {
   const db = store.db;
   const serialized = db.prepare('SELECT 1 FROM serialized_projects LIMIT 1').get();
   const groups = new Map<string, string>();
@@ -21,26 +21,26 @@ function heads(store: RoomStore) {
     if (!groups.has(room)) groups.set(room, projectSerialKey(store, room) ?? room);
     return groups.get(room)!;
   }
-  const rooms = new Set<string>();
-  const sessions = new Set<string>();
+  const rooms = new Map<string, string>();
+  const sessions = new Map<string, string>();
   // Closing a receipt does not end a running worker. Keep its slot until it
   // returns, including across an application restart.
   for (const row of db
     .prepare(
       `
-    SELECT d.room_id,b.native_session_key FROM deliveries d JOIN bindings b ON b.id=d.binding_id
+    SELECT d.id,d.room_id,b.native_session_key FROM deliveries d JOIN bindings b ON b.id=d.binding_id
     WHERE d.state IN ('submitting','running','accepted','unknown_submit')
        OR (d.state='queued_not_woken' AND d.attempt_count>0)
     UNION ALL
-    SELECT d.room_id,b.native_session_key FROM turn_jobs j JOIN deliveries d ON d.id=j.delivery_id
+    SELECT d.id,d.room_id,b.native_session_key FROM turn_jobs j JOIN deliveries d ON d.id=j.delivery_id
     JOIN bindings b ON b.id=d.binding_id WHERE j.response IS NULL AND d.state='cancelled'
     UNION ALL
-    SELECT d.room_id,b.native_session_key FROM closed_turns c JOIN deliveries d ON d.id=c.delivery_id
+    SELECT d.id,d.room_id,b.native_session_key FROM closed_turns c JOIN deliveries d ON d.id=c.delivery_id
     JOIN bindings b ON b.id=d.binding_id`,
     )
     .all()) {
-    rooms.add(group(String(row.room_id)));
-    sessions.add(String(row.native_session_key));
+    rooms.set(group(String(row.room_id)), String(row.id));
+    sessions.set(String(row.native_session_key), String(row.id));
   }
   const rows = db
     .prepare(
@@ -72,10 +72,14 @@ function heads(store: RoomStore) {
         ready.set(String(row.id), String(row.state));
       continue;
     }
-    if (rooms.has(room)) continue;
-    rooms.add(room);
-    if (sessions.has(key)) continue;
-    sessions.add(key);
+    const id = String(row.id);
+    const blocker = rooms.get(room) ?? sessions.get(key);
+    if (!rooms.has(room)) rooms.set(room, id);
+    if (blocker) {
+      blockers?.set(id, blocker);
+      continue;
+    }
+    sessions.set(key, id);
     ready.set(String(row.id), String(row.state));
   }
   return ready;
@@ -111,4 +115,33 @@ export function claimSessionWaiters(store: RoomStore) {
       .slice(0, 64)
       .map(([id]) => store.updateDeliveryState(id, { state: 'pending', errorText: null }));
   });
+}
+
+export function queueReasons(store: RoomStore, roomId: string, ids: string[]) {
+  const blockers = new Map<string, string>();
+  heads(store, blockers);
+  const labels = new Map<string, { blockedBy: string; blockedByRoomId: string }>();
+  const causes = ids.map((id) => blockers.get(id)).filter((id) => id !== undefined);
+  if (causes.length) {
+    for (const row of store.db
+      .prepare(
+        `SELECT d.id,d.room_id,r.name,m.seq,s.display_name,d.state
+    FROM deliveries d JOIN rooms r ON r.id=d.room_id JOIN messages m ON m.id=d.message_id
+    JOIN members s ON s.member_id=d.target_member_id WHERE d.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(causes))) {
+      const source = row.room_id === roomId ? '' : `「${row.name}」`;
+      const action =
+        row.state === 'cancelled'
+          ? '原会话结束或解除占用'
+          : row.state === 'unknown_submit'
+            ? '同步或核对'
+            : '完成';
+      labels.set(String(row.id), {
+        blockedByRoomId: String(row.room_id),
+        blockedBy: `等待${source} #${row.seq} @${row.display_name} ${action}`,
+      });
+    }
+  }
+  return new Map(ids.map((id) => [id, labels.get(blockers.get(id) ?? '')]));
 }

@@ -15,6 +15,7 @@ import { Budget, RoomDesk } from './RoomDesk';
 import { WorkspaceRail } from './WorkspaceRail';
 import { useChatDraft } from './useChatDraft';
 interface ChatViewProps {
+  queueSources: { current: Set<string> };
   requests: ApprovalRecord[];
   rooms: RoomWithMembers[];
   activeRoomId: string;
@@ -41,6 +42,19 @@ export function ChatView(props: ChatViewProps) {
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
   const projectName = activeRoom?.projectName ?? '默认项目';
   const timeline = useRoomTimeline(activeRoomId, refreshSignal, activeRoom);
+  const sources = props.queueSources;
+  useEffect(() => {
+    const next = new Set<string>();
+    for (const message of timeline.messages)
+      for (const delivery of message.deliveries ?? []) {
+        if (delivery.blockedByRoomId && delivery.blockedByRoomId !== activeRoomId)
+          next.add(delivery.blockedByRoomId);
+      }
+    sources.current = next;
+    return () => {
+      sources.current = new Set();
+    };
+  }, [sources, timeline.messages, activeRoomId]);
   const interactions = useRoomInteractions(
     props.workspaceMode === 'live' ? activeRoomId : '',
     props.interactionSignal,

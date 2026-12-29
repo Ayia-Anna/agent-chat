@@ -199,7 +199,7 @@ function belongs(step: Step, conversation: string, trajectoryId: string, index: 
 }
 
 // Local Antigravity 2.43.1 distinguishes conversationId (the cascade) and
-// trajectoryId (a revision). Anchor all visible prompts to the last turn's
+// trajectoryId (a revision). Anchor all visible prompts to the matching turn's
 // exact sidecar notice, not to a window title or the latest running command.
 async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map<string, Cursor>) {
   const signal = AbortSignal.timeout(4200);
@@ -218,26 +218,39 @@ async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map
   )
     return;
   const params = { cascadeId: conversationId, trajectoryVerbosity: verbosity };
-  const { turns } = await antigravityCall<{ turns?: { startStepIndex?: number; firstStep: Step }[] }>(
-    host,
-    'GetTrajectoryTurns',
-    { ...params, stepIndices: [numSteps - 1] },
-    signal,
-  );
-  if (turns?.length !== 1) return;
-  const { startStepIndex = 0, firstStep } = turns[0];
+  // A supplemental notice or a manual follow-up can own the tail.
+  // Each verified boundary excludes the newer turn from the step page.
+  let end = numSteps;
   const expected = `[Agent Chat] deliveryId=${ticket.id} bindingId=${ticket.binding} nativeSessionId=${conversationId}. Call room_read then room_reply with the returned challenge.`;
-  const execution = firstStep?.metadata?.executionId;
-  if (
-    !text(execution) ||
-    !Number.isSafeInteger(startStepIndex) ||
-    startStepIndex < 0 ||
-    startStepIndex >= numSteps - 1 ||
-    (firstStep.metadata?.createdAt && Date.parse(firstStep.metadata.createdAt) < Date.parse(ticket.claim)) ||
-    !belongs(firstStep, conversationId, trajectoryId, startStepIndex) ||
-    (firstStep.userInput?.userResponse ?? firstStep.systemMessage?.agentMessage?.content) !== expected
-  )
-    return;
+  let startStepIndex: number, execution: string;
+  while (true) {
+    const { turns } = await antigravityCall<{ turns?: { startStepIndex?: number; firstStep: Step }[] }>(
+      host,
+      'GetTrajectoryTurns',
+      { ...params, stepIndices: [end - 1] },
+      signal,
+    );
+    if (turns?.length !== 1) return;
+    const { firstStep } = turns[0];
+    startStepIndex = turns[0].startStepIndex ?? 0;
+    if (
+      !firstStep ||
+      !Number.isSafeInteger(startStepIndex) ||
+      startStepIndex < 0 ||
+      startStepIndex >= end ||
+      !belongs(firstStep, conversationId, trajectoryId, startStepIndex) ||
+      (firstStep.metadata?.createdAt && Date.parse(firstStep.metadata.createdAt) < Date.parse(ticket.claim))
+    )
+      return;
+    if ((firstStep.userInput?.userResponse ?? firstStep.systemMessage?.agentMessage?.content) === expected) {
+      const id = firstStep.metadata?.executionId;
+      if (!text(id) || startStepIndex + 1 >= end) return;
+      execution = id;
+      break;
+    }
+    if (!startStepIndex) return;
+    end = startStepIndex;
+  }
   // Read this turn once on startup, then only the uncompleted suffix. A
   // waiting question may be much older than the most recent background step.
   const previous = cursors?.get(ticket.id);
@@ -245,10 +258,10 @@ async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map
     previous?.trajectoryId === trajectoryId &&
     previous.execution === execution &&
     previous.offset > startStepIndex &&
-    previous.offset < numSteps
+    previous.offset < end
       ? previous.offset
       : startStepIndex + 1;
-  const { steps } = await antigravityCall<{ steps: Step[] }>(
+  const { steps: page } = await antigravityCall<{ steps: Step[] }>(
     host,
     'GetCascadeTrajectorySteps',
     { ...params, stepOffset, disableRehydration: true },
@@ -256,9 +269,10 @@ async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map
   );
   // A concurrent append invalidates the page. Keep outstanding requests
   // until another poll can identify their owner.
-  if (!Array.isArray(steps) || steps.length !== numSteps - stepOffset)
+  if (!Array.isArray(page) || page.length !== numSteps - stepOffset)
     throw Error('Antigravity 会话步骤已变化');
-  if (steps.some((s) => s.userInput)) return;
+  const steps = page.slice(0, end - stepOffset);
+  if (steps.some((s, i) => s.userInput || !belongs(s, conversationId, trajectoryId, stepOffset + i))) return;
   const firstOpen = steps.findIndex(
     (s) =>
       !['CORTEX_STEP_STATUS_DONE', 'CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_ERROR'].includes(
@@ -268,7 +282,7 @@ async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map
   cursors?.set(ticket.id, {
     trajectoryId,
     execution,
-    offset: firstOpen < 0 ? numSteps - 1 : stepOffset + firstOpen,
+    offset: firstOpen < 0 ? end - 1 : stepOffset + firstOpen,
   });
   return { steps, firstOpen, stepOffset, conversationId, trajectoryId, execution };
 }
@@ -277,16 +291,12 @@ async function readTurn(host: ConversationService, ticket: Ticket, cursors?: Map
 // its background steps finished. A closed turn never receives interactions.
 export async function antigravityNoticeFinished(host: ConversationService, ticket: Ticket) {
   const turn = await readTurn(host, ticket);
-  return (
-    !!turn &&
-    turn.firstOpen < 0 &&
-    turn.steps.every((s, i) => belongs(s, turn.conversationId, turn.trajectoryId, turn.stepOffset + i))
-  );
+  return !!turn && turn.firstOpen < 0;
 }
 
 async function inspect(host: ConversationService, ticket: Ticket, cursors: Map<string, Cursor>) {
   const turn = await readTurn(host, ticket, cursors);
-  if (!turn) return [];
+  if (!turn) return;
   const { steps, stepOffset, conversationId, trajectoryId, execution } = turn;
   return steps.flatMap((s, i) => {
     const stepIndex = stepOffset + i;
@@ -348,6 +358,7 @@ async function sync(
   cursors: Map<string, Cursor>,
 ) {
   const pending = await inspect(host, ticket, cursors);
+  if (!pending) return;
   if (!current(store, ticket)) return;
   const keys = pending.map((item) => item.key);
   const delivered = store.db.prepare(

@@ -63,17 +63,20 @@ async function service() {
       model: process.env.AC_TEST_MODEL || 'gemini-4-neon',
       effort: process.env.AC_TEST_EFFORT,
     });
-    stamp('created', member.modelOverride || member.model || 'default');
+    stamp('created', member.modelOverride || member.model || 'default', member.effortOverride);
+    if (!process.env.AC_TEST_MODEL && !process.env.AC_TEST_EFFORT)
+      assert.equal(member.effortOverride, 'medium');
     const { memberId } = member;
     stamp(root);
 
     const code = randomUUID().slice(0, 6);
-    const send = (text, target = memberId) => {
+    const send = (text, target = memberId, deliveryMode = 'queue') => {
       const sent = scheduler.sendMessage({
         roomId,
         mode: 'mention',
         confirmedPreview: true,
         text,
+        deliveryMode,
         responderMemberIds: [target],
       });
       assert.ok(sent.ok, sent.error);
@@ -88,6 +91,19 @@ async function service() {
       });
       assert.ok(response.ok, 'API ' + response.status);
       return response.json();
+    };
+    const binding = store.getBinding(member.bindingId);
+    const checkOld = async (id) => {
+      const claim = store.db.prepare('SELECT claimed_at FROM sidecar_claims WHERE delivery_id=?').get(id);
+      assert.ok(claim);
+      for (let i = 0; i < 30; i++) {
+        if (await adapters.antigravity.closedTurnFinished(binding, id, claim.claimed_at)) {
+          stamp('historical notice finished');
+          return;
+        }
+        await wait(600);
+      }
+      assert.fail('old notice not recognized');
     };
     if (closeTest) {
       const second = await invite({
@@ -118,7 +134,10 @@ async function service() {
       });
       assert.ok(store.getDelivery(first).awaitingNativeExit);
       const next = send('请通过 room_reply 只回复 NEXT-' + code + '，不要访问文件。', second.member.memberId);
-      stamp('closed', store.getDelivery(next).state);
+      const queued = store.getDelivery(next);
+      const blocker = store.deliveryMap(roomId, [queued.messageId]).get(queued.messageId)[0].blockedBy;
+      stamp('closed', queued.state, blocker);
+      assert.match(blocker, /原会话结束/);
       assert.equal(store.getDelivery(next).attemptCount, 0);
       await until(() => !store.getDelivery(first).awaitingNativeExit);
       stamp('released', store.getDelivery(next).state);
@@ -130,8 +149,12 @@ async function service() {
           .at(-1)
           .text.includes('NEXT-' + code),
       );
+      const later = send('历史轮次验证。仅调用 room_reply 回复 LATER-' + code + '。不要读写文件。');
+      await until(() => store.getDelivery(later).state === 'published');
+      await checkOld(first);
       return;
     }
+    let supplement;
     const id = send(
       '这是原生表单测试。请先调用你内置的 ask_question 工具弹出一个原生单选问题 Color?，选项为 RED、GREEN、BLUE 三个英文词，等待我选择，禁止代选。不要用 room_ask，不读写文件。收到选项后再用 room_reply 只回复选中的英文词。若无内置提问工具，直接用 room_reply 回复 NO_TOOL。',
     );
@@ -151,9 +174,32 @@ async function service() {
           q.kind,
           q.questions[0].options?.map((o) => o.label),
         );
+        assert.equal(
+          (await request('rooms?mode=live')).rooms.find((r) => r.id === roomId).pendingQuestions,
+          1,
+        );
         assert.equal(q.kind, 'question');
         const field = q.questions[0];
         assert.ok(field.options.some((o) => o.label === 'GREEN'));
+        if (process.argv.includes('--supplement')) {
+          supplement = send(
+            '仅用于验证立即补充。请保持原选择题并等待用户回答，不要另提问题。收到选择后，原消息回复选中的英文单词，这条补充只回复 ACK。',
+            memberId,
+            'steer',
+          );
+          for (let j = 0; j < 30 && store.getDelivery(supplement).state !== 'accepted'; j++) {
+            await wait(400);
+            await scheduler.pollNativeReplies();
+          }
+          stamp('supplement', store.getDelivery(supplement).state);
+          assert.equal(store.getDelivery(supplement).state, 'accepted');
+          await wait(1800);
+          await scheduler.pollNativeReplies();
+          assert.ok(
+            (await request('rooms/' + roomId + '/interactions')).interactions.some((i) => i.id === q.id),
+            'parent question disappeared',
+          );
+        }
         await request('interactions/' + q.id + '/answer', { answers: { [field.id]: ['GREEN'] } });
         answered = true;
       }
@@ -162,6 +208,15 @@ async function service() {
     const reply = store.listMessages(roomId).find((m) => m.sourceDeliveryId === id)?.text;
     stamp('reply', reply?.slice(0, 120));
     assert.ok(answered && reply?.includes('GREEN'));
+    if (supplement) {
+      for (let j = 0; j < 90 && store.getDelivery(supplement).state !== 'published'; j++) {
+        await wait(600);
+        await scheduler.pollNativeReplies();
+      }
+      stamp('supplement result', store.getDelivery(supplement).state);
+      assert.equal(store.getDelivery(supplement).state, 'published');
+      await checkOld(id);
+    }
   } finally {
     scheduler.detach();
     await server.close();

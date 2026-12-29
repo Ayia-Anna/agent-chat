@@ -29,10 +29,10 @@ test('migration preserves v0 rows and refuses future schema', (t) => {
   t.after(() => db.close());
   db.exec("INSERT INTO preferences VALUES('probe','true','test'); PRAGMA user_version=0");
   initSchema(db);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 8);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 9);
   db.exec('DROP TABLE isolated_sessions; PRAGMA user_version=1');
   initSchema(db);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 8);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 9);
   assert.equal(db.prepare('SELECT count(*) n FROM isolated_sessions').get()?.n, 0);
   assert.equal(db.prepare('SELECT value_json FROM preferences').get()?.value_json, 'true');
   db.exec('PRAGMA user_version=999');

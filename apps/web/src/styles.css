@@ -1380,3 +1380,7 @@ details[open]>summary:before{transform:rotate(135deg)}
   font-size: 13px;
   border-radius: 2px;
 }
+
+.projects .folder .pending-count{flex:none;color:var(--accent,#ff804d);font-size:12px;white-space:nowrap}
+.connector-checks{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px}
+.connector-checks .degraded{color:var(--accent,#ff804d)}

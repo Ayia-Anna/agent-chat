@@ -42,6 +42,7 @@ export function App() {
   const [requests, setRequests] = useState<ApprovalRecord[]>([]);
   const pendingApprovals = requests.length;
   const [refresh, setRefresh] = useState(initialRefresh);
+  const queueSources = useRef(new Set<string>());
   const currentRoom = useRef(activeRoomId);
   useEffect(() => {
     currentRoom.current = activeRoomId;
@@ -240,7 +241,8 @@ export function App() {
     return subscribeRoomEvents(
       (changes) => {
         const active = currentRoom.current;
-        setRefresh((state) => refreshViews(state, changes, active));
+        const sources = queueSources.current;
+        setRefresh((state) => refreshViews(state, changes, active, sources));
       },
       (connected) => setConnection(connected ? 'online' : 'retrying'),
     );
@@ -339,6 +341,7 @@ export function App() {
         </header>
         <div style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
           <ChatView
+            queueSources={queueSources}
             key={workspaceMode}
             requests={requests.filter((a) => a.roomId === activeRoomId)}
             rooms={rooms}

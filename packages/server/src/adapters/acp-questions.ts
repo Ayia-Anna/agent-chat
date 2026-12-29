@@ -7,15 +7,28 @@ import type { SubmitDeliveryInput } from './types.ts';
 
 // Only the published Node CLI and its matching tool are known to support this
 // ACP overlay. Never patch a profile on disk or pass the flag to other binaries.
-export async function prepareDshQuestions(binary: string) {
-  if (!path.isAbsolute(binary) || !/[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(binary)) return;
+export const dshQuestionVersions = ['0.4.0-rc.1'];
+export async function dshQuestionSupport(binary: string) {
+  if (!path.isAbsolute(binary) || !/[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(binary))
+    return { reason: '需要官方 Node CLI' } as const;
   const plugin = new URL('./acp-dsh-questions.mjs', import.meta.url);
   const tool = '@deepseek-ai/dsh-tool-ask-user';
   try {
     const pkg = JSON.parse(await readFile(path.resolve(path.dirname(binary), '../package.json'), 'utf8'));
-    if (pkg.name !== '@deepseek-ai/dsh' || pkg.version !== '0.4.0-rc.1') return;
+    if (pkg.name !== '@deepseek-ai/dsh' || !dshQuestionVersions.includes(pkg.version))
+      return { reason: '当前版本未验证' } as const;
     createRequire(binary).resolve(tool);
     await access(plugin);
+    return { plugin, tool } as const;
+  } catch {
+    return { reason: '无法加载提问插件或依赖' } as const;
+  }
+}
+export async function prepareDshQuestions(binary: string) {
+  const info = await dshQuestionSupport(binary);
+  if (!info.plugin) return;
+  const { plugin, tool } = info;
+  try {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-chat-dsh-'));
     const file = path.join(dir, 'questions.yml');
     const cleanup = async () => {

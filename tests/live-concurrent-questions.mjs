@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
 import { openLiveRoom } from './live-room-fixture.mjs';
 
-const { store, api, log, createRoom, invite, send, scheduler, close } = await openLiveRoom(['kimi-code']);
+const { url, store, api, log, createRoom, invite, send, scheduler, close } = await openLiveRoom([
+  'kimi-code',
+]);
 const prompt =
   '这是独立交互测试，请先调用内置 AskUserQuestion 一次。题目 Color?，单选，标签依次为 RED、BLUE、GREEN。收到我的选择后仅返回我选择的英文标签。不要访问文件、运行命令或调用其他工具。';
 
@@ -18,7 +20,7 @@ async function until(check) {
   assert.fail('timed out waiting for native question or answer');
 }
 const questions = async (group) => (await api('rooms/' + group.roomId + '/interactions')).interactions;
-let error;
+let error, ui;
 try {
   const groups = [];
   for (const name of ['First', 'Second']) {
@@ -52,12 +54,22 @@ try {
     }
     return true;
   });
+  const counts = async () => (await api('rooms?mode=live')).rooms.map((r) => r.pendingQuestions).sort();
+  assert.deepEqual(await counts(), [1, 1]);
   groups.sort((a, b) => a.item.createdAt.localeCompare(b.item.createdAt));
   assert.notEqual(groups[0].item.id, groups[1].item.id);
   log(
     'both pending, arrival order',
     groups.map((g) => g.name),
   );
+  if (process.env.AC_TEST_WEB) {
+    const { spawn } = await import('node:child_process');
+    ui = spawn(
+      'python',
+      ['-X', 'utf8', 'tests/live_question_badges.py', url, groups[1].name, groups[0].name],
+      { windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'] },
+    );
+  }
   for (const [g, color] of [
     [groups[1], 'BLUE'],
     [groups[0], 'RED'],
@@ -66,9 +78,10 @@ try {
       id,
       questions: [field],
     } = g.item;
-    await api('interactions/' + id + '/answer', { answers: { [field.id]: [color] } });
+    if (!ui) await api('interactions/' + id + '/answer', { answers: { [field.id]: [color] } });
     await until(() => store.getDelivery(g.id).state === 'published');
     assert.equal((await questions(g)).length, 0);
+    assert.deepEqual(await counts(), g === groups[1] ? [0, 1] : [0, 0]);
     const replies = store.listMessages(g.roomId).filter((m) => m.sourceDeliveryId);
     assert.ok(
       replies.length === 1 &&
@@ -87,11 +100,17 @@ try {
       assert.equal(store.getDelivery(older.id).state, 'running');
       assert.ok(!store.listMessages(older.roomId).some((m) => m.sourceDeliveryId));
       log('older question still pending');
+      ui?.stdin.end('continue\n');
     }
+  }
+  if (ui) {
+    await until(() => ui.exitCode !== null);
+    assert.equal(ui.exitCode, 0);
   }
   log('PASS');
 } catch (e) {
   error = e;
 } finally {
+  if (ui && ui.exitCode === null) ui.kill();
   await close(error);
 }

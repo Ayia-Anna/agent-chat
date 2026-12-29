@@ -40,7 +40,7 @@ test('v6 upgrade adds prompt storage, target lookup and opt-in project settings 
     PRAGMA user_version=6;
   `);
   initSchema(db);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 8);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 9);
   assert.equal(db.prepare('PRAGMA foreign_key_list(delivery_prompts)').get()?.on_delete, 'CASCADE');
   assert.deepEqual(
     db

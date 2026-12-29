@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { connectorChecks } from '../packages/server/src/adapters/registry.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
@@ -205,4 +208,58 @@ test('DSH foreign sessions and cancelled questions cannot consume an owner respo
   await pending;
   assert.equal(calls, 1);
   assert.deepEqual(replies, Array(2).fill({ kind: 'agent-chat-answer', id: 'a' }));
+});
+
+test('DSH reports unverified versions and missing tools without enabling the overlay', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'dsh-probe-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkg = path.join(root, 'node_modules', '@deepseek-ai', 'dsh');
+  mkdirSync(path.join(pkg, 'lib'), { recursive: true });
+  const binaryPath = path.join(pkg, 'lib', 'bin.js');
+  const check = async (version: string) => {
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version }));
+    return connectorChecks(
+      'deepseek-harness',
+      {
+        version,
+        binaryPath,
+        detectedStatus: 'found',
+        capabilities: {} as import('@agent-chat/shared').CapabilityDeclaration,
+      },
+      true,
+    );
+  };
+  assert.match((await check('0.4.0-rc.2')).questions, /降级.*未验证/);
+  assert.equal(await prepareDshQuestions(binaryPath), undefined);
+  assert.match((await check('0.4.0-rc.1')).questions, /降级.*依赖/);
+  const tool = path.join(pkg, '..', 'dsh-tool-ask-user');
+  mkdirSync(tool);
+  writeFileSync(path.join(tool, 'index.js'), '');
+  assert.equal((await check('0.4.0-rc.1')).questions, '插件就绪');
+  const overlay = await prepareDshQuestions(binaryPath);
+  assert.ok(overlay);
+  await overlay.cleanup();
+});
+
+test('connector checks distinguish host service, binary and version coverage', async () => {
+  const check = (
+    product: 'antigravity' | 'opencode' | 'codex' | 'kimi-code',
+    version: string,
+    enabled = true,
+  ) =>
+    connectorChecks(
+      product,
+      {
+        detectedStatus: 'found',
+        version,
+        binaryPath: null,
+        capabilities: { discover: 'pair' } as import('@agent-chat/shared').CapabilityDeclaration,
+      },
+      enabled,
+    );
+  assert.match((await check('antigravity', 'App (agentapi)')).questions, /降级/);
+  assert.match((await check('codex', 'codex-cli 0.999.0')).questions, /版本变化/);
+  assert.equal((await check('opencode', '2.5.1')).messaging, '服务已连接');
+  assert.equal((await check('kimi-code', '2.11.1')).projects, '单目录会话');
+  assert.equal((await check('codex', '', false)).questions, '已停用');
 });

@@ -1,3 +1,4 @@
+import { pendingCounts } from '../interactions.ts';
 import type { RoomStore } from '../store.ts';
 import { projectFolderName, type RoomRecord } from '@agent-chat/shared';
 import { roomBudgetLimit, uid, nowIso } from './shared.ts';
@@ -39,6 +40,7 @@ export function workspaceIndex(this: RoomStore, mode?: Mode) {
         Number(b.pin_order) - Number(a.pin_order) ||
         (rank.get(String(a.name)) ?? rank.size) - (rank.get(String(b.name)) ?? rank.size),
     );
+  const counts = mode === 'demo' ? undefined : pendingCounts(this);
   // Apply room pins only after ranking projects. Pinning a quiet group must
   // never make its parent look more recent.
   return {
@@ -53,6 +55,7 @@ export function workspaceIndex(this: RoomStore, mode?: Mode) {
       .map((row) => ({
         ...mapRoom(row),
         pinned: Boolean(row.pin_order),
+        pendingQuestions: counts?.get(String(row.id)) ?? 0,
         messageCount: Number(row.message_count ?? 0),
       })),
   };

@@ -58,7 +58,7 @@ test('v4 migration maps old reasons once, keeps worker rows, and skips the write
     // The worker has already prepared this statement under the old schema.
     const publish = worker.prepare('UPDATE turn_jobs SET response=? WHERE delivery_id=? AND pid=?');
     initSchema(db);
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 9);
     assert.equal(store.getDelivery(id)?.reasonCode, 'owner_closed');
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='native_folders'").get(), undefined);
     assert.equal(publish.run('response', id, process.pid).changes, 1);

@@ -65,10 +65,17 @@ function alive(pid: unknown) {
 }
 
 function pending(store: RoomStore, suffix: string, ...params: string[]) {
+  return pendingRows(
+    store,
+    'i.*,a.room_id,a.message_id,a.seq,a.target_member_id,a.display_name,a.product,a.native_session_id,a.room_name',
+    suffix,
+    ...params,
+  );
+}
+function pendingRows(store: RoomStore, columns: string, suffix: string, ...params: string[]) {
   return store.db
     .prepare(
-      `SELECT i.*,a.room_id,a.message_id,a.seq,a.target_member_id,
-      a.display_name,a.product,a.native_session_id,a.room_name
+      `SELECT ${columns}
     FROM interactions i JOIN (
       SELECT d.id,d.room_id,d.message_id,m.seq,d.target_member_id,s.display_name,b.product,
         b.native_session_id,r.name room_name ` +
@@ -81,6 +88,15 @@ function pending(store: RoomStore, suffix: string, ...params: string[]) {
     )
     .all(...params)
     .filter((row) => alive(row.owner_pid));
+}
+
+export function pendingCounts(store: RoomStore) {
+  const counts = new Map<string, number>();
+  for (const row of pendingRows(store, 'a.room_id,i.owner_pid', '1')) {
+    const id = String(row.room_id);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function record(row: Record<string, unknown>): InteractionRecord {

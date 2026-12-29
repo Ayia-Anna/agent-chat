@@ -1,3 +1,4 @@
+import { antigravityPresets, antigravityEffort } from './adapters/antigravity-models.ts';
 import { codexModels } from './adapters/codex-projects.ts';
 import type { ModelOption } from '../../shared/src/types.ts';
 import type { RoomStore } from './store.ts';
@@ -17,14 +18,7 @@ export function demoModels() {
 
 export function antigravityModels(store: RoomStore) {
   const options: ModelOption[] = ['flash_lite', 'flash', 'pro'].map((id) => ({ id, efforts: [] }));
-  const presets = [
-    'gemini-4-neon',
-    'gemini-4-hydrogen-tiered',
-    'gemini-helium',
-    'gemini-3.6-flash',
-    'claude-opus-5-5',
-    'claude-sonnet-5-5',
-  ];
+  const presets = antigravityPresets.keys();
   const observed = store.db
     .prepare(
       `SELECT DISTINCT s.model FROM session_models s JOIN bindings b
@@ -34,10 +28,7 @@ export function antigravityModels(store: RoomStore) {
   const custom = (process.env.AGENT_CHAT_ANTIGRAVITY_MODELS ?? '').split(',').map((id) => id.trim());
   for (const id of new Set([...presets, ...custom, ...observed.map((row) => String(row.model ?? ''))])) {
     if (!/^[a-z0-9_.-]{2,80}$/i.test(id) || options.some((option) => option.id === id)) continue;
-    const efforts = ['low', 'medium', 'high'];
-    if (id.startsWith('claude')) efforts.push('max');
-    if (id === 'gemini-4-neon' || id === 'gemini-helium' || id === 'gemini-4-hydrogen-tiered')
-      efforts.push('xhigh');
+    const efforts = antigravityPresets.get(id) ?? ['low', 'medium', 'high'];
     options.push({ id, efforts });
   }
   return options;
@@ -102,7 +93,10 @@ export async function memberProfile(
     )
       throw new RangeError('会话连接已变化，请重新读取');
     const model = String(body.model ?? ''),
-      effort = String(body.effort ?? '');
+      effort =
+        kind === 'antigravity'
+          ? antigravityEffort(model, String(body.effort ?? ''))
+          : String(body.effort ?? '');
     const choice = options.find((m) => m.id === model);
     if (
       kind === 'readonly' ||
@@ -194,7 +188,11 @@ export async function nativeRules(
   return { blocked: body.blocked, external: false };
 }
 
-export function cacheWindows(store: RoomStore, product: string, options: { id: string; contextWindow?: number }[]) {
+export function cacheWindows(
+  store: RoomStore,
+  product: string,
+  options: { id: string; contextWindow?: number }[],
+) {
   store.transaction(() => {
     const save = store.db.prepare('INSERT OR REPLACE INTO model_windows VALUES (?,?,?)');
     const remove = store.db.prepare('DELETE FROM model_windows WHERE product=? AND model=?');

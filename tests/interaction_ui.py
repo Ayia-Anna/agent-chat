@@ -101,6 +101,8 @@ def exercise_ui(browser, fixture):
         dict(id="token", question="测试口令", secret=True),
     ]))
     expect(chip).to_contain_text("等待你回答")
+    badge = page.locator(".room-item .pending-count")
+    expect(badge).to_have_text("待回答 1")
     card.get_by_role("radio", name="SQLite").check()
     card.get_by_role("checkbox", name="JSON").check()
     card.get_by_role("checkbox", name="CSV").check()
@@ -115,6 +117,7 @@ def exercise_ui(browser, fixture):
     expect(card.get_by_role("radio", name="SQLite")).to_be_checked()
     answer("提交回答", {"answers":{"db":["SQLite"],"formats":["JSON","CSV","TSV"],"token":["sample"]}})
     expect(chip).to_contain_text("执行中")
+    expect(badge).to_have_count(0)
     prompt(dict(kind="question", canSkip=True, description="导出选项", questions=[
         dict(id="mode",question="选择模式",options=[dict(label="手动"),dict(label="自动")]),
         dict(id="n",question="份数",inputType="integer",min=1,max=5,
@@ -155,10 +158,12 @@ def exercise_ui(browser, fixture):
         for label in ("第一个问题", "第二个问题")
     ]))
     expect(card).to_have_count(2)
+    expect(badge).to_have_text("待回答 2")
     card.get_by_label("第一个问题").fill("A")
     card.get_by_label("第二个问题").fill("B")
     card.filter(has_text="第二个问题").get_by_role("button",name="提交回答").click()
     expect(card).to_have_count(1)
+    expect(badge).to_have_text("待回答 1")
     assert json.loads(fixture.stdout.readline()) == {"answers":{"value":["B"]}}
     expect(card.get_by_label("第一个问题")).to_have_value("A")
     answer("提交回答",{"answers":{"value":["A"]}})

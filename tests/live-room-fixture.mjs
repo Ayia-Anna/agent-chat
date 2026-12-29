@@ -34,6 +34,7 @@ export async function openLiveRoom(products) {
   const scheduler = new RoomScheduler(store, adapters, undefined, true);
   const server = createHttpServer(store, scheduler, adapters, new AgentChatMcpHandler(store, scheduler), {
     port: 0,
+    staticDir: process.env.AC_TEST_WEB,
   });
   const { url } = await server.listen();
   const token = randomUUID().slice(0, 6);
@@ -105,5 +106,5 @@ export async function openLiveRoom(products) {
       store.db.close();
     }
   }
-  return { product, token, folder, store, scheduler, api, log, createRoom, send, invite, close };
+  return { url, product, token, folder, store, scheduler, api, log, createRoom, send, invite, close };
 }

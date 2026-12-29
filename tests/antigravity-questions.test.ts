@@ -1,3 +1,5 @@
+import { antigravityEffort, antigravityModelId } from '../packages/server/src/adapters/antigravity-models.ts';
+import { antigravityModels } from '../packages/server/src/profiles.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { once } from 'node:events';
@@ -32,7 +34,7 @@ async function fixture(t: TestContext) {
   const scheduler = new RoomScheduler(store, new AdapterRegistry());
   const calls: { cascadeId: string; interaction: Obj }[] = [];
   const sessions = new Map<string, ReturnType<typeof steps>>();
-  const state = { disconnect: false, withdraw: false };
+  const state = { disconnect: false, withdraw: false, extra: false };
   function steps(notice: string, id: string) {
     const metadata = (stepIndex: number) => ({
       executionId: 'exec',
@@ -68,14 +70,36 @@ async function fixture(t: TestContext) {
     const reply = (value: unknown) => res.end(JSON.stringify(value));
     switch (req.url.split('/').pop()) {
       case 'GetConversationMetadata':
-        return reply({ metadata: { rootConversationId: id }, trajectoryId: 'trajectory', numSteps: 17 });
+        return reply({
+          metadata: { rootConversationId: id },
+          trajectoryId: 'trajectory',
+          numSteps: state.extra ? 18 : 17,
+        });
       case 'GetTrajectoryTurns':
+        if (state.extra && p.stepIndices[0] === 17)
+          return reply({
+            turns: [
+              {
+                startStepIndex: 17,
+                firstStep: {
+                  metadata: {
+                    executionId: 'extra',
+                    sourceTrajectoryStepInfo: { trajectoryId: 'trajectory', cascadeId: id, stepIndex: 17 },
+                  },
+                  userInput: { userResponse: 'extra' },
+                },
+              },
+            ],
+          });
+        if (p.stepIndices[0] === 14) return reply({ turns: [] });
         assert.deepEqual(p.stepIndices, [16]);
         return reply({ turns: [{ startStepIndex: 15, firstStep: data.firstStep }] });
       case 'GetCascadeTrajectorySteps':
         assert.equal(p.stepOffset, 16);
         if (state.withdraw) scheduler.pauseRoom(roomId);
-        return reply({ steps: [data.step] });
+        return reply({
+          steps: state.extra ? [data.step, { userInput: { userResponse: 'extra' } }] : [data.step],
+        });
       case 'HandleCascadeUserInteraction':
         calls.push(p);
         if (state.disconnect) return res.destroy();
@@ -167,7 +191,17 @@ test('Antigravity two native conversations, multiple questions and form fields, 
   assert.deepEqual(listInteractions(f.store, f.roomId), [firstCard]);
   assert.deepEqual(listInteractions(f.store, other.id), [secondCard]);
   assert.ok(firstCard.questions[1].multiple);
+  const counts = () =>
+    f.store
+      .workspaceIndex('live')
+      .rooms.map((r) => r.pendingQuestions)
+      .sort();
+  assert.deepEqual(counts(), [1, 1]);
+  f.state.extra = true;
+  await f.poll();
+  assert.deepEqual(listInteractions(f.store, f.roomId), [firstCard]);
   assert.ok(f.answer(secondCard.id, { count: ['42'] }));
+  assert.deepEqual(counts(), [0, 1]);
   await Promise.all([f.poll(), f.poll()]);
   assert.deepEqual(f.calls, [
     {
@@ -308,4 +342,18 @@ test('Antigravity unconfirmed POST is never repeated; external or unsupported re
   a.step.status = 'CORTEX_STEP_STATUS_DONE';
   await f.poll();
   assert.equal(f.pending().length, 0);
+});
+
+test('Antigravity uses supported model suffixes for default and explicit effort', (t) => {
+  const store = new RoomStore(openDatabase(':memory:'));
+  t.after(() => store.db.close());
+  const options = antigravityModels(store);
+  assert.equal(antigravityModelId('gemini-4-neon'), 'gemini-4-neon-medium');
+  assert.equal(antigravityModelId('gemini-4-neon', 'high'), 'gemini-4-neon-high');
+  assert.equal(antigravityModelId('gemini-4-hydrogen-tiered'), 'gemini-4-hydrogen-tiered-high');
+  assert.equal(antigravityEffort('flash'), undefined);
+  assert.equal(antigravityModelId('flash'), 'flash');
+  assert.equal(antigravityModelId('custom'), 'custom');
+  assert.deepEqual(options.find((o) => o.id === 'gemini-4-hydrogen-tiered')?.efforts, ['high', 'xhigh']);
+  assert.deepEqual(options.find((o) => o.id === 'gemini-3.8-flash-tiered')?.efforts, []);
 });
