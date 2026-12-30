@@ -33,7 +33,6 @@ async function attempt(
 > {
   const threadId = input.binding.nativeSessionId;
   const call = client.call;
-  setPhase('核对原线程');
   const receipt = input.codexProject;
   const listed = await currentThread(client, threadId, input.binding.projectPath);
   if (!listed && !receipt) {
@@ -146,13 +145,61 @@ export async function prepareCodexThread(
   setPhase: (value: string) => void,
 ) {
   let previous: string | undefined;
+  let networkRetries = 0;
+  let desktopRetries = 0;
   for (;;) {
-    const result = await attempt(previous === undefined, client, input, stopped, setPhase);
+    // Only errors in the initial read phase can restart the preflight.
+    setPhase('核对原线程');
+    let reading = true;
+    let result: Awaited<ReturnType<typeof attempt>> | { waiting: 'codex_network' };
+    try {
+      result = await attempt(desktopRetries === 0, client, input, stopped, (phase) => {
+        reading = false;
+        setPhase(phase);
+      });
+    } catch (error) {
+      if (stopped()) return { state: 'cancelled' as const };
+      const message = error instanceof Error ? error.message : '';
+      if (
+        /\b401\b|unauthorized|authentication required|not logged in|invalid_grant|请先登录 Codex|账号标识/i.test(
+          message,
+        )
+      )
+        return {
+          state: 'failed' as const,
+          reasonCode: 'codex_auth' as const,
+          errorText: '无法验证 Codex 登录状态，未发送。请检查登录后重试。',
+        };
+      if (
+        !reading ||
+        !/timeout|timed out|deadline exceeded|network|connection (?:reset|refused|closed)|fetch failed|ECONNRESET|ETIMEDOUT|\b50[234]\b|超时|进程断开/i.test(
+          message,
+        )
+      )
+        throw error;
+      if (!client.usable() || networkRetries++ >= 2)
+        return {
+          state: 'failed' as const,
+          reasonCode: 'codex_network' as const,
+          errorText: 'Codex 连接中断或响应超时，未发送。请检查连接后重试。',
+        };
+      result = { waiting: 'codex_network' };
+    }
     if (!('waiting' in result)) return result;
-    if (!input.onCodexWait) return { state: 'queued_not_woken' as const, deferred: true };
-    if (result.waiting !== previous) input.onCodexWait(result.waiting);
+    if (stopped()) return { state: 'cancelled' as const };
+    if (result.waiting !== 'codex_network' && desktopRetries++ >= 2) {
+      return {
+        state: 'failed' as const,
+        reasonCode: result.waiting,
+        errorText:
+          result.waiting === 'codex_write'
+            ? 'Codex 桌面端仍占用原对话，无法确认项目可写。未发送，请在原对话切换到项目可写权限后再试。'
+            : 'Codex 桌面端仍占用原对话，模型或推理强度与成员设置不一致。未发送，请核对原对话设置。',
+      };
+    }
+    if (result.waiting !== previous) input.onCodexWait?.(result.waiting);
     previous = result.waiting;
-    for (let tick = 0; tick < 10; tick++) {
+    for (let tick = 0; tick < 4; tick++) {
       if (stopped()) return { state: 'cancelled' as const };
       if (input.canPrepare?.() === false) return { state: 'queued_not_woken' as const, deferred: true };
       await delay(500);

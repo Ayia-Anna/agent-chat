@@ -28,13 +28,28 @@ export function deliveryFeedback(
   read?: boolean,
   reason?: import('@agent-chat/shared').DeliveryReason | null,
 ) {
+  if (state === 'submitting' && reason === 'codex_network')
+    return { label: '连接重试中', title: '正在重新核对 Codex 原对话，最多自动重试两次。尚未发送。' };
+  if (state === 'failed' && (reason === 'codex_network' || reason === 'codex_auth'))
+    return {
+      label: reason === 'codex_network' ? '未发送 · 连接异常' : '未发送 · 请检查登录',
+      title: error ?? '未向原对话发送消息。',
+    };
+  if (state === 'failed' && (reason === 'codex_write' || reason === 'codex_model'))
+    return {
+      label: reason === 'codex_write' ? '未发送 · 无法写入' : '未发送 · 模型不符',
+      title: error ?? '未向原对话发送消息。',
+    };
   if (state === 'submitting' && reason === 'codex_write')
     return {
       label: '等待项目可写',
-      title: 'Codex 桌面端持有原对话，暂时无法确认项目可写。消息尚未发送，权限恢复或桌面端释放后自动继续。',
+      title: 'Codex 桌面端持有原对话，暂时无法确认项目可写。尚未发送，自动复查两次。',
     };
   if (state === 'submitting' && reason === 'codex_model')
-    return { label: '等待原对话', title: '桌面端当前模型或推理强度与成员设置不一致。匹配或释放后自动发送。' };
+    return {
+      label: '等待原对话',
+      title: '桌面端当前模型或推理强度与成员设置不一致。尚未发送，自动复查两次。',
+    };
   if (reason === 'crash_recovered')
     return { label: '待核对', title: '重启后暂时无法确认本次提交的结果。请先查看原会话，避免重复发送。' };
   if (state === 'queued_not_woken' && (reason === 'queued' || reason === 'priority_queued'))

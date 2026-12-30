@@ -136,6 +136,56 @@ test('waiting for project writes stays on the original thread and preserves hist
   assert.equal(store.getDelivery(id)?.codexBranch, true);
 });
 
+test('persistent desktop lock refunds the reservation and releases the next message', async (t) => {
+  const { store, scheduler, adapters, send, roomId } = await setup(t);
+  let calls = 0;
+  adapters.codex.submit = async (input) => {
+    if (!calls++) {
+      input.onCodexWait!('codex_write');
+      return { state: 'failed', reasonCode: 'codex_write', errorText: '未发送' };
+    }
+    assert.ok(input.canSubmit!());
+    return { state: 'candidate', immediateReplyText: 'done' };
+  };
+  const id = send('locked');
+  await scheduler.drain();
+  assert.equal(store.getDelivery(id)?.state, 'failed');
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 5);
+  const next = send('next');
+  await scheduler.drain();
+  assert.equal(store.getDelivery(next)?.state, 'published');
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 4);
+  const stamp = store.getDelivery(id)!.updatedAt;
+  assert.throws(() => scheduler.retrySubmit(id, 'stale'));
+  scheduler.retrySubmit(id, stamp);
+  assert.throws(() => scheduler.retrySubmit(id, stamp));
+  await scheduler.pollNativeReplies();
+  await scheduler.drain();
+  assert.equal(store.getDelivery(id)?.state, 'published');
+  assert.equal(calls, 3);
+  assert.equal(store.getRoom(roomId)?.budgetRemaining, 3);
+});
+
+test('retry rejects a submitted failure and preserves the reservation on quota failure', async (t) => {
+  const { store, scheduler, adapters, send, roomId } = await setup(t);
+  let committed = false;
+  adapters.codex.submit = async (input) => {
+    if (committed) assert.ok(input.canSubmit!());
+    return { state: 'failed', errorText: 'timeout' };
+  };
+  const id = send('legacy');
+  await scheduler.drain();
+  const retry = () => scheduler.retrySubmit(id, store.getDelivery(id)!.updatedAt);
+  store.db.prepare('UPDATE rooms SET budget_remaining=0 WHERE id=?').run(roomId);
+  assert.throws(retry, /补充/);
+  store.refundBudget(roomId);
+  committed = true;
+  retry();
+  await scheduler.pollNativeReplies();
+  await scheduler.drain();
+  assert.equal(store.getDelivery(id)?.nativeRequestId, 'agent-chat-' + id);
+  assert.throws(retry);
+});
 for (const scope of ['room', 'member']) {
   test(
     'pause during a write wait keeps the original thread but defers submission until ' + scope + ' resumes',

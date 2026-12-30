@@ -14,7 +14,9 @@ const account = { account: { type: 'chatgpt', email: 'fixture@example.com' } };
 const simulation = `
 import assert from 'node:assert/strict';
 import {createInterface} from 'node:readline';
-const mode=new URL(import.meta.url).hash.slice(1);
+const scenario=new URL(import.meta.url).hash.slice(1);
+let reads=0;
+const mode=scenario==='recover'?'steer':scenario;
 const desktop=mode.startsWith('desktop');
 const thread={id:'source',model:'model1',reasoningEffort:null,projectId:'project',cwd:process.cwd(),status:{type:'idle'}};
 const roots=[thread.cwd], ask={id:'call_color',type:'agentMessage',phase:'final_answer',delivery:'async',
@@ -29,6 +31,9 @@ for await (const line of createInterface({input:process.stdin})){
  if(method==='thread/list')result={data:[thread]};
  if(method==='thread/read')result={thread};
  if(method==='project/read')result={project:{id:'project',roots:[{path:thread.cwd}]}};
+ if(method==='account/read' && (scenario==='auth'||scenario==='timeout'||(scenario==='recover'&&reads++===0))){
+   send({id,error:{code:-1,message:scenario==='auth'?'401 Unauthorized':'network timeout'}});continue;
+ }
  if(method==='account/read')result=${JSON.stringify(account)};
  if(method==='thread/resume'){
    if(desktop || mode==='locked'){
@@ -101,7 +106,18 @@ for await (const line of createInterface({input:process.stdin})){
 }
 process.exit();`;
 
-for (const mode of ['locked', 'steer', 'continue', 'race', 'desktop', 'desktop-open', 'desktop-change']) {
+for (const mode of [
+  'recover',
+  'timeout',
+  'auth',
+  'locked',
+  'steer',
+  'continue',
+  'race',
+  'desktop',
+  'desktop-open',
+  'desktop-change',
+]) {
   const desktop = mode.startsWith('desktop');
   test('Codex handles async question via ' + mode, { timeout: 15000 }, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ac-branch-rpc-'));
@@ -127,6 +143,9 @@ for (const mode of ['locked', 'steer', 'continue', 'race', 'desktop', 'desktop-o
       promptText: 'original job',
       isDemo: false,
       codexProject: desktop ? undefined : { projectId: 'project', roots: [process.cwd()], accountKey },
+      onCodexWait: (reason) => {
+        if (reason === 'codex_network') events.push(reason);
+      },
       canSubmit: () => {
         events.push('commit');
         return true;
@@ -150,9 +169,16 @@ for (const mode of ['locked', 'steer', 'continue', 'race', 'desktop', 'desktop-o
         return { answers: { [q.id]: ['Blue'] } };
       },
     });
+    if (mode === 'timeout' || mode === 'auth') {
+      assert.equal(result.state, 'failed');
+      assert.equal(result.reasonCode, mode === 'auth' ? 'codex_auth' : 'codex_network');
+      assert.deepEqual(events, mode === 'auth' ? [] : ['codex_network']);
+      return;
+    }
+    if (mode === 'recover') assert.equal(events.shift(), 'codex_network');
     if (mode === 'locked') {
-      assert.equal(result.state, 'queued_not_woken');
-      assert.equal(result.deferred, true);
+      assert.equal(result.state, 'failed');
+      assert.match(result.errorText ?? '', /未发送/);
       assert.deepEqual(events, []);
       return;
     }
@@ -168,7 +194,7 @@ for (const mode of ['locked', 'steer', 'continue', 'race', 'desktop', 'desktop-o
       'first',
       'Color?',
       ...((!desktop && mode !== 'continue') || mode === 'desktop-open' ? ['steer first'] : []),
-      ...(mode !== 'steer' ? ['continue first', 'second'] : []),
+      ...(mode !== 'steer' && mode !== 'recover' ? ['continue first', 'second'] : []),
     ]);
   });
 }

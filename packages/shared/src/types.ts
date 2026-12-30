@@ -230,6 +230,8 @@ export interface InteractionRecord extends InteractionRequest {
 }
 
 export type DeliveryReason =
+  | 'codex_network'
+  | 'codex_auth'
   | 'codex_write'
   | 'codex_model'
   | 'passed'

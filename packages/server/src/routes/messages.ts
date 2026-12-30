@@ -170,6 +170,14 @@ export async function messagesRoute({
     return;
   }
 
+  const retrySubmit = /^\/v1\/deliveries\/(del_[0-9a-f]{12})\/retry-submit$/.exec(pathname);
+  if (retrySubmit && method === 'POST') {
+    const body = await readJsonBody(req);
+    scheduler.retrySubmit(retrySubmit[1], body.updatedAt);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
   const retryNotice = /^\/v1\/deliveries\/([^/]+)\/retry-notice$/.exec(pathname);
   if (retryNotice && method === 'POST') {
     const body = await readJsonBody(req);

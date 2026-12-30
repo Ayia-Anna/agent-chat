@@ -194,6 +194,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action, state, updatedAt }),
     }),
+  retrySubmit: (id: string, updatedAt: string) =>
+    apiFetch<{ ok: true }>(
+      `/v1/deliveries/${id}/retry-submit`,
+      { method: 'POST', body: JSON.stringify({ updatedAt }) },
+      false,
+    ),
   retryNotice: (id: string, attemptCount: number) =>
     apiFetch<{ ok: boolean }>(
       `/v1/deliveries/${id}/retry-notice`,

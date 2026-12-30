@@ -421,13 +421,26 @@ def verify(url, fixture):
         chat.press("End")
         chat.press("Backspace")
         expect(chip).to_have_count(0)
+        repo_url="https://github.com/hi-godot/godot-ai"
+        chat.fill("最新版："+repo_url)
         for i in [1,2]:
             chat.press("End")
             chat.press_sequentially("@")
             pop.locator("button").nth(i).click()
+        def verify_url_mentions(block):
+            expect(block.locator("a")).to_have_attribute("href",repo_url)
+            expect(block.locator("a")).to_have_text(repo_url)
+            expect(block.locator("button.inline-mention")).to_have_count(2)
+            expect(block).not_to_contain_text("#ac-seat-")
+        click("Markdown 预览")
+        verify_url_mentions(page.locator(".md-preview"))
+        click("继续编辑")
         with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/messages")) as event:
             chat.press("Control+Enter")
         assert len(event.value.json()["deliveries"]) == 2
+        sent_seq=event.value.json()["message"]["seq"]
+        sent=page.locator(".msg-row").filter(has=page.get_by_text(f"#{sent_seq:02d}",exact=True))
+        verify_url_mentions(sent.locator(".msg-text"))
         data=event.value.request.post_data_json
         expect(chat).to_have_text("")
         chat.fill("给自己的备忘")
@@ -1110,6 +1123,8 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
                  state="published",attemptCount=1),
             dict(id="del_late",targetDisplayName="晚到成员",state="ambiguous",review="check",
                  candidateText="这是未发布的候选内容"),
+            dict(id="del_lock",nativeRequestId="preflight-del_lock",targetDisplayName="只读成员",targetProduct="codex",
+                 state="failed",review="check",reasonCode="codex_write",attemptCount=1),
             dict(id="del_cx",nativeRequestId="agent-chat-del_cx",targetDisplayName="重连成员",targetProduct="codex",
                  state="unknown_submit",review="check",attemptCount=1),
             dict(id="del_acp",targetDisplayName="离线成员",targetProduct="kimi-code",
@@ -1184,6 +1199,19 @@ $\includegraphics{https://example.invalid/tracker.png}$""")
         expect(reconnect).to_have_text("@重连成员 · 等待同步")
         expect(reconnect).to_have_attribute("title","正在自动核对原会话。确认后会更新状态或收取最终回复，无需重发。")
         expect(page.locator(".del-chip",has_text="离线成员")).to_have_text("@离线成员 · 回传中断")
+        reconnect.click()
+        expect(panel.get_by_text("重试发送")).to_have_count(0)
+        page.keyboard.press("Escape")
+        def retry_submit(route):
+            assert route.request.post_data_json=={"updatedAt":"current"}
+            next(c for c in chips if c["id"]=="del_lock").update(state="queued_not_woken",reasonCode="queued",review="waiting",nativeRequestId=None,attemptCount=0)
+            route.fulfill(json={"ok":True})
+        page.route("**/v1/deliveries/del_lock/retry-submit",retry_submit)
+        locked=page.locator(".del-chip",has_text="只读成员")
+        expect(locked).to_contain_text("未发送 · 无法写入")
+        locked.click()
+        panel.get_by_role("button",name="重试发送").click()
+        expect(locked).to_contain_text("排队中")
         next(chip for chip in chips if chip["id"]=="del_cx").update(state="running",review="waiting")
         expect(read).to_have_text("@已读成员 · 已读待回复")
         expect(expired).to_have_text("@旧任务 · 等待超时")

@@ -6,6 +6,7 @@ import type {
   RoomRecord,
   SpeakerReservation,
 } from '@agent-chat/shared';
+import { canRetryCodex } from '@agent-chat/shared';
 import { api } from '../api';
 import { deliveryFeedback } from './chatLabels';
 import { Icon } from './Icon';
@@ -36,6 +37,8 @@ function deliveryStatus(d: DeliveryRecord, interaction?: InteractionRecord) {
     return { label: '已核对', title: '房主已核对原会话。' };
   if (d.review === 'check' && d.candidateText)
     return { label: '有待核对的回复', title: '展开查看未自动发布的回复。' };
+  if (canRetryCodex(d) && !d.reasonCode)
+    return { label: '未发送', title: d.errorText || '原对话尚未收到消息。' };
   if (d.state === 'unknown_submit' && !d.recipientRead) {
     if (
       (d.targetProduct === 'codex' &&
@@ -222,6 +225,7 @@ function DeliveryPanel({
   useEffect(() => {
     area.current?.scrollIntoView({ block: 'nearest' });
   }, []);
+  const unsent = canRetryCodex(item);
   const waiting = item.review === 'waiting';
   const candidate = !waiting && !item.awaitingNativeExit && item.candidateText;
   const detail = retryable
@@ -237,8 +241,13 @@ function DeliveryPanel({
     report('');
     setCheck('');
     try {
-      const result = await api.recheckReply(item.id);
-      setCheck(result.detail);
+      if (unsent) {
+        await api.retrySubmit(item.id, item.updatedAt);
+        close();
+      } else {
+        const result = await api.recheckReply(item.id);
+        setCheck(result.detail);
+      }
       changed();
     } catch (e) {
       report((e as Error).message);
@@ -295,8 +304,17 @@ function DeliveryPanel({
           </button>
         )}
         {!item.awaitingNativeExit && recheck && (
-          <button type="button" disabled={busy} title="核对原会话回复，不重发任务" onClick={checkReply}>
-            重新检查回复
+          <button
+            type="button"
+            disabled={busy}
+            title={
+              unsent
+                ? '重新检查连接和权限，预留 1 次发言额度，发送前失败会退回'
+                : '核对原会话回复，不重发任务'
+            }
+            onClick={checkReply}
+          >
+            {unsent ? '重试发送' : '重新检查回复'}
           </button>
         )}
         {retryable && (

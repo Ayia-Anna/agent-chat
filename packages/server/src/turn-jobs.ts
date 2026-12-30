@@ -103,7 +103,7 @@ export function turnControls(store: RoomStore, input: SubmitDeliveryInput) {
         return true;
       }),
     canPrepare: () => active('submitting'),
-    onCodexWait: (reasonCode: 'codex_write' | 'codex_model') =>
+    onCodexWait: (reasonCode: 'codex_write' | 'codex_model' | 'codex_network') =>
       store.transaction(() => {
         if (binding.product === 'codex' && active('submitting'))
           store.updateDeliveryState(id, { state: 'submitting', reasonCode });

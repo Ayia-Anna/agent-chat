@@ -65,15 +65,22 @@ async function run(mode, owner) {
     codexProject: project,
     onCodexWait(reason) {
       console.log(mode, reason);
-      assert.equal(mode, 'release');
+      assert.ok(['release', 'held'].includes(mode));
       assert.equal(reason, 'codex_write');
       released = true;
-      void owner.close(600);
+      if (mode === 'release') void owner.close(600);
     },
     canSubmit: () => true,
     isRunning: () => true,
   });
   console.log(mode, result.state, result.errorText ?? '');
+  if (mode === 'held') {
+    assert.ok(released);
+    assert.equal(result.state, 'failed');
+    assert.match(result.errorText, /未发送/);
+    assert.equal((await owner.call('thread/queue/list', { threadId: id, limit: 1 })).data.length, 0);
+    return;
+  }
   assert.equal(released, mode === 'release');
   assert.equal(result.state, 'candidate');
   assert.ok(result.immediateReplyText.includes(key));
@@ -97,6 +104,7 @@ for (const sandbox of ['workspace-write', 'read-only']) {
     assert.equal(desktopHasProjectWrite(id, project), sandbox === 'workspace-write');
     if (sandbox === 'workspace-write') await run('reuse');
     else {
+      await run('held', owner);
       await run('release', owner);
     }
   } finally {

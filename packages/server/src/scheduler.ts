@@ -11,6 +11,7 @@ import { RoomRouter } from './router.ts';
 import { forAdapter } from './attachments.ts';
 import { expandTargets } from '@agent-chat/shared/targets';
 import {
+  canRetryCodex,
   type DeliveryRecord,
   type MessageRecord,
   type RoomEventRecord,
@@ -649,6 +650,70 @@ export class RoomScheduler {
       const message = this.store.getMessage(d.messageId);
       if (message) this.schedule(d, message, this.store.getRoom(d.roomId)?.mode === 'demo');
     }
+  }
+
+  retrySubmit(id: string, updatedAt: unknown) {
+    const store = this.store;
+    store.transaction(() => {
+      const d = store.getDelivery(id);
+      if (!d || d.updatedAt !== updatedAt || !canRetryCodex(d) || this.supervisor.hasJob(id))
+        throw new RangeError('投递已变化或无法确认未发送，请刷新后核对。');
+      const room = store.getRoom(d.roomId);
+      const member = store.getMember(d.targetMemberId);
+      const binding = store.getBinding(d.bindingId);
+      const msg = store.getMessage(d.messageId);
+      if (
+        this.detached ||
+        room?.mode !== 'live' ||
+        room.status !== 'active' ||
+        !member ||
+        member.paused ||
+        member.leftAt ||
+        member.bindingId !== d.bindingId ||
+        binding?.product !== 'codex' ||
+        binding.isDemo ||
+        binding.status !== 'active' ||
+        binding.bindingEpoch !== d.bindingEpoch ||
+        store.getConnectorConfig('codex', false)?.enabled === false
+      )
+        throw new RangeError('请确认群聊、成员和原 Codex 连接均已启用。');
+      if (
+        !msg ||
+        topicExpired(store, msg.topicId) ||
+        store.roundRevoked(d.roundId) ||
+        (store.nativeTarget(msg.id, member.memberId) && !member.allowNativeOutput) ||
+        !store.db
+          .prepare(
+            `SELECT 1 FROM rounds r JOIN topics t ON t.id=r.topic_id
+          WHERE r.id=? AND r.status='active' AND t.id=? AND t.schedule_epoch=?`,
+          )
+          .get(d.roundId, msg.topicId ?? null, d.scheduleEpoch)
+      )
+        throw new RangeError('原讨论或授权已失效，请重新发消息。');
+      if (
+        !store.db
+          .prepare(
+            "UPDATE round_members SET status='reserved' WHERE round_id=? AND member_id=? AND status='released'",
+          )
+          .run(d.roundId, d.targetMemberId).changes
+      )
+        throw new RangeError('原发言额度尚未退回，未重试。');
+      if (
+        !store.db
+          .prepare('UPDATE rooms SET budget_remaining=budget_remaining-1 WHERE id=? AND budget_remaining>0')
+          .run(d.roomId).changes
+      )
+        throw new RangeError('请先补充发言额度。');
+      store.db
+        .prepare(
+          `UPDATE deliveries SET state='queued_not_woken', attempt_count=0, native_request_id=NULL,
+        reason_code='queued', error_text='排队中', updated_at=? WHERE id=?`,
+        )
+        .run(nowIso(), id);
+      store.emitEvent(d.roomId, 'room.updated', { room: store.getRoom(d.roomId) });
+      store.emitEvent(d.roomId, 'delivery.updated', { delivery: store.getDelivery(id)! });
+    });
+    this.wakeAfterCommit();
   }
 
   recheckReply(id: string, collect?: (id: string) => void) {

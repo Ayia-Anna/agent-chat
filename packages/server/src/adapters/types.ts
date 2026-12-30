@@ -54,7 +54,7 @@ export interface SubmitDeliveryInput {
   isDemo: boolean;
   recordCodexInput?: (turnId: string, inputId: string) => boolean;
   continueCodex?: (turnId: string, requestId: string) => boolean;
-  onCodexWait?: (reason: 'codex_write' | 'codex_model') => void;
+  onCodexWait?: (reason: 'codex_write' | 'codex_model' | 'codex_network') => void;
   canPrepare?: () => boolean;
   canSubmit?: () => boolean;
   isRunning?: () => boolean;
